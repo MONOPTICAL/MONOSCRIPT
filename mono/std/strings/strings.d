@@ -55,9 +55,10 @@ extern(C) char* scat_n(const(char*)* parts, int count, MsPanicContext* panic) no
 
 extern(C) char* substr(const char* str, int start, int length, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.string : memcpy, strlen;
+    import core.stdc.string : memcpy;
+    import mono.std.core.rt : ms_str_len;
 
-    const int total = cast(int) strlen(str);
+    const int total = ms_str_len(str); // длина из заголовка, без прохода по строке
     if (start < 0 || length < 0 || start > total || length > total - start)
         { ms_raise("substr: range is outside the string", 0, panic); return null; }
 
@@ -78,27 +79,31 @@ extern(C) int strfind(const char* str, const char* substr) nothrow @nogc
 
 extern(C) bool startsWith(const char* str, const char* prefix) nothrow @nogc
 {
-    import core.stdc.string : strncmp, strlen;
-    const size_t prefixLength = strlen(prefix);
-    return strncmp(str, prefix, prefixLength) == 0;
+    import core.stdc.string : memcmp;
+    import mono.std.core.rt : ms_str_len;
+    const size_t prefixLength = ms_str_len(prefix);
+    return prefixLength <= ms_str_len(str) && memcmp(str, prefix, prefixLength) == 0;
 }
 
 extern(C) bool endsWith(const char* str, const char* suffix) nothrow @nogc
 {
-    import core.stdc.string : strncmp, strlen;
-    const size_t strLength = strlen(str);
-    const size_t suffixLength = strlen(suffix);
+    import core.stdc.string : memcmp;
+    import mono.std.core.rt : ms_str_len;
+    const size_t strLength = ms_str_len(str);
+    const size_t suffixLength = ms_str_len(suffix);
     if (suffixLength > strLength)
         return false;
-    return strncmp(str + strLength - suffixLength, suffix, suffixLength) == 0;
+    return memcmp(str + strLength - suffixLength, suffix, suffixLength) == 0;
 }
 
 
 extern(C) MsArray* split(const char* str, const char* delim, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.string : memcpy, strlen, strstr;
+    import core.stdc.string : memcpy, strstr;
+    import mono.std.core.rt : ms_str_len;
 
-    const size_t delimLength = strlen(delim);
+    const size_t delimLength = ms_str_len(delim);
+    const char* stop = str + ms_str_len(str);
     if (delimLength == 0) { ms_raise("split: empty delimiter", 0, panic); return null; }
 
     int count = 1;
@@ -112,7 +117,7 @@ extern(C) MsArray* split(const char* str, const char* delim, MsPanicContext* pan
     for (int i = 0; i < count; i++)
     {
         const(char)* end = strstr(start, delim);
-        const size_t length = end !is null ? end - start : strlen(start);
+        const size_t length = end !is null ? end - start : stop - start;
 
         parts[i] = newString(length, panic);
         if (parts[i] is null) return null;
@@ -124,26 +129,19 @@ extern(C) MsArray* split(const char* str, const char* delim, MsPanicContext* pan
     return result;
 }
 
+// Число непересекающихся вхождений, как str.count в Python. Один проход: strstr прыгает сразу к следующему
 extern(C) int count(const char* str, const char* delim) nothrow @nogc
 {
-    import core.stdc.string : strlen;
+    import core.stdc.string : strstr;
+    import mono.std.core.rt : ms_str_len;
 
-    const size_t needle = strlen(delim);
-   
+    const size_t needle = ms_str_len(delim);
     if (needle == 0)
-        return cast(int) strlen(str) + 1;
+        return ms_str_len(str) + 1;
 
     int found = 0;
-    for (size_t i = 0; str[i] != 0; )
-    {
-        if (strfind(str + i, delim) == 0)
-        {
-            found++;
-            i += needle; // без перекрытия, как str.count в Python
-        }
-        else
-            i++;
-    }
+    for (const(char)* at = strstr(str, delim); at !is null; at = strstr(at + needle, delim))
+        found++;
     return found;
 }
 
@@ -151,8 +149,9 @@ extern(C) int count(const char* str, const char* delim) nothrow @nogc
 
 extern(C) MsArray* toArray(const char* str) nothrow @nogc
 {
-    import core.stdc.string : memcpy, strlen;
-    const int length = cast(int) strlen(str);
+    import core.stdc.string : memcpy;
+    import mono.std.core.rt : ms_str_len;
+    const int length = ms_str_len(str);
     auto array = newArray(1, length, false);
     memcpy(array.data, str, length);
     return array;
@@ -183,9 +182,9 @@ extern(C) MsResult!int* toInt(const char* str) nothrow @nogc
 
 extern(C) char* reverse(const char* str, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.string : strlen, memcpy;
+    import mono.std.core.rt : ms_str_len;
 
-    size_t length = strlen(str);
+    size_t length = ms_str_len(str);
     char* result = newString(length, panic);
     if (result is null) return null;
     for (size_t i = 0; i < length; i++)
@@ -196,9 +195,9 @@ extern(C) char* reverse(const char* str, MsPanicContext* panic) nothrow @nogc
 
 extern(C) char* lower(const char* str, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.string : strlen;
+    import mono.std.core.rt : ms_str_len;
 
-    size_t length = strlen(str);
+    size_t length = ms_str_len(str);
     char* result = newString(length, panic);
     if (result is null) return null;
     for (size_t i = 0; i < length; i++)
@@ -214,9 +213,9 @@ extern(C) char* lower(const char* str, MsPanicContext* panic) nothrow @nogc
 
 extern(C) char* upper(const char* str, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.string : strlen;
+    import mono.std.core.rt : ms_str_len;
 
-    size_t length = strlen(str);
+    size_t length = ms_str_len(str);
     char* result = newString(length, panic);
     if (result is null) return null;
     for (size_t i = 0; i < length; i++)
@@ -232,11 +231,11 @@ extern(C) char* upper(const char* str, MsPanicContext* panic) nothrow @nogc
 
 extern(C) char* strim(const char* str, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.string : strlen;
+    import mono.std.core.rt : ms_str_len;
 
     if (str is null) return null;
     size_t start = 0;
-    size_t end = strlen(str);
+    size_t end = ms_str_len(str);
     while (start < end && (str[start] == ' ' || str[start] == '\t' || str[start] == '\n' || str[start] == '\r'))
         start++;
     while (end > start && (str[end - 1] == ' ' || str[end - 1] == '\t' || str[end - 1] == '\n' || str[end - 1] == '\r'))

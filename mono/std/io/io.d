@@ -25,6 +25,10 @@ extern(C) void eecho(const char* str) nothrow
     fprintf(stderr, "%s\n", str);
 }
 
+enum size_t MAX_LINE = 64 * 1024;
+
+// Строка без перевода строки. Конец ввода до первого символа это ошибка CODE.EOF,
+// иначе цикл по input() не узнал бы, что ввод кончился. Последняя строка без \n читается как обычная
 MsResult!(char*)* readline(FILE* file, MsPanicContext* panic) nothrow @nogc
 {
     import core.stdc.stdio : fgetc, ungetc, EOF;
@@ -34,9 +38,10 @@ MsResult!(char*)* readline(FILE* file, MsPanicContext* panic) nothrow @nogc
     size_t length = 0;
     char* buffer = cast(char*) GC_malloc_atomic(capacity);
 
+    int c;
     while (true)
     {
-        int c = fgetc(file);
+        c = fgetc(file);
         if (c == EOF || c == '\n')
             break;
         if (c == '\r')
@@ -48,17 +53,22 @@ MsResult!(char*)* readline(FILE* file, MsPanicContext* panic) nothrow @nogc
         }
         if (length + 1 >= capacity)
         {
+            if (capacity * 2 > MAX_LINE)
+            {
+                // Хвост слишком длинной строки дочитываем, иначе его получил бы следующий input()
+                while (c != EOF && c != '\n') c = fgetc(file);
+                return resultErr!(char*)(CODE.OUT_OF_RANGE, "input line is too long");
+            }
             capacity *= 2;
             char* grown = cast(char*) GC_malloc_atomic(capacity);
             memcpy(grown, buffer, length);
             buffer = grown;
         }
-        // if capacity is more than 64kb, than return an error
-        if (capacity > 64 * 1024)
-            return resultErr!(char*)(CODE.OUT_OF_RANGE, "input line is too long");
         buffer[length++] = cast(char) c;
     }
 
+    if (c == EOF && length == 0)
+        return resultErr!(char*)(CODE.EOF, "end of input");
     buffer[length] = 0;
     return resultOk!(char*)(stringFromBytes(buffer, length, panic));
 }

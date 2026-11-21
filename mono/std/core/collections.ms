@@ -16,7 +16,7 @@
 |   |   if !self.contains(element)
 |   |   |   push(self.elements, element)
 |
-|   [bool]contains(T: element)
+|   [i1]contains(T: element)
 |   |   for e in self.elements
 |   |   |   if e == element
 |   |   |   |   return true
