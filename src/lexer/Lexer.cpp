@@ -9,6 +9,7 @@ Lexer::Lexer(const std::string &sourceCode)
     this->currentTokenType = TokenType::None;
     this->currentTokenValue = "";
     this->isStringnotFinished = false;
+    this->isCharNotFinished = false;
     this->isInMultilineComment = false;
 }
 
@@ -309,6 +310,8 @@ void Lexer::printTokens()
 void Lexer::addToken(TokenType type, const std::string &value)
 {
     std::string trimmed = ParsingFunctions::trim(value); // for safety reasons
+    if (trimmed.empty())
+        return;
     char first = trimmed[0]; if(first-0 < 33) return; // ёбанный компилятор сука
     //IC(trimmed);
     Token token = {type, trimmed, currentLine, currentIndex};
@@ -425,7 +428,7 @@ std::optional<char> Lexer::peek(int offset) const
     {
         return sourceCode[currentLine-1][currentIndex+offset];
     }
-    return NULL;
+    return std::nullopt;
 }
 
 void Lexer::resetValues()

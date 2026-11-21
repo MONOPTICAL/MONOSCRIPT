@@ -119,6 +119,8 @@ extern(C) void ms_rt_init() nothrow @nogc
     GC_set_oom_fn(&ms_out_of_memory); // Когда пизда памяти то вызывается ms_out_of_memory
                                       // Который в свою очередь просто паникует и возвращает null
     tuneHeap();
+    import mono.std.core.abi : installSmallAllocator;
+    installSmallAllocator();
 }
 
 // Boehm по умолчанию собирает, как только выделено больше трети кучи (делитель 3).
@@ -212,7 +214,8 @@ private enum DELETED = -2;
 
 private void* allocate(size_t size, bool hasReferences) nothrow @nogc
 {
-    return hasReferences ? GC_malloc(size) : GC_malloc_atomic(size);
+    import mono.std.core.abi : ms_alloc, ms_alloc_atomic;
+    return hasReferences ? ms_alloc(size) : ms_alloc_atomic(size);
 }
 
 private uint hashKey(const MsMap* map, ulong key) nothrow @nogc

@@ -32,7 +32,7 @@ llvm::Function* CodeGenContext::getOrDeclareFunction(const std::string& name, ll
     if (!func) // Проверяем существует ли уже эта самая функция
     { // Если функция не найдена в модуле, создаём её 
         const bool checked = name == "ms_panic_index" || name == "ms_panic_result" ||
-            name == "ms_str_at" || name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next";
+            name == "ms_str_at" || name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next" || name == "scat_n";
             
         // Если функция является одной из проверяемых, добавляем дополнительный аргумент для контекста паники
         if (checked) {
@@ -128,7 +128,8 @@ llvm::StructType* CodeGenContext::getResultStruct(const std::shared_ptr<TypeNode
 llvm::Value* CodeGenContext::allocateObject(llvm::Value* bytes, bool hasReferences, const std::string& name) {
     llvm::FunctionType* allocType = llvm::FunctionType::get(
         llvm::PointerType::get(TheContext, 0), {llvm::Type::getInt64Ty(TheContext)}, false);
-    return Builder.CreateCall(getOrDeclareFunction(hasReferences ? "GC_malloc" : "GC_malloc_atomic", allocType), {bytes}, name);
+    // ms_alloc: мелкие объекты из своих списков свободных блоков (abi.d), крупные через GC_malloc
+    return Builder.CreateCall(getOrDeclareFunction(hasReferences ? "ms_alloc" : "ms_alloc_atomic", allocType), {bytes}, name);
 }
 
 llvm::Value* CodeGenContext::createArray(llvm::Type* elementType, llvm::Value* size) {
@@ -138,11 +139,34 @@ llvm::Value* CodeGenContext::createArray(llvm::Type* elementType, llvm::Value* s
     // Это справочник для llvm как ложаться типы в памяти, о их размерах и выравнивании
     // Сам он не подбирается: его ставит конструктор CodeGenContext из targetMachine()
 
+    const uint64_t headerBytes = layout.getTypeAllocSize(arrayStruct);
+    const uint64_t elementBytes = layout.getTypeAllocSize(elementType);
+    auto* constSize = llvm::dyn_cast<llvm::ConstantInt>(size);
+
+    // Маленький массив одним блоком: данные сразу за заголовком, data указывает внутрь блока.
+    // Пустой [] получает место под первые элементы (до 16 байт), литерал — ровно под свои.
+    // Вырастет — ms_array_reserve переселит данные в отдельный блок, как раньше.
+    // Большие литералы без ссылок остаются отдельным atomic-блоком: сборщику незачем их просматривать
+    constexpr uint64_t INLINE_EMPTY_BYTES = 16;
+    constexpr uint64_t INLINE_LITERAL_BYTES = 64;
+    if (constSize && elementBytes > 0) {
+        const uint64_t count = constSize->getZExtValue();
+        const uint64_t capacity = count == 0 ? INLINE_EMPTY_BYTES / elementBytes : count;
+        const uint64_t dataBytes = capacity * elementBytes;
+        if (capacity > 0 && (count == 0 || elementType->isPointerTy() || dataBytes <= INLINE_LITERAL_BYTES)) {
+            llvm::Value* block = allocateObject(Builder.getInt64(headerBytes + dataBytes), true, "array");
+            llvm::Value* inlineData = Builder.CreateConstInBoundsGEP1_64(Builder.getInt8Ty(), block, headerBytes, "array_inline");
+            Builder.CreateStore(inlineData, Builder.CreateStructGEP(arrayStruct, block, 0));
+            Builder.CreateStore(size, Builder.CreateStructGEP(arrayStruct, block, 1));
+            Builder.CreateStore(Builder.getInt32(capacity), Builder.CreateStructGEP(arrayStruct, block, 2));
+            return block;
+        }
+    }
+
     // В заголовке лежит ссылка на {ptr, i32, i32} - data, length, capacity
-    llvm::Value* header = allocateObject(Builder.getInt64(layout.getTypeAllocSize(arrayStruct)), true, "array");
+    llvm::Value* header = allocateObject(Builder.getInt64(headerBytes), true, "array");
 
     llvm::Value* data;
-    auto* constSize = llvm::dyn_cast<llvm::ConstantInt>(size);
     if (constSize && constSize->isZero()) {
         // Если размер массива равен нулю, то и нехуй выделять память для data
         data = llvm::ConstantPointerNull::get(llvm::PointerType::get(TheContext, 0));

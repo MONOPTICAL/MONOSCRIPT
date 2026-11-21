@@ -41,7 +41,7 @@ namespace Maps {
 namespace Objects {
     void                            registerStruct(CodeGenContext& context, StructNode& node);
     void                            emitConstructor(CodeGenContext& context, StructNode& node);
-    llvm::Value*                    emitNew(CodeGenContext& context, const std::string& name);
+    llvm::Value*                    emitNew(CodeGenContext& context, const std::string& name, const std::string& init = "");
     llvm::Value*                    emitCopy(CodeGenContext& context, llvm::Value* source, const std::shared_ptr<TypeNode>& type);
 };
 

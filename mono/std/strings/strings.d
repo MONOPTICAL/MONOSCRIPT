@@ -30,6 +30,29 @@ extern(C) char* scat(const char* a, const char* b, MsPanicContext* panic) nothro
     return result;
 }
 
+// Склейка цепочки a + b + c + ...: одно выделение вместо count - 1, без промежуточных строк.
+// Компилятор зовёт её для 3 и более частей, parts лежит на стеке вызывающего
+extern(C) char* scat_n(const(char*)* parts, int count, MsPanicContext* panic) nothrow @nogc
+{
+    import core.stdc.string : memcpy;
+    import mono.std.core.rt : ms_str_len;
+
+    size_t total = 0; // каждая часть не длиннее int.max, а count мал: size_t не переполнится
+    foreach (i; 0 .. count) total += ms_str_len(parts[i]);
+
+    char* result = newString(total, panic); // проверяет предел длины и ставит \0
+    if (result is null) return null;
+
+    char* cursor = result;
+    foreach (i; 0 .. count)
+    {
+        const size_t length = ms_str_len(parts[i]);
+        memcpy(cursor, parts[i], length);
+        cursor += length;
+    }
+    return result;
+}
+
 extern(C) char* substr(const char* str, int start, int length, MsPanicContext* panic) nothrow @nogc
 {
     import core.stdc.string : memcpy, strlen;
@@ -257,54 +280,78 @@ extern(C) bool isSpace(const char* str, MsPanicContext* panic) nothrow @nogc
 
 // В строку
 
+// Цифры числа справа налево в конец буфера, без sprintf и strlen. Возвращает начало записи
+private char* writeDigits(char* end, ulong value, bool negative) nothrow @nogc
+{
+    char* p = end;
+    do { *--p = cast(char)('0' + value % 10); value /= 10; } while (value);
+    if (negative) *--p = '-';
+    return p;
+}
+
+// Модуль без переполнения: для long.min -value не помещается в long
+private ulong magnitude(long value) nothrow @nogc
+{
+    return value < 0 ? 0UL - cast(ulong) value : cast(ulong) value;
+}
+
+private char* digitsToString(const char* digits, size_t length, MsPanicContext* panic) nothrow @nogc
+{
+    import core.stdc.string : memcpy;
+    char* result = newString(length, panic);
+    if (result is null) return null;
+    memcpy(result, digits, length);
+    return result;
+}
+
+// Строка-число во временной ячейке на стеке вызывающего: только для части склейки scat_n,
+// scat_n копирует байты в свой результат, и ячейка больше никому не нужна.
+// slot: 32 байта, выровнены на 8. Раскладка как у newString: {u64 длина, цифры, \0}
+private char* digitsToSlot(char* slot, const char* digits, size_t length) nothrow @nogc
+{
+    import core.stdc.string : memcpy;
+    *cast(ulong*) slot = length;
+    char* data = slot + ulong.sizeof;
+    memcpy(data, digits, length);
+    data[length] = 0;
+    return data;
+}
+
+extern(C) char* ms_fmt_long(char* slot, long value) nothrow @nogc
+{
+    char[24] buffer;
+    char* end = buffer.ptr + buffer.length;
+    char* start = writeDigits(end, magnitude(value), value < 0);
+    return digitsToSlot(slot, start, end - start);
+}
+
+extern(C) char* ms_fmt_ulong(char* slot, ulong value) nothrow @nogc
+{
+    char[24] buffer;
+    char* end = buffer.ptr + buffer.length;
+    char* start = writeDigits(end, value, false);
+    return digitsToSlot(slot, start, end - start);
+}
+
 extern(C) char* toString_int(const int a, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.stdio : sprintf;
-    import core.stdc.string : strlen, strcpy;
-
-    char[20] buffer;
-    sprintf(buffer.ptr, "%d", a);
-
-    size_t len_a = strlen(buffer.ptr);
-
-    char* result = newString(len_a, panic);
-    if (result is null) return null;
-
-    strcpy(result, buffer.ptr);
-
-    return result;
+    return toString_long(a, panic);
 }
 
 extern(C) char* toString_long(const long a, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.stdio : sprintf;
-    import core.stdc.string : strlen, strcpy;
-
-    char[32] buffer;
-    sprintf(buffer.ptr, "%ld", a);
-
-    size_t len_a = strlen(buffer.ptr);
-
-    char* result = newString(len_a, panic);
-    if (result is null) return null;
-
-    strcpy(result, buffer.ptr);
-
-    return result;
+    char[24] buffer;
+    char* end = buffer.ptr + buffer.length;
+    char* start = writeDigits(end, magnitude(a), a < 0);
+    return digitsToString(start, end - start, panic);
 }
 
 extern(C) char* toString_ulong(const ulong a, MsPanicContext* panic) nothrow @nogc
 {
-    import core.stdc.stdio : sprintf;
-    import core.stdc.string : strlen, strcpy;
-
-    char[32] buffer;
-    sprintf(buffer.ptr, "%lu", a);
-
-    char* result = newString(strlen(buffer.ptr), panic);
-    if (result is null) return null;
-    strcpy(result, buffer.ptr);
-    return result;
+    char[24] buffer;
+    char* end = buffer.ptr + buffer.length;
+    char* start = writeDigits(end, a, false);
+    return digitsToString(start, end - start, panic);
 }
 
 extern(C) char* toString_bool(const bool a, MsPanicContext* panic) nothrow @nogc

@@ -10,6 +10,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Target/TargetMachine.h>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 #include <memory> 
@@ -26,6 +27,9 @@ struct StructLayout {
     std::vector<std::shared_ptr<VariableAssignNode>> fields;
     std::map<std::string, std::shared_ptr<FunctionNode>> methods;
     bool                                             hasReferences = false; // Иначе память без ссылок: сборщику просматривать незачем
+    // P(args) с init, который сам сразу присваивает поля: свой конструктор без их значений по умолчанию
+    std::map<std::string, llvm::Function*>           initConstructors;  // имя init -> конструктор
+    std::map<std::string, std::set<std::string>>    initSkippedFields; // имя init -> поля без значения по умолчанию
 };
 
 class CodeGenContext {

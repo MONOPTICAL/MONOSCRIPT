@@ -65,10 +65,12 @@ if(LLVM_FOUND)
   file(GLOB_RECURSE D_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/mono/*.d") # Все .d файлы в mono и подпапках
   set(D_LIB ${CMAKE_BINARY_DIR}/libm_std.so) # Путь к .so библиотеке
 
-  # Создаём .so библиотеку из .d файлов
+  # Создаём .so библиотеку из .d файлов.
+  # -O -inline: без них вся библиотека работает как отладочная сборка (strings: 146 -> 81 мс).
+  # -release не ставим: он выключает проверки границ внутри самой библиотеки
   add_custom_command(
       OUTPUT ${D_LIB}
-      COMMAND dmd "-I${CMAKE_SOURCE_DIR}" -betterC -shared -fPIC -L-lgc -of=${D_LIB} ${D_SOURCES}
+      COMMAND dmd "-I${CMAKE_SOURCE_DIR}" -betterC -O -inline -shared -fPIC -L-lgc -of=${D_LIB} ${D_SOURCES}
       DEPENDS ${D_SOURCES}
       COMMENT "Building D shared library: ${D_LIB}"
   )

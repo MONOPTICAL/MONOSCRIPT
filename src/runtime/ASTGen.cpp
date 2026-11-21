@@ -881,7 +881,7 @@ void ASTGen::visit(CallNode& node) {
         return;
     }
     if (!calleeFunc && context.Structs.count(node.callee)) {
-        result = Objects::emitNew(context, node.callee);
+        result = Objects::emitNew(context, node.callee, node.init);
         // init выбрала семантика
         if (!node.init.empty()) {
             auto init = context.Structs.at(node.callee).methods.find(node.init);
@@ -974,6 +974,72 @@ void ASTGen::visit(BinaryOpNode& node) {
         result = context.emitCall(declareUserFunction(context, *node.overload),
             {Arrays::emitValue(context, node.left, parameters[0].first), Arrays::emitValue(context, node.right, parameters[1].first)});
         return;
+    }
+    // a + b + c + ...: одна склейка scat_n вместо цепочки scat с промежуточными строками
+    if (node.op == "scat") {
+        std::vector<ASTNode*> parts;
+        std::function<void(const std::shared_ptr<ASTNode>&)> collect = [&](const std::shared_ptr<ASTNode>& part) {
+            auto inner = std::dynamic_pointer_cast<BinaryOpNode>(part);
+            if (inner && inner->op == "scat" && !inner->overload && !inner->implicitCastTo) {
+                collect(inner->left);
+                collect(inner->right);
+            } else parts.push_back(part.get());
+        };
+        collect(node.left);
+        collect(node.right);
+
+        if (parts.size() >= 3) {
+            auto* ptrType = context.Builder.getPtrTy();
+            auto* arrayType = llvm::ArrayType::get(ptrType, parts.size());
+            // В entry-блоке: внутри цикла alloca растил бы стек на каждой итерации
+            llvm::AllocaInst* slots = context.createEntryAlloca(arrayType, "scat.parts");
+
+            // Целое число в склейке печатается в свою ячейку на стеке, а не в строку из GC:
+            // scat_n только копирует байты, ячейку освобождает выход из функции. Иначе nullptr
+            auto emitScatNumberPart = [&](ASTNode* part) -> llvm::Value* {
+                auto* call = dynamic_cast<CallNode*>(part);
+                if (!call || call->arguments.size() != 1) return nullptr;
+                const bool isUnsigned = call->callee == "toString_ulong";
+                if (!isUnsigned && call->callee != "toString_int" && call->callee != "toString_long") return nullptr;
+
+                const auto& argument = call->arguments[0];
+                llvm::Value* value = nullptr;
+                if (Arrays::isLiteral(argument)) value = Arrays::emitLiteral(context, argument, argument->inferredType);
+                else { argument->accept(*this); value = getResult(); }
+                if (!value) return nullptr;
+                // Как аргумент toString_*: сначала каст семантики, потом тип параметра, потом i64 для ms_fmt_*
+                value = TypeConversions::loadValueIfPointer(context, value, "arg");
+                value = TypeConversions::applyImplicitCast(context, value, argument->implicitCastTo, "", TypeConversions::isUnsignedNode(argument));
+                const auto finalType = argument->implicitCastTo ? argument->implicitCastTo : argument->inferredType;
+                const bool unsignedValue = finalType && isUnsignedTypeName(finalType->toString());
+                auto* i64 = context.Builder.getInt64Ty();
+                if (call->callee == "toString_int")
+                    value = TypeConversions::convertValueToType(context, value, context.Builder.getInt32Ty(), "", unsignedValue);
+                value = TypeConversions::convertValueToType(context, value, i64, "", isUnsigned || (unsignedValue && call->callee != "toString_int"));
+
+                // {u64 длина, до 20 цифр со знаком, \0} помещается в 32 байта, выравнивание 8 под длину
+                llvm::AllocaInst* slot = context.createEntryAlloca(llvm::ArrayType::get(i64, 4), "scat.num");
+                llvm::Function* format = context.getOrDeclareFunction(isUnsigned ? "ms_fmt_ulong" : "ms_fmt_long",
+                    llvm::FunctionType::get(ptrType, {ptrType, i64}, false));
+                return context.Builder.CreateCall(format, {slot, value}, "scat.digits");
+            };
+            for (size_t i = 0; i < parts.size(); ++i) { // слева направо: порядок побочных эффектов как у цепочки scat
+                llvm::Value* value = emitScatNumberPart(parts[i]);
+                if (!value) {
+                    parts[i]->accept(*this);
+                    value = getResult();
+                    if (!value) { result = nullptr; return; }
+                    value = TypeConversions::loadValueIfPointer(context, value, "scat.part");
+                    if (parts[i]->implicitCastTo)
+                        value = TypeConversions::applyImplicitCast(context, value, parts[i]->implicitCastTo, "scat.part");
+                }
+                context.Builder.CreateStore(value, context.Builder.CreateConstInBoundsGEP2_32(arrayType, slots, 0, i));
+            }
+            llvm::Function* scatN = context.getOrDeclareFunction("scat_n",
+                llvm::FunctionType::get(ptrType, {ptrType, context.Builder.getInt32Ty()}, false));
+            result = context.emitCall(scatN, {slots, context.Builder.getInt32(parts.size())}, "concat_result");
+            return;
+        }
     }
     node.left->accept(*this);
     llvm::Value* left = getResult();

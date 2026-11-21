@@ -8,6 +8,69 @@ namespace Objects
         return field.inferredType ? field.inferredType : field.type;
     }
 
+    // Значение по умолчанию без побочных эффектов: его можно не вычислять, если init всё равно перезапишет поле
+    static bool isPlainLiteral(const std::shared_ptr<ASTNode>& node)
+    {
+        if (!node || std::dynamic_pointer_cast<NumberNode>(node) || std::dynamic_pointer_cast<FloatNumberNode>(node)
+            || std::dynamic_pointer_cast<StringNode>(node) || std::dynamic_pointer_cast<NoneNode>(node))
+            return true;
+        if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node))
+            return unary->op == "neg" && isPlainLiteral(unary->operand);
+        if (auto block = std::dynamic_pointer_cast<BlockNode>(node)) { // литерал [1, 2, "x"]
+            for (const auto& element : block->statements)
+                if (!element || !isPlainLiteral(element)) return false;
+            return true;
+        }
+        return false;
+    }
+
+    // Выражение точно не видит self: тогда объект до него не дотянется, пока init его заполняет.
+    // Неизвестный вид узла считаем опасным
+    static bool avoidsSelf(const std::shared_ptr<ASTNode>& node, const StructLayout& layout)
+    {
+        if (!node || isPlainLiteral(node)) return true;
+        if (auto identifier = std::dynamic_pointer_cast<IdentifierNode>(node)) return identifier->name != "self";
+        if (auto binary = std::dynamic_pointer_cast<BinaryOpNode>(node)) return avoidsSelf(binary->left, layout) && avoidsSelf(binary->right, layout);
+        if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) return avoidsSelf(unary->operand, layout);
+        if (auto block = std::dynamic_pointer_cast<BlockNode>(node)) {
+            for (const auto& element : block->statements) if (!avoidsSelf(element, layout)) return false;
+            return true;
+        }
+        if (auto call = std::dynamic_pointer_cast<CallNode>(node)) {
+            if (layout.methods.count(call->callee) || call->callee.starts_with("init")) return false; // метод видит self
+            for (const auto& argument : call->arguments) if (!avoidsSelf(argument, layout)) return false;
+            return true;
+        }
+        if (auto access = std::dynamic_pointer_cast<AccessExpression>(node)) {
+            for (auto link = access; link; link = std::dynamic_pointer_cast<AccessExpression>(link->nextAccess)) {
+                if (link->baseName == "self" || !avoidsSelf(link->expression, layout)) return false;
+                if (link->nextAccess && !std::dynamic_pointer_cast<AccessExpression>(link->nextAccess)) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // Поля, которые init присваивает первыми инструкциями, ещё до любого обращения к self.
+    // Смотрим только начало тела: первая же другая инструкция останавливает разбор
+    static std::set<std::string> fieldsAssignedFirst(const FunctionNode& init, const StructLayout& layout)
+    {
+        std::set<std::string> fields;
+        auto body = std::dynamic_pointer_cast<BlockNode>(init.body);
+        if (!body) return fields;
+        for (const auto& statement : body->statements) {
+            auto assign = std::dynamic_pointer_cast<ReassignMemberNode>(statement);
+            auto target = assign ? std::dynamic_pointer_cast<AccessExpression>(assign->accessExpression) : nullptr;
+            auto member = target ? std::dynamic_pointer_cast<AccessExpression>(target->nextAccess) : nullptr;
+            // Ровно self.поле = выражение: без индекса и без продолжения цепочки
+            if (!target || target->baseName != "self" || target->notation != "." || target->expression && !std::dynamic_pointer_cast<IdentifierNode>(target->expression)
+                || !member || member->nextAccess || !member->notation.empty() || !avoidsSelf(assign->expression, layout))
+                break;
+            fields.insert(target->memberName);
+        }
+        return fields;
+    }
+
     // Раскладка нужна до генерации функций: P() можно вызвать раньше объявления структуры
     void registerStruct(CodeGenContext& context, StructNode& node)
     {
@@ -38,6 +101,22 @@ namespace Objects
         );
 
         layout.constructor->addFnAttr("ms.panic_context");
+
+        for (const auto& [name, method] : layout.methods) {
+            if (name != "init" && !name.starts_with("init(")) continue;
+            std::set<std::string> skipped;
+            for (const auto& field : fieldsAssignedFirst(*method, layout)) {
+                auto index = layout.fieldIndex.find(field);
+                if (index != layout.fieldIndex.end() && isPlainLiteral(layout.fields[index->second]->expression))
+                    skipped.insert(field);
+            }
+            if (skipped.empty()) continue;
+            auto* constructor = llvm::Function::Create(layout.constructor->getFunctionType(), llvm::Function::PrivateLinkage,
+                "__ms_new_" + node.name + "_for_" + name, context.TheModule.get());
+            constructor->addFnAttr("ms.panic_context");
+            layout.initConstructors[name] = constructor;
+            layout.initSkippedFields[name] = std::move(skipped);
+        }
         context.Structs[node.name] = layout;
     }
 
@@ -47,24 +126,29 @@ namespace Objects
         return context.allocateObject(context.Builder.getInt64(size), layout.hasReferences, "object");
     }
 
-    // Значения по умолчанию вычисляются при каждом P(), поэтому конструктор это функция
-    void emitConstructor(CodeGenContext& context, StructNode& node)
+    // Значения по умолчанию вычисляются при каждом P(), поэтому конструктор это функция.
+    // skipped: поля, которые init перезапишет сразу; в них ноль, значение по умолчанию не вычисляется
+    static void emitConstructorBody(CodeGenContext& context, const StructLayout& layout, llvm::Function* constructor,
+                                    const std::set<std::string>& skipped)
     {
-        const StructLayout& layout = context.Structs.at(node.name);
-
         auto outerPanicContext = context.PanicContext;
-        context.PanicContext = layout.constructor->getArg(0);
+        context.PanicContext = constructor->getArg(0);
         auto outerNamedValues = context.NamedValues;
         // Значение поля может читать глобальную переменную (Color.Blue), alloca чужой функции здесь не видна
         std::erase_if(context.NamedValues, [](const auto& entry) { return !llvm::isa_and_nonnull<llvm::GlobalValue>(entry.second); });
 
-        context.Builder.SetInsertPoint(llvm::BasicBlock::Create(context.TheContext, "entry", layout.constructor));
+        context.Builder.SetInsertPoint(llvm::BasicBlock::Create(context.TheContext, "entry", constructor));
         llvm::Value* object = allocate(context, layout);
 
         for (size_t i = 0; i < layout.fields.size(); i++) {
             context.CurrentLine = layout.fields[i]->line;
+            llvm::Value* field = context.Builder.CreateStructGEP(layout.type, object, i);
+            if (skipped.count(layout.fields[i]->name)) { // atomic-память не обнулена: ноль пишем сами
+                context.Builder.CreateStore(llvm::Constant::getNullValue(layout.type->getElementType(i)), field);
+                continue;
+            }
             llvm::Value* value = Arrays::emitValue(context, layout.fields[i]->expression, fieldType(*layout.fields[i]));
-            context.Builder.CreateStore(value, context.Builder.CreateStructGEP(layout.type, object, i));
+            context.Builder.CreateStore(value, field);
         }
         context.Builder.CreateRet(object);
 
@@ -73,9 +157,19 @@ namespace Objects
         context.PanicContext = outerPanicContext;
     }
 
-    llvm::Value* emitNew(CodeGenContext& context, const std::string& name)
+    void emitConstructor(CodeGenContext& context, StructNode& node)
     {
-        return context.emitCall(context.Structs.at(name).constructor, {}, "object");
+        const StructLayout& layout = context.Structs.at(node.name);
+        emitConstructorBody(context, layout, layout.constructor, {});
+        for (const auto& [name, constructor] : layout.initConstructors)
+            emitConstructorBody(context, layout, constructor, layout.initSkippedFields.at(name));
+    }
+
+    llvm::Value* emitNew(CodeGenContext& context, const std::string& name, const std::string& init)
+    {
+        const StructLayout& layout = context.Structs.at(name);
+        auto special = layout.initConstructors.find(init);
+        return context.emitCall(special != layout.initConstructors.end() ? special->second : layout.constructor, {}, "object");
     }
 
     // Поверхностная копия: вложенные объекты остаются общими
