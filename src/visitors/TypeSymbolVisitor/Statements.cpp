@@ -552,6 +552,19 @@ void TypeSymbolVisitor::visit(FunctionNode &node)
     if(isEntry && !node.parameters.empty())
         LogError("Entry function " + node.name + " cannot have parameters yet", node.shared_from_this());
 
+    // Тест зовёт раннер ms test: аргументов ему взять неоткуда, а провал виден по панике или result с ошибкой
+    if (std::find(node.labels.begin(), node.labels.end(), "@test") != node.labels.end()) {
+        if (!node.associated.empty() || contexts.size() > 1 || !node.typeParameters.empty())
+            LogError("Test " + node.name + " must be a top-level non-generic function", node.shared_from_this());
+        if (isEntry)
+            LogError("Test " + node.name + " cannot be an entry function", node.shared_from_this());
+        if (!node.parameters.empty())
+            LogError("Test " + node.name + " cannot have parameters", node.shared_from_this());
+        const std::string returned = node.returnType->toString();
+        if (returned != "void" && returned != "result<void>")
+            LogError("Test " + node.name + " must return void or result<void>", node.shared_from_this());
+    }
+
     // Если не вывилась ошибка, добавляем функцию в реестр
     Context currentFunction = {
         .labels = labels, // Добавляем метки функции
@@ -1201,8 +1214,12 @@ void TypeSymbolVisitor::visit(CallNode& node) {
         node.callee = local->name;
     } else if (scope != moduleScopes.end()) {
         auto visible = scope->second.find(node.callee);
-        if (visible != scope->second.end())
+        if (visible != scope->second.end()) {
             node.callee = visible->second->name;
+            // Область модуля хранит одну перегрузку на имя: lib::show(i32). Выбираем из всей группы lib::show
+            if (auto group = overloads.find(node.callee.substr(0, node.callee.find('('))); group != overloads.end())
+                node.callee = resolveOverload(group->first, group->second, node, argTypes);
+        }
     }
 
     if (contexts.back().structsFullName.count(node.callee)) {
@@ -1439,6 +1456,10 @@ void TypeSymbolVisitor::visit(CallNode& node) {
 
     if (checkLabels("@pure") && std::find(func->labels.begin(), func->labels.end(), "@pure") == func->labels.end())
         LogError("Pure function cannot call impure function: " + node.callee, node.shared_from_this());
+
+    // shortcut: передача теста по имени как func<> не ловится, добавить проверку в IdentifierNode, если начнут так делать
+    if (std::find(func->labels.begin(), func->labels.end(), "@test") != func->labels.end())
+        LogError("Test " + node.callee + " cannot be called, it runs only under ms test", node.shared_from_this());
 
     // Проверяем количество аргументов
     if (argTypes.size() != func->parameters.size()) {

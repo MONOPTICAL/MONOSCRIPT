@@ -41,6 +41,7 @@ public:
     std::map<std::string, llvm::Value*> NamedValues; // Простая таблица символов для переменных/параметров
     std::unordered_map<std::string, llvm::Constant*> stringCache;
 
+    static inline bool                  TestMode = false; // ms test: старт зовёт @test функции вместо main, обычная сборка их выкидывает
     llvm::Function*                     StartFunction = nullptr; // Точка входа программы: инициализирует рантайм и глобальные переменные
     std::shared_ptr<TypeNode>           CurrentReturnType; // Что возвращает функция, которая генерируется сейчас
     std::map<std::string, StructLayout> Structs;

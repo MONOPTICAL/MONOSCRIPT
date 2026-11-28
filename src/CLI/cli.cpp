@@ -18,6 +18,7 @@ void printHelp(const char* programName) {
               << bold << "RUN" << reset << "\n";
     option("run FILE", "Run a program through the JIT");
     option("--compile OUT FILE", "Build a native executable");
+    option("test FILE", "Run the @test functions of a program");
     option("--offOptimization", "Run or build without LLVM optimization");
     option("--timings", "Show how long each compiler stage took");
     std::cout << "\n" << bold << "INSPECT" << reset << "\n";
@@ -46,6 +47,8 @@ CLIOptions parseArgs(int argc, char* argv[]) {
             options.showSymantic = true;
         } else if (arg == "--run" || arg == "run") {
             options.runJIT = true;
+        } else if (arg == "test") {
+            options.testMode = options.runJIT = true;
         } else if (arg == "--compile") {
             options.compileExecutable = true;
             if (i + 1 < argc) {

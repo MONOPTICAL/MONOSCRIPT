@@ -223,6 +223,7 @@ std::shared_ptr<ASTNode> Parser::parseIf()
     const int indent = getIndentLevel(lines[lineIndex]);
     consume(TokenType::Keyword, "Expected 'if' keyword");
     auto condition = parseExpression();
+    bool elseOnSameLine = false; // if a: x else: y
     auto branchBody = [&]() -> std::shared_ptr<BlockNode> {
         if (match(TokenType::Colon)) {
             if (isEndOfLine()) throwError("Expected a statement after ':'");
@@ -234,6 +235,10 @@ std::shared_ptr<ASTNode> Parser::parseIf()
             body->line = lineIndex; body->column = tokenIndex;
             const int bodyLine = lineIndex;
             body->statements.push_back(parseStatement());
+            if (lineIndex == bodyLine && !isEndOfLine() && check(TokenType::Keyword) && current().value == "else") {
+                elseOnSameLine = true; // else разберёт вызывающий, строка ещё не закончена
+                return body;
+            }
             if (lineIndex != bodyLine || !isEndOfLine())
                 throwError("Inline if/else requires a single simple statement");
             nextLine();
@@ -247,7 +252,18 @@ std::shared_ptr<ASTNode> Parser::parseIf()
     };
     auto thenBlock = branchBody();
     std::shared_ptr<ASTNode> elseBlock;
-    if (!isEndOfFile() && getIndentLevel(lines[lineIndex]) == indent) {
+    if (elseOnSameLine) {
+        advance(); // else
+        if (check(TokenType::Keyword) && current().value == "if") {
+            elseBlock = parseIf();
+            lineIndex++;
+        } else {
+            elseOnSameLine = false;
+            elseBlock = branchBody();
+            if (elseOnSameLine) throwError("Unexpected 'else' after else branch");
+        }
+    }
+    else if (!isEndOfFile() && getIndentLevel(lines[lineIndex]) == indent) {
         tokenIndex = indent;
         if (current().value == "else") {
             advance();

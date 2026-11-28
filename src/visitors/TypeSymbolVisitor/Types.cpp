@@ -97,6 +97,8 @@ void TypeSymbolVisitor::visit(IdentifierNode& node)
             auto visible = scope->second.find(node.name);
             if (visible != scope->second.end()) internalName = visible->second->name;
         }
+        if (overloads.count(internalName.substr(0, internalName.find('('))))
+            LogError("Function " + node.name + " is overloaded and cannot be passed by name, wrap the one you need in a lambda", node.shared_from_this());
         if (auto local = findLocalFunction(contexts.back(), node.name)) {
             function = local;
             internalName = local->name;

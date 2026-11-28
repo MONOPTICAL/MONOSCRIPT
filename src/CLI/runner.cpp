@@ -147,6 +147,7 @@ int runProgram(std::shared_ptr<ProgramNode> combinedAST, const std::string& curr
             auto t_jit_end = std::chrono::high_resolution_clock::now();
 #endif
             if (result == RUN_FAILED) return RUN_FAILED;
+            if (CodeGenContext::TestMode) return result; // Итог уже напечатал ms_test_summary
 
             std::cout << ui::style(stdout, result == 0 ? ui::DIM : ui::ACCENT) << "[" << entryFunctionName << " exited with code " << result << "]"
                       << ui::style(stdout, ui::RESET) << std::endl;

@@ -8,6 +8,7 @@
 #include "CLI/headers/repl.h"
 #include "errors/headers/ErrorEngine.h"
 #include "loader/headers/loader.h"
+#include "runtime/headers/CodeGenContext.h"
 #include <gc/gc.h>
 #include <iostream>
 #include <chrono>
@@ -25,6 +26,7 @@ int main(int argc, char* argv[]) {
     try {
         // Парсинг аргументов
         CLIOptions options = parseArgs(argc, argv);
+        CodeGenContext::TestMode = options.testMode;
 
         // Тесты фронтенда
         if (options.runTests) {

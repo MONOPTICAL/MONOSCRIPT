@@ -106,13 +106,16 @@ The return type goes in square brackets, and the parameter type goes before its 
 - `while ...`
 - `break`, `continue`
 
-A single simple statement can follow `:` on the same line. `else` and `else if` stay on their own lines; inline and indented branches can be mixed:
+A single simple statement can follow `:` on the same line. After an inline branch, `else` and `else if` can continue on the same line or start their own; inline and indented branches can be mixed:
 
 ```go
 [i32]sign(i32: n)
 |   if n < 0: return -1
 |   else if n == 0: return 0
 |   else: return 1
+
+[i32]abs(i32: i)
+|   if i < 0: return i * (-1) else: return i
 ```
 
 An inline branch contains exactly one statement. Nested control blocks use the indented form.
@@ -128,6 +131,7 @@ Labels go after the function declaration:
 |`@pure`|No side effects, checked by the compiler|
 |`@private`|Hidden from imports|
 |`@overwrite`|Replaces an imported function on purpose|
+|`@test`|A unit test, run only by `ms test`, see [Testing](#testing)|
 
 ### Generic Functions
 
@@ -188,7 +192,7 @@ A lambda captures the local variables it sees by value, at the moment it is crea
 
 ### Overloading
 
-Functions with the same name and different parameters are separate functions. A call picks the one whose parameters fit the arguments best: an exact type, then the nearest lossless widening, then an integer to a float. An integer literal fits `i32` best and a decimal literal fits `f64`. Two equally good candidates make the call ambiguous; add `->` to choose. An overloaded function cannot be passed by name; wrap the one you need in a lambda. Generic functions and `main` cannot be overloaded.
+Functions with the same name and different parameters are separate functions. A call picks the one whose parameters fit the arguments best: an exact type, then the nearest lossless widening, then an integer to a float. An integer literal fits `i32` best and a decimal literal fits `f64`. Two equally good candidates make the call ambiguous; add `->` to choose. An overloaded function cannot be passed by name; wrap the one you need in a lambda. Generic functions and `main` cannot be overloaded. Overloads work the same across modules: an imported `show` picks among all of the module's `show` functions, also under an alias.
 
 ```go
 [string]show(i32: x)
@@ -323,3 +327,48 @@ use
 [i32]helper() @overwrite    // without @overwrite, a name clash is a compile error
 |   return 100
 ```
+
+### Testing
+
+A function marked `@test` is a unit test. It lives next to the code it checks and sees the module's `@private` functions. `ms run` and `ms --compile` leave tests out, and `ms test` runs them instead of `main`:
+
+```go
+use
+|> mono.tests
+
+[result<i32>]half(i32: n)
+|   if n % 2 != 0
+|   |   return err(1, "odd: " + n)
+|   return ok(n / 2)
+
+[void]half_of_ten() @test
+|   assert_eq(half(10).value, 5)
+
+[result<void>]odd_is_an_error() @test
+|   assert_err(half(3))
+|   n ^= half(8)?
+|   assert(n == 4, "half of 8")
+|   return ok()
+```
+
+```
+$ ms test half.ms
+  ok    half_of_ten
+  ok    odd_is_an_error
+
+2 passed, 0 failed
+```
+
+A test is a top-level function without parameters that returns `void` or `result<void>`. It cannot be generic, a method, a local function or `@entry`, and ordinary code cannot call it. A test fails on any panic, including a failed assertion, or when it returns an error, for example through `?`. Tests run in declaration order in one process, and the remaining tests still run after a failure. Global variables are initialized once before the first test. `ms test` exits with code 1 if any test failed; a program run with `ms test` does not need `main`. A larger example with a table-driven test and `assert_panics` is in [unit_tests.ms](tests/frontend/examples/unit_tests.ms).
+
+`mono.tests` provides the assertions, written in MONOSCRIPT on top of `panic`:
+
+|Function|Fails when|
+|---|---|
+|`assert(cond)`, `assert(cond, msg)`|`cond` is false|
+|`assert_eq(got, want)`|the values differ, the message shows both|
+|`assert_err(r)`|the result is not an error|
+|`assert_panics(f)`|calling `f` does not panic|
+|`fail(msg)`|always|
+
+The line in a failed assertion's message points into `mono.tests`, not at the test; runtime panics such as an out-of-bounds index report their own line. Tests share the global state of one process: a panic does not undo side effects, so a test that changes a global or a file can affect the tests after it. `ms test` runs every `@test` of the program, including tests in imported modules.

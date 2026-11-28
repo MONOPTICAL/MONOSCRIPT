@@ -72,11 +72,42 @@ llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node)
     return function;
 }
 
+static bool isTest(const std::shared_ptr<ASTNode>& n) {
+    auto function = std::dynamic_pointer_cast<FunctionNode>(n);
+    return function && std::find(function->labels.begin(), function->labels.end(), "@test") != function->labels.end();
+}
+
+static void finishTestStart(CodeGenContext& context, ProgramNode& node, llvm::BasicBlock* startBlock) {
+    auto& B = context.Builder;
+    B.SetInsertPoint(startBlock);
+    auto report = context.getOrDeclareFunction("ms_test_report",
+        llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy(), B.getPtrTy(), B.getPtrTy()}, false));
+    for (auto& n : node.body) {
+        if (!isTest(n)) continue;
+        auto& test = static_cast<FunctionNode&>(*n);
+        llvm::Function* function = context.TheModule->getFunction(test.name);
+        llvm::Value* returned = B.CreateCall(function, {context.PanicContext});
+        
+        llvm::Value* result = function->getReturnType()->isVoidTy() ? llvm::ConstantPointerNull::get(B.getPtrTy()) : returned;
+        B.CreateCall(report, {B.CreateGlobalString(test.name), context.PanicContext, result});
+    }
+    auto summary = context.getOrDeclareFunction("ms_test_summary", llvm::FunctionType::get(B.getInt32Ty(), false));
+    B.CreateRet(B.CreateCall(summary));
+    B.ClearInsertionPoint();
+}
+
 // Завершает стартовую функцию: вызывает функцию пользователя и возвращает её код.
 // Стартовая функция становится настоящим main, поэтому JIT и собранный файл запускаются одинаково
 static void finishStartFunction(CodeGenContext& context, ProgramNode& node, llvm::BasicBlock* startBlock) {
     llvm::Function* start = context.StartFunction; // Получаем указатель на стартовую функцию
     context.StartFunction = nullptr; // Сбрасываем наху указатель чтобы случайно ещё один раз не использовать
+
+    if (CodeGenContext::TestMode) {
+        finishTestStart(context, node, startBlock);
+        if (llvm::Function* userMain = context.TheModule->getFunction("main")) userMain->setName("__ms_user_main");
+        start->setName("main");
+        return;
+    }
 
     // Получаем главную функцию программы, или main или любая другая у которой есть label "@entry"
     llvm::Function* entry = context.TheModule->getFunction(CodeGenContext::findEntryName(node));
@@ -123,6 +154,7 @@ void ASTGen::visit(ProgramNode& node) {
 
     // И так же с функциями объявляем сигнатуры заранее, чтобы их можно было вызывать до определения
     auto declare = [&](const std::shared_ptr<ASTNode>& n) {
+        if (isTest(n) && !CodeGenContext::TestMode) return; // Тесты не попадают ни в run, ни в бинарник
         if (auto function = std::dynamic_pointer_cast<FunctionNode>(n); function && function->associated.empty() && function->typeParameters.empty()) {
             declareUserFunction(context, *function);
         }
@@ -156,6 +188,7 @@ void ASTGen::visit(ProgramNode& node) {
 
     std::function<void(const std::shared_ptr<ASTNode>&)> emit = [&](const std::shared_ptr<ASTNode>& n) {
         if (!n) return;
+        if (isTest(n) && !CodeGenContext::TestMode) return;
 
         // Тело namespace это те же глобальные объявления: переменные тоже идут в стартовую функцию
         if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(n)) {

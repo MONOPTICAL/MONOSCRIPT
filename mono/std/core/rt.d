@@ -2,7 +2,7 @@ module mono.std.core.rt;
 
 import core.stdc.stdio : fflush, fprintf, snprintf, stderr, stdout;
 import core.stdc.stdlib : exit, getenv;
-import mono.std.core.abi : MsArray, MsPanicContext, stringFromCString;
+import mono.std.core.abi : MsArray, MsPanicContext, MsResultVoid, stringFromCString;
 import core.sys.posix.unistd : isatty;
 
 extern(C) nothrow @nogc
@@ -389,4 +389,44 @@ extern(C) void* ms_map_copy(MsMap* source) nothrow @nogc
         memcpy(map.index, source.index, source.indexSize * int.sizeof);
     }
     return map;
+}
+
+// ms test: итог одного теста. Провал это паника или result<void> с ошибкой
+private __gshared int testsPassed, testsFailed;
+
+extern(C) void ms_test_report(const char* name, MsPanicContext* panic, MsResultVoid* result) nothrow @nogc
+{
+    fflush(stdout);
+    const bool color = isatty(1) && getenv("NO_COLOR") is null;
+    const(char)* red = color ? "\033[1;31m".ptr : "".ptr, green = color ? "\033[32m".ptr : "".ptr, reset = color ? "\033[0m".ptr : "".ptr;
+
+    if (panic.pending)
+    {
+        testsFailed++;
+        fprintf(stdout, "  %sFAIL%s  %s: %s", red, reset, name, panic.message);
+        if (panic.line > 0) fprintf(stdout, " (line %d)", panic.line);
+        fprintf(stdout, "\n");
+        // stackLimit остаётся: его ставит ms_stack_init один раз на всю программу
+        panic.pending = false;
+        panic.line = 0;
+        panic.message = null;
+    }
+    else if (result !is null && !result.ok)
+    {
+        testsFailed++;
+        fprintf(stdout, "  %sFAIL%s  %s: error %d: %s\n", red, reset, name, result.code, result.error);
+    }
+    else
+    {
+        testsPassed++;
+        fprintf(stdout, "  %sok%s    %s\n", green, reset, name);
+    }
+    fflush(stdout);
+}
+
+extern(C) int ms_test_summary() nothrow @nogc
+{
+    fprintf(stdout, "\n%d passed, %d failed\n", testsPassed, testsFailed);
+    fflush(stdout);
+    return testsFailed > 0 ? 1 : 0;
 }
