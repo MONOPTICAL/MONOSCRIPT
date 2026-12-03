@@ -197,4 +197,69 @@ namespace Objects
         context.Builder.CreateMemCpy(result, align, source, align, context.TheModule->getDataLayout().getTypeAllocSize(layout.type));
         return result;
     }
+
+    // В другой поток массив, map и структура уходят копией. Строки неизменяемые, chan и task затем и нужны,
+    // чтобы их делили. shortcut: func и result уходят как есть, объекты в их захвате или значении остаются общими
+    static bool needsDeepCopy(CodeGenContext& context, const std::shared_ptr<TypeNode>& type)
+    {
+        if (auto generic = std::dynamic_pointer_cast<GenericTypeNode>(type))
+            return generic->baseName == "array" || generic->baseName == "map";
+        return type && context.Structs.count(type->toString());
+    }
+
+    // ptr __ms_deep_copy.<тип>(ptr): копия со всеми вложенными массивами, map и структурами.
+    // shortcut: объекты с циклом ссылок (a.next = a) копируются бесконечно, нужен словарь уже скопированных, если такие появятся
+    llvm::Function* deepCopyFunction(CodeGenContext& context, const std::shared_ptr<TypeNode>& type)
+    {
+        if (!needsDeepCopy(context, type)) return nullptr;
+        const std::string name = "__ms_deep_copy." + type->toString();
+        if (llvm::Function* existing = context.TheModule->getFunction(name)) return existing; // и рекурсивный тип зовёт сам себя
+
+        auto& b = context.Builder;
+        llvm::Type* ptr = b.getPtrTy();
+        llvm::Function* function = llvm::Function::Create(llvm::FunctionType::get(ptr, {ptr}, false),
+            llvm::Function::InternalLinkage, name, context.TheModule.get());
+        auto savedBlock = b.GetInsertBlock();
+        auto savedPoint = b.GetInsertPoint();
+        b.SetInsertPoint(llvm::BasicBlock::Create(context.TheContext, "entry", function));
+
+        llvm::Value* copy = emitCopy(context, function->getArg(0), type); // сначала поверхностная копия
+        auto generic = std::dynamic_pointer_cast<GenericTypeNode>(type);
+        if (generic && generic->baseName == "map") {
+            if (llvm::Function* inner = deepCopyFunction(context, generic->typeParameters[1]))
+                b.CreateCall(context.getOrDeclareFunction("ms_map_copy_values",
+                    llvm::FunctionType::get(b.getVoidTy(), {ptr, ptr}, false)), {copy, inner});
+        } else if (generic) {
+            if (llvm::Function* inner = deepCopyFunction(context, generic->typeParameters[0])) {
+                llvm::Value* length = context.getArrayLength(copy);
+                llvm::Value* data = context.getArrayData(copy);
+                llvm::BasicBlock* before = b.GetInsertBlock();
+                llvm::BasicBlock* loop = llvm::BasicBlock::Create(context.TheContext, "copy.loop", function);
+                llvm::BasicBlock* body = llvm::BasicBlock::Create(context.TheContext, "copy.body", function);
+                llvm::BasicBlock* done = llvm::BasicBlock::Create(context.TheContext, "copy.done", function);
+                b.CreateBr(loop);
+                b.SetInsertPoint(loop);
+                llvm::PHINode* index = b.CreatePHI(b.getInt32Ty(), 2, "copy.index");
+                index->addIncoming(b.getInt32(0), before);
+                b.CreateCondBr(b.CreateICmpSLT(index, length), body, done);
+                b.SetInsertPoint(body);
+                llvm::Value* slot = b.CreateGEP(ptr, data, index);
+                b.CreateStore(b.CreateCall(inner, {b.CreateLoad(ptr, slot)}), slot);
+                index->addIncoming(b.CreateAdd(index, b.getInt32(1)), body);
+                b.CreateBr(loop);
+                b.SetInsertPoint(done);
+            }
+        } else {
+            const StructLayout& layout = context.Structs.at(type->toString());
+            for (const auto& field : layout.fields)
+                if (llvm::Function* inner = deepCopyFunction(context, fieldType(*field))) {
+                    llvm::Value* slot = b.CreateStructGEP(layout.type, copy, layout.fieldIndex.at(field->name));
+                    b.CreateStore(b.CreateCall(inner, {b.CreateLoad(ptr, slot)}), slot);
+                }
+        }
+        b.CreateRet(copy);
+        if (savedBlock) b.SetInsertPoint(savedBlock, savedPoint);
+        else b.ClearInsertionPoint();
+        return function;
+    }
 }

@@ -57,7 +57,9 @@ extern(C) nothrow @nogc
 
 // Быстрое выделение мелких объектов: свои списки свободных блоков по размеру, как gc_inline.h.
 // Блоки берутся у Boehm пачкой (GC_malloc_many), дальше выделение это снять голову списка, без вызова в libgc.
-// shortcut: один набор списков на программу, потоков в языке нет. С потоками списки станут свои у каждого потока.
+// Списки общие на программу, поэтому работают только пока поток один. После ms_enter_threaded
+// всё идёт напрямую в Boehm: у него свои списки на каждый поток (замер: на 4 потоках общие списки падают).
+// shortcut: в многопоточной программе мелкие объекты выделяются ~на 24% медленнее, свои списки на поток вернут скорость
 private enum GC_I_PTRFREE = 0;
 private enum SMALL_GRANULE = 16;
 private enum SMALL_LISTS = 17; // 1..16 гранул: объекты до 256 байт
@@ -78,10 +80,21 @@ void installSmallAllocator() nothrow @nogc
     GC_set_start_callback(&dropSmallLists);
 }
 
+// Меняется только в единственном потоке до создания второго: pthread_create сам даёт новому потоку увидеть true
+private __gshared bool threaded;
+
+// Зовётся перед созданием первого потока, пока поток один. Повторный вызов ничего не делает
+extern(C) void ms_enter_threaded() nothrow @nogc
+{
+    if (threaded) return;
+    threaded = true;
+    dropSmallLists();
+}
+
 extern(C) void* ms_alloc(size_t size) nothrow @nogc
 {
     const size_t index = (size + SMALL_GRANULE - 1) / SMALL_GRANULE;
-    if (index == 0 || index >= SMALL_LISTS) return GC_malloc(size);
+    if (threaded || index == 0 || index >= SMALL_LISTS) return GC_malloc(size);
     void* head = smallNormal[index];
     if (head is null)
     {
@@ -96,7 +109,7 @@ extern(C) void* ms_alloc(size_t size) nothrow @nogc
 extern(C) void* ms_alloc_atomic(size_t size) nothrow @nogc
 {
     const size_t index = (size + SMALL_GRANULE - 1) / SMALL_GRANULE;
-    if (index == 0 || index >= SMALL_LISTS) return GC_malloc_atomic(size);
+    if (threaded || index == 0 || index >= SMALL_LISTS) return GC_malloc_atomic(size);
     void* head = smallAtomic[index];
     if (head is null)
     {

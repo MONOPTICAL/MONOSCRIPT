@@ -2,6 +2,7 @@
 #include "headers/CodeGenHandlers.h"
 #include "../CLI/headers/ui.h"
 #include "../loader/headers/loader.h"
+#include "../errors/headers/ErrorEngine.h"
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/BasicBlock.h>
@@ -94,6 +95,34 @@ static void finishTestStart(CodeGenContext& context, ProgramNode& node, llvm::Ba
     auto summary = context.getOrDeclareFunction("ms_test_summary", llvm::FunctionType::get(B.getInt32Ty(), false));
     B.CreateRet(B.CreateCall(summary));
     B.ClearInsertionPoint();
+}
+
+// Код задачи (функция spawn и всё, что она зовёт или берёт как значение) не трогает изменяемые глобальные:
+// их делили бы потоки. Проверяем по готовому IR, так видны и методы, и операторы, и лямбды.
+// shortcut: вызов func-значения, созданного вне задачи (захваченная переменная func), не отслеживается
+static void checkSpawnGlobals(CodeGenContext& context) {
+    for (const auto& [start, line] : context.SpawnSites) {
+        std::set<llvm::Function*> seen{start};
+        std::vector<llvm::Function*> work{start};
+        while (!work.empty()) {
+            llvm::Function* function = work.back();
+            work.pop_back();
+            for (auto& block : *function)
+                for (auto& instruction : block)
+                    for (auto& operand : instruction.operands()) {
+                        if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(operand.get())) {
+                            if (auto it = context.MutableGlobals.find(global); it != context.MutableGlobals.end()) {
+                                ErrorEngine::getInstance().report(line, 0, "", "spawn: the task uses global variable '" + it->second + "'"
+                                    + (function != start ? " in " + function->getName().str() : "")
+                                    + ", which other threads can change at the same time. Pass the value into the lambda or send it through a channel");
+                                exit(1);
+                            }
+                        }
+                        if (auto callee = llvm::dyn_cast<llvm::Function>(operand.get()); callee && !callee->isDeclaration() && seen.insert(callee).second)
+                            work.push_back(callee);
+                    }
+        }
+    }
 }
 
 // Завершает стартовую функцию: вызывает функцию пользователя и возвращает её код.
@@ -212,6 +241,7 @@ void ASTGen::visit(ProgramNode& node) {
     };
     for (auto& n : node.body) emit(n);
 
+    checkSpawnGlobals(context);
     finishStartFunction(context, node, startBlock);
 #if DEBUG
     context.TheModule->print(llvm::outs(), nullptr);
@@ -648,10 +678,51 @@ static void emitStringFor(CodeGenContext& context, ASTGen& codeGen, ForNode& nod
     context.popLoopContext();
 }
 
+// for x in ch: берём значения, пока канал не закрыт и не пуст
+static void emitChanFor(CodeGenContext& context, ASTGen& codeGen, ForNode& node) {
+    auto& b = context.Builder;
+    llvm::Type* elementType = context.getLLVMType(node.varType, context.TheContext);
+
+    node.iterable->accept(codeGen);
+    llvm::Value* channel = TypeConversions::loadValueIfPointer(context, codeGen.getResult(), "for.chan");
+    llvm::AllocaInst* slot = context.createEntryAlloca(b.getInt64Ty(), "for.slot");
+    llvm::AllocaInst* element = context.createEntryAlloca(elementType, node.varName);
+
+    llvm::Function* function = b.GetInsertBlock()->getParent();
+    llvm::BasicBlock* condBlock = llvm::BasicBlock::Create(context.TheContext, "for.cond", function);
+    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(context.TheContext, "for.body", function);
+    llvm::BasicBlock* endBlock = llvm::BasicBlock::Create(context.TheContext, "for.end", function);
+
+    context.pushLoopContext(condBlock, endBlock);
+    b.CreateBr(condBlock);
+
+    b.SetInsertPoint(condBlock);
+    llvm::Value* hasNext = b.CreateCall(context.getOrDeclareFunction("ms_chan_next",
+        llvm::FunctionType::get(b.getInt32Ty(), {b.getPtrTy(), b.getPtrTy()}, false)), {channel, slot}, "for.next");
+    b.CreateCondBr(b.CreateICmpNE(hasNext, b.getInt32(0)), bodyBlock, endBlock);
+
+    auto outerNamedValues = context.NamedValues;
+    context.NamedValues[node.varName] = element;
+
+    b.SetInsertPoint(bodyBlock);
+    b.CreateStore(b.CreateLoad(elementType, slot, "for.value"), element);
+    node.body->accept(codeGen);
+    if (!b.GetInsertBlock()->getTerminator())
+        b.CreateBr(condBlock);
+
+    context.NamedValues = outerNamedValues;
+
+    b.SetInsertPoint(endBlock);
+    context.popLoopContext();
+}
+
 void ASTGen::visit(ForNode& node) {
     auto range = std::dynamic_pointer_cast<CallNode>(node.iterable);
     if (!range || range->callee != "range") {
-        if (node.iterable->inferredType && node.iterable->inferredType->toString() == "string")
+        auto generic = std::dynamic_pointer_cast<GenericTypeNode>(node.iterable->inferredType);
+        if (generic && generic->baseName == "chan")
+            emitChanFor(context, *this, node);
+        else if (node.iterable->inferredType && node.iterable->inferredType->toString() == "string")
             emitStringFor(context, *this, node);
         else if (Maps::isMap(node.iterable->inferredType))
             Maps::emitFor(context, *this, node);
@@ -904,6 +975,98 @@ void ASTGen::visit(CallNode& node) {
             Maps::emitDel(context, map, key, node.line);
             result = nullptr;
         }
+        return;
+    }
+
+    // spawn(f) и wait(t), рантайм в tasks.d. Задача в памяти начинается как result<T>, поэтому wait отдаёт её саму
+    if (!calleeFunc && (node.callee == "spawn" || node.callee == "wait")) {
+        auto& b = context.Builder;
+        auto type = std::dynamic_pointer_cast<GenericTypeNode>(node.inferredType);
+        llvm::Value* argument = Arrays::emitValue(context, node.arguments[0], node.arguments[0]->inferredType);
+        if (node.callee == "wait") {
+            result = b.CreateCall(context.getOrDeclareFunction("ms_wait",
+                llvm::FunctionType::get(b.getPtrTy(), {b.getPtrTy()}, false)), {argument}, "task.result");
+            return;
+        }
+        // Захваченные массивы, map и структуры задача получает копией: замыкание только что создано, его поля можно заменить
+        if (auto lambda = std::dynamic_pointer_cast<LambdaNode>(node.arguments[0])) {
+            auto layout = context.getClosureStruct(lambda->lifted->captures);
+            for (size_t i = 0; i < lambda->lifted->captures.size(); i++)
+                if (llvm::Function* deepCopy = Objects::deepCopyFunction(context, lambda->lifted->captures[i].first)) {
+                    llvm::Value* slot = b.CreateStructGEP(layout, argument, i + 1);
+                    b.CreateStore(b.CreateCall(deepCopy, {b.CreateLoad(b.getPtrTy(), slot)}), slot);
+                }
+            context.SpawnSites.push_back({declareUserFunction(context, *lambda->lifted), node.line});
+        } else {
+            // Имя функции: замыкание без захвата, адрес переходника к ней лежит в первом поле
+            for (llvm::User* user : argument->users())
+                if (auto store = llvm::dyn_cast<llvm::StoreInst>(user); store && store->getPointerOperand() == argument)
+                    if (auto target = llvm::dyn_cast<llvm::Function>(store->getValueOperand()))
+                        context.SpawnSites.push_back({target, node.line});
+        }
+
+        // Переходник на каждый тип T: зовёт замыкание (closure, panic) и кладёт значение в поле value задачи
+        const auto valueType = type->typeParameters[0];
+        const std::string thunkName = "__ms_task_thunk." + valueType->toString();
+        llvm::Function* thunk = context.TheModule->getFunction(thunkName);
+        if (!thunk) {
+            thunk = llvm::Function::Create(llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy(), b.getPtrTy(), b.getPtrTy()}, false),
+                llvm::Function::InternalLinkage, thunkName, context.TheModule.get());
+            auto savedBlock = b.GetInsertBlock();
+            auto savedPoint = b.GetInsertPoint();
+            b.SetInsertPoint(llvm::BasicBlock::Create(context.TheContext, "entry", thunk));
+            llvm::Value* closure = thunk->getArg(0);
+            llvm::Type* returnType = context.getLLVMType(valueType, context.TheContext);
+            llvm::Value* target = b.CreateLoad(b.getPtrTy(), closure, "function");
+            llvm::Value* value = b.CreateCall(llvm::FunctionType::get(returnType, {b.getPtrTy(), b.getPtrTy()}, false),
+                target, {closure, thunk->getArg(2)});
+            if (!returnType->isVoidTy()) {
+                auto resultType = std::make_shared<GenericTypeNode>("result");
+                resultType->typeParameters = {valueType};
+                b.CreateStore(value, b.CreateStructGEP(context.getResultStruct(resultType), thunk->getArg(1), 3));
+            }
+            b.CreateRetVoid();
+            b.SetInsertPoint(savedBlock, savedPoint);
+        }
+        result = b.CreateCall(context.getOrDeclareFunction("ms_spawn",
+            llvm::FunctionType::get(b.getPtrTy(), {b.getPtrTy(), b.getPtrTy()}, false)), {thunk, argument}, "task");
+        return;
+    }
+
+    // chan(n), send, recv, close: рантайм в channels.d. Значение едет в 8-байтовой ячейке, как ключ map
+    if (!calleeFunc && (node.callee == "chan" || node.callee == "send" || node.callee == "recv" || node.callee == "close")) {
+        auto& b = context.Builder;
+        llvm::Value* line = b.getInt32(ErrorEngine::getInstance().displayLine(node.line));
+        auto declare = [&](const char* name, llvm::Type* ret, std::vector<llvm::Type*> args) {
+            return context.getOrDeclareFunction(name, llvm::FunctionType::get(ret, args, false));
+        };
+        if (node.callee == "chan") {
+            llvm::Value* capacity = Arrays::emitValue(context, node.arguments[0], std::make_shared<SimpleTypeNode>("i32"));
+            result = context.emitCall(declare("ms_chan_new", b.getPtrTy(), {b.getInt32Ty(), b.getInt32Ty()}), {capacity, line}, "chan");
+            return;
+        }
+        llvm::Value* channel = Arrays::emitValue(context, node.arguments[0], node.arguments[0]->inferredType);
+        if (node.callee == "close") {
+            context.emitCall(declare("ms_chan_close", b.getVoidTy(), {b.getPtrTy(), b.getInt32Ty()}), {channel, line});
+            result = nullptr;
+            return;
+        }
+        auto valueType = std::dynamic_pointer_cast<GenericTypeNode>(node.arguments[0]->inferredType)->typeParameters[0];
+        llvm::Type* llvmValueType = context.getLLVMType(valueType, context.TheContext);
+        llvm::Value* slot = context.createEntryAlloca(b.getInt64Ty(), "chan.slot");
+        if (node.callee == "send") {
+            llvm::Value* value = Arrays::emitValue(context, node.arguments[1], valueType);
+            // Получатель живёт в другом потоке: массив, map и структура уходят копией
+            if (llvm::Function* deepCopy = Objects::deepCopyFunction(context, valueType))
+                value = b.CreateCall(deepCopy, {value}, "sent");
+            b.CreateStore(b.getInt64(0), slot);
+            b.CreateStore(value, slot);
+            context.emitCall(declare("ms_chan_send", b.getVoidTy(), {b.getPtrTy(), b.getPtrTy(), b.getInt32Ty()}), {channel, slot, line});
+            result = nullptr;
+            return;
+        }
+        context.emitCall(declare("ms_chan_recv", b.getVoidTy(), {b.getPtrTy(), b.getPtrTy(), b.getInt32Ty()}), {channel, slot, line});
+        result = TypeConversions::applyCharCast(context, node, b.CreateLoad(llvmValueType, slot, "received"));
         return;
     }
 

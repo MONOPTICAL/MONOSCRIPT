@@ -43,6 +43,8 @@ namespace Objects {
     void                            emitConstructor(CodeGenContext& context, StructNode& node);
     llvm::Value*                    emitNew(CodeGenContext& context, const std::string& name, const std::string& init = "");
     llvm::Value*                    emitCopy(CodeGenContext& context, llvm::Value* source, const std::shared_ptr<TypeNode>& type);
+    // Глубокая копия для spawn и send. nullptr, если тип копировать не нужно
+    llvm::Function*                 deepCopyFunction(CodeGenContext& context, const std::shared_ptr<TypeNode>& type);
 };
 
 namespace Statements {

@@ -330,6 +330,13 @@ std::string TypeSymbolVisitor::resolveExprType(const std::shared_ptr<ASTNode>& n
 // ok(x) и err(...) как литерал []: тип им задаёт место, куда их кладут. false, если это не они
 bool TypeSymbolVisitor::checkResultLiteral(const std::shared_ptr<ASTNode>& node, const std::string& targetType) {
     auto call = std::dynamic_pointer_cast<CallNode>(node);
+    if (call && call->inferredType && call->inferredType->toString() == "chan literal") {
+        auto channel = std::dynamic_pointer_cast<GenericTypeNode>(parseTomlType(targetType));
+        if (!channel || channel->baseName != "chan" || channel->typeParameters.size() != 1)
+            LogError("chan() can only be used where a chan<T> is expected, here it is " + targetType, node);
+        call->inferredType = channel;
+        return true;
+    }
     if (!call || !call->inferredType || call->inferredType->toString() != "result literal") return false;
 
     auto target = std::dynamic_pointer_cast<GenericTypeNode>(parseTomlType(targetType));

@@ -176,7 +176,7 @@ std::shared_ptr<TypeNode> Parser::getFullType()
     
     std::string baseName = current().value;
     // result лексер читает как идентификатор, но это встроенный generic-тип, как array и map
-    const bool userType = currentToken.type == TokenType::Identifier && baseName != "result";
+    const bool userType = currentToken.type == TokenType::Identifier && baseName != "result" && baseName != "task" && baseName != "chan";
     advance();
 
     // Тип из namespace: Xyi.x
@@ -191,7 +191,7 @@ std::shared_ptr<TypeNode> Parser::getFullType()
         // Копия generic-структуры (Stack<u8>) это простой тип с таким именем, а не array или map
         const std::string& value = substituted->second;
         const std::string base = value.substr(0, value.find('<'));
-        if (value.find('<') != std::string::npos && base != "array" && base != "map" && base != "result" && base != "func") {
+        if (value.find('<') != std::string::npos && base != "array" && base != "map" && base != "result" && base != "task" && base != "chan" && base != "func") {
             auto type = std::make_shared<SimpleTypeNode>(value);
             type->line = lineIndex; type->column = tokenIndex;
             return type;
@@ -552,7 +552,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimary()
 
         // Парсим параметры
         std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> params;
-        do
+        while (!check(TokenType::RightParen)) // [i32]() -> x: лямбда без параметров, например для spawn
         {
             std::shared_ptr<TypeNode> paramType = getFullType(); // Получаем полный тип параметра функции
             consume(TokenType::Colon, "Expected ':' after parameter type"); // Проверяем наличие двоеточия после типа параметра функции
@@ -561,7 +561,8 @@ std::shared_ptr<ASTNode> Parser::parsePrimary()
             consume(TokenType::Identifier, "Expected identifier"); // Проверяем наличие идентификатора параметра функции
 
             params.push_back({paramType, paramName}); // Добавляем параметр в вектор параметров функции
-        } while (match(TokenType::Comma)); // Пока следующий токен - это запятая, продолжаем добавлять параметры функции
+            if (!match(TokenType::Comma)) break; // Пока следующий токен - это запятая, продолжаем добавлять параметры функции
+        }
     
         consume(TokenType::RightParen, "Expected ')' after parameters in lambda/function literal");
 

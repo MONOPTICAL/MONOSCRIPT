@@ -46,6 +46,9 @@ public:
     std::shared_ptr<TypeNode>           CurrentReturnType; // Что возвращает функция, которая генерируется сейчас
     std::map<std::string, StructLayout> Structs;
     int                                 CurrentLine = -1; // Строка инструкции, которая генерируется сейчас, для сообщений об ошибках
+    // spawn: код задачи не должен трогать изменяемые глобальные, их проверяют по готовому IR (ASTGen, checkSpawnGlobals)
+    std::map<llvm::GlobalVariable*, std::string> MutableGlobals;
+    std::vector<std::pair<llvm::Function*, int>> SpawnSites; // функция задачи и строка spawn
 
     std::vector<llvm::BasicBlock*> loopEndBlocks;    // Стек для блоков выхода из цикла (для break)
     std::vector<llvm::BasicBlock*> loopCondBlocks;   // Стек для блоков условия цикла (для continue)

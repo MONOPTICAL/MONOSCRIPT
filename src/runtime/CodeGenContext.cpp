@@ -32,7 +32,8 @@ llvm::Function* CodeGenContext::getOrDeclareFunction(const std::string& name, ll
     if (!func) // Проверяем существует ли уже эта самая функция
     { // Если функция не найдена в модуле, создаём её 
         const bool checked = name == "ms_panic_index" || name == "ms_panic_result" ||
-            name == "ms_str_at" || name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next" || name == "scat_n";
+            name == "ms_str_at" || name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next" || name == "scat_n" ||
+            name == "ms_chan_new" || name == "ms_chan_send" || name == "ms_chan_recv" || name == "ms_chan_close";
             
         // Если функция является одной из проверяемых, добавляем дополнительный аргумент для контекста паники
         if (checked) {

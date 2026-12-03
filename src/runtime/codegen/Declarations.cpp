@@ -124,6 +124,7 @@ namespace Declarations
 
         if (!constantValue)
             context.Builder.CreateStore(initValue, globalVar);
+        if (!node.isConst && !node.isDeferred) context.MutableGlobals[globalVar] = node.name;
 
         context.NamedValues[node.name] = globalVar;
         return globalVar;

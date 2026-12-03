@@ -274,6 +274,69 @@ Native functions opt in with `panic_context = true` in `mono.toml` and accept a 
 
 Native string returns must use `newString(length)`, `stringFromBytes(data, length)` or `stringFromCString(text)` from the same ABI module. Strings still pass a C-compatible data pointer, but now carry a `u64` byte length immediately before it. Do not return raw C/D literals or `malloc` buffers as language strings. `resultErr` copies native error messages into this format. Rebuild native extensions and executables against the updated runtime.
 
+### Tasks
+
+`spawn(f)` runs a function without parameters in a new OS thread and returns a `task<T>` right away. `wait(t)` blocks until the task ends and gives a `result<T>`: the value, or `err` with the panic message if the task panicked. A panic in a task never stops the program, and a task can be waited on any number of times.
+
+```go
+[i64]work(i64: n)
+|   i64 s = 0
+|   for i in range(n)
+|   |   s = s + i
+|   return s
+
+[i32]main()
+|   task<i64> a = spawn([i64]() -> work(1000))   // the lambda captures its arguments when spawn runs
+|   b ^= spawn([i64]() -> work(10))
+|   echo(cstr(wait(a)? else -1) + " " + cstr(wait(b)? else -1))
+|   return 0
+```
+
+A program that never calls `spawn` allocates exactly as before; the first `spawn` switches the allocator to Boehm's per-thread lists. When `main` returns, unfinished tasks are stopped with the process.
+
+A channel `chan<T>` passes values between tasks. `chan(n)` creates one with room for `n` values; like `ok()`, it takes its type from where it is stored, so declare the variable as `chan<T>`. `send(c, x)` waits while the channel is full, `recv(c)` waits for a value, and `close(c)` says no more values will come. `for x in c` reads until the channel is closed and empty:
+
+```go
+[void]worker(chan<string>: jobs, chan<i32>: done)
+|   i32 n = 0
+|   for job in jobs                 // ends after close(jobs) and the last value
+|   |   n = n + len(job)
+|   send(done, n)
+
+[i32]main()
+|   chan<string> jobs = chan(4)
+|   chan<i32> done = chan(1)
+|   w ^= spawn([void]() -> worker(jobs, done))
+|   send(jobs, "ab")
+|   close(jobs)
+|   echo(cstr(recv(done)))          // 2
+|   _ ^= wait(w)
+|   return 0
+```
+
+Values left in a closed channel can still be received. Sending to a closed channel, receiving from a closed empty one, closing twice and `chan(0)` are panics, which `attempt` can catch. If every task waits on a channel that nobody will use, the program hangs; there is no deadlock detection.
+
+Threads never share a mutable object, so there are no data races and no locks:
+
+- **Copies at the boundary.** Arrays, maps and structs captured by a `spawn` lambda or passed to `send` are copied with everything inside them. Strings are immutable and shared as they are; channels and tasks are shared on purpose.
+- **No globals in tasks.** Code a task runs, including every function it calls, cannot read or write a mutable global; constants and enum values are fine. The compiler names the global and the function that uses it.
+- **`spawn` takes a lambda or a function name**, not a `func` variable: what a `func` value captured cannot be copied.
+
+```go
+[i32]grow(array<i32>: a)
+|   push(a, 99)
+|   return len(a)
+
+[i32]main()
+|   array<i32> a = [1, 2]
+|   t ^= spawn([i32]() -> grow(a))         // the task works on its own copy of a
+|   echo(cstr(wait(t)? else -1))           // 3
+|   echo(cstr(len(a)))                     // 2
+|   return 0
+```
+
+A lambda captures every local it can see, so `spawn` copies all of them, used or not; keep big data out of the function that spawns, or pass it through a channel. Objects that reference themselves in a loop cannot be copied yet. `func` and `result` values are passed as they are, so objects inside them stay shared.
+
 ### Structs
 
 ```go

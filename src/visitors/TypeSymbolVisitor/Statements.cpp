@@ -790,6 +790,9 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
         if (isAuto && exprType && exprType->toString() == "result literal") {
             LogError("Cannot infer the type of " + std::dynamic_pointer_cast<CallNode>(node.expression)->callee + "(), declare it: result<T> " + node.name + " = ...", node.shared_from_this());
         }
+        if (isAuto && exprType && exprType->toString() == "chan literal") {
+            LogError("Cannot infer the type of chan(), declare it: chan<T> " + node.name + " = chan(n)", node.shared_from_this());
+        }
 
         if (std::dynamic_pointer_cast<GenericTypeNode>(exprType)) {
             if (isAuto)
@@ -1062,8 +1065,9 @@ void TypeSymbolVisitor::visit(ForNode& node) {
         if (node.iterable->inferredType && node.iterable->inferredType->toString() == "string") {
             node.varType = registry.findType("char"); // for c in s: по байтам строки
         } else {
-            if (!collection || (collection->baseName != "array" && collection->baseName != "map")) {
-                LogError("for expects an array, map, string or range(n), got " + (node.iterable->inferredType ? node.iterable->inferredType->toString() : std::string("unknown")), node.iterable);
+            // for x in ch: читает канал, пока его не закроют и не опустошат
+            if (!collection || (collection->baseName != "array" && collection->baseName != "map" && collection->baseName != "chan")) {
+                LogError("for expects an array, map, string or range(n), or a channel, got " + (node.iterable->inferredType ? node.iterable->inferredType->toString() : std::string("unknown")), node.iterable);
             }
 
             node.varType = collection->typeParameters[0]; // Переменная цикла это элемент массива
@@ -1168,9 +1172,10 @@ void TypeSymbolVisitor::visit(ContinueNode& node) {
 void TypeSymbolVisitor::visit(CallNode& node) { 
     if (genericStructs.count(node.callee))
         LogError("Struct " + node.callee + " needs its type arguments from the target: write " + node.callee + "<...> x = " + node.callee + "()", node.shared_from_this());
-    // Внутри namespace m короткий вызов g() это m.g(), если g не видна иначе. Так работают и шаблоны, и функции ниже вызова
+    // Внутри namespace m короткий вызов g() это m.g(). Соседняя функция важнее глобальной с тем же именем,
+    // иначе sort пользователя подменил бы sort внутри arrays. Важнее только локальная функция и переменная func
     if (const std::string& ns = contexts.back().currentNamespace; !ns.empty()
-        && !contexts.back().functions.count(node.callee) && !declaredFunctions.count(node.callee) && !overloads.count(node.callee)
+        && !findLocalFunction(contexts.back(), node.callee) && !contexts.back().variables.count(node.callee)
         && (declaredFunctions.count(ns + "." + node.callee) || overloads.count(ns + "." + node.callee)))
         node.callee = ns + "." + node.callee;
 
@@ -1241,6 +1246,54 @@ void TypeSymbolVisitor::visit(CallNode& node) {
             LogError("copy expects an array, map or struct, got " + copiedType, node.arguments[0]);
         }
         node.inferredType = argTypes[0];
+        return;
+    }
+
+    // spawn(f): f без параметров выполняется в новом потоке, wait(t) ждёт её и отдаёт result<T>. Функция с таким же именем важнее
+    if ((node.callee == "spawn" || node.callee == "wait")
+        && contexts.back().functions.find(node.callee) == contexts.back().functions.end()
+        && declaredFunctions.find(node.callee) == declaredFunctions.end()) {
+        if (node.arguments.size() != 1) {
+            LogError(node.callee + " expects 1 argument, got " + std::to_string(node.arguments.size()), node.shared_from_this());
+        }
+        auto given = std::dynamic_pointer_cast<GenericTypeNode>(argTypes[0]);
+        const std::string expected = node.callee == "spawn" ? "func" : "task";
+        if (!given || given->baseName != expected || given->typeParameters.size() != 1) {
+            LogError(node.callee == "spawn"
+                ? "spawn expects a function without parameters, for example spawn([i32]() -> work(10)), got " + (argTypes[0] ? argTypes[0]->toString() : std::string("a literal"))
+                : "wait expects a task, got " + (argTypes[0] ? argTypes[0]->toString() : std::string("a literal")), node.arguments[0]);
+        }
+        // Захват лямбды кодген копирует для нового потока. У переменной func захват неизвестен, скопировать его нельзя
+        if (node.callee == "spawn") {
+            auto name = std::dynamic_pointer_cast<IdentifierNode>(node.arguments[0]);
+            if (!std::dynamic_pointer_cast<LambdaNode>(node.arguments[0]) && (!name || contexts.back().variables.count(name->name)))
+                LogError("spawn takes a lambda or a function name: the objects a func value captured could not be copied for the new thread", node.arguments[0]);
+        }
+        auto type = std::make_shared<GenericTypeNode>(node.callee == "spawn" ? "task" : "result");
+        type->typeParameters = {given->typeParameters[0]};
+        node.inferredType = type;
+        return;
+    }
+
+    // chan(n): тип ему задаёт место, куда его кладут, как ok() и err(). send, recv и close работают с chan<T>
+    if ((node.callee == "chan" || node.callee == "send" || node.callee == "recv" || node.callee == "close")
+        && contexts.back().functions.find(node.callee) == contexts.back().functions.end()
+        && declaredFunctions.find(node.callee) == declaredFunctions.end()) {
+        const size_t expected = node.callee == "send" ? 2 : 1;
+        if (node.arguments.size() != expected) {
+            LogError(node.callee + " expects " + std::to_string(expected) + " argument" + (expected == 1 ? "" : "s") + ", got " + std::to_string(node.arguments.size()), node.shared_from_this());
+        }
+        if (node.callee == "chan") {
+            checkConversion(node.arguments[0], "i32", "chan: capacity: ");
+            node.inferredType = std::make_shared<SimpleTypeNode>("chan literal");
+            return;
+        }
+        auto channel = std::dynamic_pointer_cast<GenericTypeNode>(argTypes[0]);
+        if (!channel || channel->baseName != "chan" || channel->typeParameters.size() != 1) {
+            LogError(node.callee + " expects a channel, got " + (argTypes[0] ? argTypes[0]->toString() : std::string("a literal")), node.arguments[0]);
+        }
+        if (node.callee == "send") checkConversion(node.arguments[1], channel->typeParameters[0]->toString(), "send: ");
+        node.inferredType = node.callee == "recv" ? channel->typeParameters[0] : std::make_shared<SimpleTypeNode>("void");
         return;
     }
 

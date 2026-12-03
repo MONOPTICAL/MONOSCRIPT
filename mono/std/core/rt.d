@@ -391,6 +391,15 @@ extern(C) void* ms_map_copy(MsMap* source) nothrow @nogc
     return map;
 }
 
+// Глубокая копия для spawn и send: значения-объекты в уже скопированной map заменяются их копиями.
+// copy это функция из кодгена (__ms_deep_copy.<тип>), ключи не трогаем: это числа или неизменяемые строки
+extern(C) void ms_map_copy_values(MsMap* map, void* function(void*) nothrow @nogc copy) nothrow @nogc
+{
+    foreach (i; 0 .. map.used)
+        if (map.entries[i].live)
+            map.entries[i].value = cast(ulong) copy(cast(void*) map.entries[i].value);
+}
+
 // ms test: итог одного теста. Провал это паника или result<void> с ошибкой
 private __gshared int testsPassed, testsFailed;
 

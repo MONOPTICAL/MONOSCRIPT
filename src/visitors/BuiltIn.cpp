@@ -76,6 +76,8 @@ void registerBuiltInTypes(Registry& registry)
     registry.addBuiltinType("func", std::make_shared<SimpleTypeNode>("func")); // func<параметры..., результат>
     registry.addBuiltinType("panic_info", std::make_shared<SimpleTypeNode>("panic_info"));
     registry.addBuiltinType("result", std::make_shared<SimpleTypeNode>("result")); // result<T>: значение или ошибка
+    registry.addBuiltinType("task", std::make_shared<SimpleTypeNode>("task")); // task<T>: spawn в другом потоке, wait отдаёт result<T>
+    registry.addBuiltinType("chan", std::make_shared<SimpleTypeNode>("chan")); // chan<T>: очередь между потоками, chan(n) с буфером n
     registry.addBuiltinType("string", std::make_shared<SimpleTypeNode>("string"));
     registry.addBuiltinType("null", std::make_shared<SimpleTypeNode>("null"));
     registry.addBuiltinType("none", std::make_shared<SimpleTypeNode>("none"));
