@@ -400,6 +400,29 @@ extern(C) void ms_map_copy_values(MsMap* map, void* function(void*) nothrow @nog
             map.entries[i].value = cast(ulong) copy(cast(void*) map.entries[i].value);
 }
 
+// --- аргументы программы ---
+// Старт (__ms_start) получает argc/argv как C main: от ОС в собранном файле, от ms run в JIT.
+// Пишутся один раз до кода пользователя, потом только читаются
+private __gshared int programArgc;
+private __gshared char** programArgv;
+
+extern(C) void ms_rt_set_args(int argc, char** argv) nothrow @nogc
+{
+    programArgc = argc;
+    programArgv = argv;
+}
+
+// os.args(): аргументы без имени программы, каждый раз новый массив
+extern(C) MsArray* ms_os_args() nothrow @nogc
+{
+    import mono.std.core.abi : newArray;
+    const int count = programArgc > 1 ? programArgc - 1 : 0;
+    auto array = newArray((char*).sizeof, count, true);
+    foreach (i; 0 .. count)
+        (cast(const(char)**) array.data)[i] = stringFromCString(programArgv[i + 1]);
+    return array;
+}
+
 // ms test: итог одного теста. Провал это паника или result<void> с ошибкой
 private __gshared int testsPassed, testsFailed;
 

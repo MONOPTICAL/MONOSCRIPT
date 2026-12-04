@@ -147,6 +147,7 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
 
         auto func = std::make_shared<FunctionNode>(functionName, association, returnType, parameters, labels, body); // Создаём узел функции
         func->line = line; func->column = token; // Устанавливаем строку и колонку для узла
+        func->library = isLibrary();
 
         // При разборе копии подстановка уже сделана, это обычная функция
         if (isTemplate)
@@ -157,8 +158,9 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
 
             auto source = sharedLines;
             const std::string module = moduleName;
-            func->instantiate = [source, module, line, token](const std::map<std::string, std::string>& types) {
-                Parser copy(*source, module);
+            const bool isForeign = foreign;
+            func->instantiate = [source, module, isForeign, line, token](const std::map<std::string, std::string>& types) {
+                Parser copy(*source, module, line, isForeign);
                 copy.typeSubstitution = types;
                 copy.lineIndex = line;
                 copy.tokenIndex = token;

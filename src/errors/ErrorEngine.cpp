@@ -35,6 +35,11 @@ void ErrorEngine::warn(int line, int column, const std::string& message) {
 
 // --- Приватные методы ---
 
+std::string ErrorEngine::fileOf(int line) const {
+    if (!lineFiles || line < 0 || line >= static_cast<int>(lineFiles->size()) || (*lineFiles)[line] == mainFile) return "";
+    return (*lineFiles)[line];
+}
+
 int ErrorEngine::displayLine(int line) const {
     if (lineNumbers && line >= 0 && line < static_cast<int>(lineNumbers->size())) {
         return (*lineNumbers)[line];
@@ -45,7 +50,7 @@ int ErrorEngine::displayLine(int line) const {
 void ErrorEngine::printError(int line, int column, const std::string& errorType, const std::string& message, const std::string& hint) {
     ui::pipelineStop();
     std::cerr << ui::style(stderr, ui::RED) << ui::style(stderr, ui::BOLD) << errorType << ui::style(stderr, ui::RESET)
-              << ui::style(stderr, ui::DIM) << " [line " << displayLine(line) << ", column " << column + 1 << "]" << ui::style(stderr, ui::RESET)
+              << ui::style(stderr, ui::DIM) << " [" << (fileOf(line).empty() ? "" : fileOf(line) + ", ") << "line " << displayLine(line) << ", column " << column + 1 << "]" << ui::style(stderr, ui::RESET)
               << ": " << message << std::endl;
 
     if (sourceLines && sourceLines->size() > 0) {

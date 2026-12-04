@@ -106,6 +106,7 @@ void TypeSymbolVisitor::visit(StructNode& node) {
         .currentFunctionName = node.name,
         .returnType = nullptr
     };
+    structContext.isStruct = true;
 
     std::string path = contexts.back().scopePath;
     std::string fullName = !path.empty() ? path + "." + node.name : node.name;

@@ -97,11 +97,18 @@ public:
     const std::vector<std::vector<Token>>&                                                              getTokens() const { 
                                                                                                             return Tokens; 
                                                                                                         }
+    const std::vector<std::string>&                                                                     getTokenFiles() const { return TokenFiles; }
+    // Строки главного файла идут первыми, модули дописываются за ними при загрузке
+    void                                                                                                setMainTokens(const std::vector<std::vector<Token>>& tokens, const std::string& path) {
+                                                                                                            Tokens = tokens;
+                                                                                                            TokenFiles.assign(tokens.size(), path);
+                                                                                                        }
     
 private:
     std::string                                                                                         stdLibPath;
     std::unordered_map<std::string, ModuleContext>                                                      modules;
     std::vector<std::vector<Token>>                                                                     Tokens;
+    std::vector<std::string>                                                                            TokenFiles; // Файл каждой строки из Tokens
     
     // Первый проход: сбор информации о модулях
     void                                                                                                collectModuleInfo(ModuleContext& module);

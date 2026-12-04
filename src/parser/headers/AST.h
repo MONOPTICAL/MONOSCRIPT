@@ -95,6 +95,7 @@ class ModuleMark : public ASTNode {
         ModuleMark() = default;
         ModuleMark(const std::string& moduleName) : moduleName(moduleName) {}
         std::string moduleName;
+        bool foreign = false; // Не главный файл программы
 
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);
@@ -198,6 +199,7 @@ class FunctionNode : public ASTNode {
         std::function<std::shared_ptr<FunctionNode>(const std::map<std::string, std::string>&)> instantiate;
         // Тело лямбды, вынесенное в функцию: захваченные значения приходят в объекте замыкания перед контекстом паники
         bool isLambda = false;
+        bool library = false; // Не из главного файла: паника внутри берёт строку места вызова в нём
         std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> captures; // {тип, имя}
         
         void accept(ASTNodeVisitor& visitor) override {
@@ -216,6 +218,7 @@ class LambdaNode : public ASTNode {
                             std::shared_ptr<ASTNode> body)
             : returnType(returnType), parameters(parameters), body(body) {}
         std::shared_ptr<FunctionNode> lifted; // Функция верхнего уровня с телом лямбды, её создаёт семантика
+        bool library = false; // Как у FunctionNode
     
         void accept(ASTNodeVisitor& visitor) override { visitor.visit(*this); }
 };
@@ -360,6 +363,7 @@ class CallNode : public ASTNode {
         std::string callee;
         std::vector<std::shared_ptr<ASTNode>> arguments;
         std::shared_ptr<TypeNode> functionValueType; // Вызов параметра типа func: keep(x)
+        std::shared_ptr<ASTNode> calleeValue; // table["k"](3): func берётся из выражения, а не из переменной callee
         std::string init; // P(args): имя выбранного init, init(string,u16) у перегрузки
 
         void accept(ASTNodeVisitor& visitor) override {

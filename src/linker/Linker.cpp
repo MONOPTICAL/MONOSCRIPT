@@ -193,12 +193,17 @@ bool Linker::loadModule(const std::string& moduleName, const std::string& filePa
         lexer.tokenize();
         const auto tokens = lexer.getTokens();
 
+        // Строки модуля продолжают общую таблицу: номер строки в узле AST однозначно даёт файл и строку в нём
+        const int startLine = static_cast<int>(Tokens.size());
+        std::vector<std::vector<Token>> placed(startLine);
+        placed.insert(placed.end(), tokens.begin(), tokens.end());
         for (const auto& tokenVec : tokens) {
             this->Tokens.push_back(tokenVec);
+            this->TokenFiles.push_back(filePath);
         }
         
         // Парсинг в AST
-        Parser parser(tokens, moduleName);
+        Parser parser(placed, moduleName, startLine, true);
         auto moduleAST = parser.parse();
         
         if (!moduleAST) {

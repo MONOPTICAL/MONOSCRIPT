@@ -230,7 +230,7 @@ llvm::Value* CodeGenContext::getArrayElementPtr(llvm::Value* array, llvm::Type* 
         llvm::FunctionType::get(llvm::Type::getVoidTy(TheContext), {i64Type, i32Type, i32Type}, false));
 
     // Вызываем чисто эту самую функцию 
-    Builder.CreateCall(panic, {wideIndex, length, Builder.getInt32(ErrorEngine::getInstance().displayLine(line)), PanicContext});
+    Builder.CreateCall(panic, {wideIndex, length, Builder.getInt32(sourceLine(line)), PanicContext});
     propagatePanic(); // И также как и для любого другого call'а, мы должны обработать панику после вызова функции
     
     // Потом переходим в okBlock
@@ -252,11 +252,15 @@ void CodeGenContext::emitPanic(const std::string& message, int line) {
 
     // Вызываем функцию ms_raise с переданными аргументами
     Builder.CreateCall(raise, {createString(message),
-        Builder.getInt32(ErrorEngine::getInstance().displayLine(line)), PanicContext});
+        Builder.getInt32(sourceLine(line)), PanicContext});
     propagatePanic();
 }
 
 // Возвращает тип структуры паники
+int CodeGenContext::sourceLine(int line) const {
+    return LibraryCode ? 0 : ErrorEngine::getInstance().displayLine(line);
+}
+
 llvm::StructType* CodeGenContext::getPanicStruct() {
     return llvm::StructType::get(TheContext, {Builder.getInt8Ty(), Builder.getInt32Ty(), Builder.getPtrTy(), Builder.getPtrTy()});
 }
@@ -299,7 +303,7 @@ void CodeGenContext::checkPanic() {
     auto lineSlot = Builder.CreateStructGEP(getPanicStruct(), PanicContext, 1); // Получаем указатель на поле с номером строки
     auto line = Builder.CreateLoad(Builder.getInt32Ty(), lineSlot); // Загружаем номер строки
     Builder.CreateStore(Builder.CreateSelect(Builder.CreateICmpEQ(line, Builder.getInt32(0)),
-        Builder.getInt32(ErrorEngine::getInstance().displayLine(CurrentLine)), line), lineSlot); // Если номер строки равен 0, подставляем текущую строку, иначе оставляем как есть
+        Builder.getInt32(sourceLine(CurrentLine)), line), lineSlot); // Если номер строки равен 0, подставляем текущую строку, иначе оставляем как есть
     propagatePanic();
     Builder.SetInsertPoint(ok); // Продолажаем читать программу в блоке ok, если паники нетx`
 }

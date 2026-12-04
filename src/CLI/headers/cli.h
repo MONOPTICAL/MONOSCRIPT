@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 
 struct CLIOptions {
     bool showTokens = false;
@@ -14,6 +15,7 @@ struct CLIOptions {
     bool showTimings = false; // Сколько заняла каждая стадия компилятора
     std::string ExecutableFile;
     std::string inputFile;
+    std::vector<std::string> programArgs; // Всё после файла программы: ms run app.ms a b -> os.args() = [a, b]
 };
 
 void printHelp(const char* programName);

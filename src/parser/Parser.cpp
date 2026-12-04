@@ -244,3 +244,13 @@ std::shared_ptr<ASTNode> Parser::parseStatement()
     }
     return nullptr;
 }
+bool Parser::isLambdaHeader() {
+    const auto& tokens = lines[lineIndex];
+    int depth = 0;
+    for (size_t i = tokenIndex; i < tokens.size(); ++i) {
+        if (tokens[i].type == TokenType::LeftBracket) ++depth;
+        else if (tokens[i].type == TokenType::RightBracket && --depth == 0)
+            return i + 1 < tokens.size() && tokens[i + 1].type == TokenType::LeftParen;
+    }
+    return false;
+}

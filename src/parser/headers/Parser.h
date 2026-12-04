@@ -15,8 +15,10 @@ inline bool isCompoundAssignment(const std::string& op) {
 
 class Parser {
 public:
-    Parser(const std::vector<std::vector<Token>>& tokens, std::string module) : 
-    moduleName(module), lines(tokens), lineIndex(0), tokenIndex(0)
+    // startLine: строки до него принадлежат другим файлам. Номер строки в узлах тогда общий для всех модулей, как в ErrorEngine
+    // foreign: не главный файл программы, паника внутри берёт строку места вызова
+    Parser(const std::vector<std::vector<Token>>& tokens, std::string module, int startLine = 0, bool foreign = false) : 
+    lines(tokens), moduleName(module), foreign(foreign), lineIndex(startLine), tokenIndex(0)
     {
         this->currentNode = nullptr;
     };
@@ -26,6 +28,8 @@ public:
 private:
     std::vector<std::vector<Token>> lines; // вектор токенов
     std::string moduleName; // имя модуля
+    bool foreign = false;
+    bool isLibrary() const { return foreign; }
     int lineIndex; // индекс текущей строки токенов
     int tokenIndex; // индекс текущего токена в строке
     int currentIndent; // текущий уровень отступа
@@ -38,6 +42,7 @@ private:
     Token current(); // возвращает текущий токен
     Token advance(); // переходит к следующему токену
     Token peek(); // возвращает следующий токен без перехода к нему
+    bool isLambdaHeader(); // На [: за парной ] идёт (, как в [Point](): лямбда, а не литерал массива
     bool nextLine(); // переходит к следующей строке токенов
     bool match(TokenType type); // проверяет, совпадает ли текущий токен с заданным типом
                                 // и если да, переходит к следующему токену

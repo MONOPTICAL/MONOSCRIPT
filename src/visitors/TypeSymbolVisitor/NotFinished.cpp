@@ -153,7 +153,10 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                 for (const auto& candidate : candidates) if (candidate->name == chosen) method = candidate;
             }
             if (method && call) call->callee = method->name;
-            if (call && !method)
+            auto fieldVar = std::dynamic_pointer_cast<VariableAssignNode>(*fieldIt);
+            auto fieldFunc = fieldVar ? std::dynamic_pointer_cast<GenericTypeNode>(fieldVar->type) : nullptr;
+            if (fieldFunc && fieldFunc->baseName != "func") fieldFunc = nullptr;
+            if (call && !method && !fieldFunc)
                 LogError("'" + accessNode->memberName + "' is a field of struct '" + currentStructDef->name + "', not a method", accessNode);
             if (method && !call)
                 LogError("Method '" + accessNode->memberName + "' of struct '" + currentStructDef->name + "' must be called with ()", accessNode);
@@ -185,6 +188,23 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
 
                 currentType = method->returnType;
                 currentStructDef = registry.findStruct(currentType->toString());
+                memberLink->inferredType = currentType;
+            }
+            else if (call && fieldFunc) {
+                // h.run(4): вызов значения func из поля, как f(4) у переменной
+                if (checkLabels("@pure"))
+                    LogError("Pure function cannot call func field " + structName + "." + accessNode->memberName + ": it may have side effects", accessNode);
+                std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters;
+                for (size_t i = 0; i + 1 < fieldFunc->typeParameters.size(); i++) parameters.push_back({fieldFunc->typeParameters[i], ""});
+                const std::string fieldName = structName + "." + accessNode->memberName;
+                if (call->arguments.size() != parameters.size())
+                    LogError("Field " + fieldName + " expects " + std::to_string(parameters.size()) + " arguments, got " + std::to_string(call->arguments.size()), accessNode);
+                for (const auto& argument : call->arguments) argument->accept(*this);
+                checkCallArguments(call->arguments, parameters, 0, "Field " + fieldName);
+                call->functionValueType = fieldFunc;
+                currentType = fieldFunc->typeParameters.back();
+                currentStructDef = registry.findStruct(currentType->toString());
+                call->inferredType = currentType;
                 memberLink->inferredType = currentType;
             }
             else if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(*fieldIt)) {

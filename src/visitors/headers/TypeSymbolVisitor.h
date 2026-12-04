@@ -24,6 +24,7 @@ struct Context {
     std::shared_ptr<TypeNode> returnType;
     int resultHandlerDepth = 0;
     bool returnedValue = false;
+    bool isStruct = false; // Контекст полей структуры
 };
 
 // Локальная функция видна под своим именем, а её настоящее имя другое (h::local1)
@@ -98,6 +99,8 @@ private:
 
     // В @pure нельзя завести новую ссылку на объект, который передали снаружи
     void                                                            checkPureAlias(const std::shared_ptr<ASTNode>& expr);
+    // В @pure локальная func получает только лямбду (она тоже @pure), func-параметр или @pure функцию: тогда её вызов чистый
+    void                                                            checkPureFuncSource(const std::shared_ptr<ASTNode>& expr, const std::string& name);
 
     /*
     Проверяет, существует ли переменная в реестре(если переданный node является идентификатором)

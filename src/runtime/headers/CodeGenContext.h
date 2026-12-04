@@ -46,6 +46,8 @@ public:
     std::shared_ptr<TypeNode>           CurrentReturnType; // Что возвращает функция, которая генерируется сейчас
     std::map<std::string, StructLayout> Structs;
     int                                 CurrentLine = -1; // Строка инструкции, которая генерируется сейчас, для сообщений об ошибках
+    bool                                LibraryCode = false; // Генерируется не главный файл (модуль, stdlib): строку паники ставит место вызова в главном файле, в число файл не уместить
+    int                                 sourceLine(int line) const; // Номер строки для паники, 0 внутри библиотеки
     // spawn: код задачи не должен трогать изменяемые глобальные, их проверяют по готовому IR (ASTGen, checkSpawnGlobals)
     std::map<llvm::GlobalVariable*, std::string> MutableGlobals;
     std::vector<std::pair<llvm::Function*, int>> SpawnSites; // функция задачи и строка spawn

@@ -196,8 +196,9 @@ void ASTGen::visit(ProgramNode& node) {
                 for (auto& statement : block->statements) declare(statement);
     }
 
+    // Старт принимает argc и argv как C main: собранный файл получает их от ОС, JIT от ms run
     context.StartFunction = llvm::Function::Create(
-        llvm::FunctionType::get(llvm::Type::getInt32Ty(context.TheContext), false),
+        llvm::FunctionType::get(llvm::Type::getInt32Ty(context.TheContext), {context.Builder.getInt32Ty(), context.Builder.getPtrTy()}, false),
         llvm::Function::ExternalLinkage, "__ms_start", context.TheModule.get()
     ); // Создаём стартовую функцию программы, которая будет вызываться первой
     llvm::BasicBlock* startBlock = llvm::BasicBlock::Create(context.TheContext, "entry", context.StartFunction);
@@ -209,6 +210,9 @@ void ASTGen::visit(ProgramNode& node) {
     context.Builder.CreateStore(llvm::Constant::getNullValue(context.getPanicStruct()), context.PanicContext);
     context.Builder.CreateCall(context.getOrDeclareFunction("ms_rt_init",
         llvm::FunctionType::get(llvm::Type::getVoidTy(context.TheContext), false)));
+    context.Builder.CreateCall(context.getOrDeclareFunction("ms_rt_set_args",
+        llvm::FunctionType::get(llvm::Type::getVoidTy(context.TheContext), {context.Builder.getInt32Ty(), context.Builder.getPtrTy()}, false)),
+        {context.StartFunction->getArg(0), context.StartFunction->getArg(1)});
     context.Builder.CreateCall(context.getOrDeclareFunction("ms_stack_init",
         llvm::FunctionType::get(llvm::Type::getVoidTy(context.TheContext), {context.Builder.getPtrTy()}, false)), {context.PanicContext});
 
@@ -272,6 +276,8 @@ void ASTGen::visit(FunctionNode& node) {
     // Сохраняем текущий контекст возврата и контекст паники, чтобы можно было восстановить их после генерации кода функции
     auto outerReturnType = context.CurrentReturnType;
     context.CurrentReturnType = node.returnType;
+    const bool outerLibrary = context.LibraryCode;
+    context.LibraryCode = node.library; // Копия шаблона из mono.* генерируется в месте вызова, но строки паники всё равно прячет
     auto outerPanicContext = context.PanicContext;
     auto outerResultHandlers = std::move(context.ResultHandlers);
     auto outerPanicHandlers = std::move(context.PanicHandlers);
@@ -365,6 +371,7 @@ void ASTGen::visit(FunctionNode& node) {
     // Восстанавливаем старую таблицу символов
     context.NamedValues = oldNamedValues;
     context.CurrentReturnType = outerReturnType;
+    context.LibraryCode = outerLibrary;
     context.PanicContext = outerPanicContext;
     context.ResultHandlers = std::move(outerResultHandlers);
     context.PanicHandlers = std::move(outerPanicHandlers);
@@ -852,24 +859,15 @@ void ASTGen::visit(CallNode& node) {
 
     // keep(x), где keep это параметр типа func: вызов по адресу
     if (node.functionValueType) {
-        auto type = std::dynamic_pointer_cast<GenericTypeNode>(node.functionValueType);
-        std::vector<llvm::Type*> parameterTypes;
-        std::vector<llvm::Value*> arguments;
-        for (size_t i = 0; i + 1 < type->typeParameters.size(); i++) {
-            parameterTypes.push_back(context.getLLVMType(type->typeParameters[i], context.TheContext));
-            arguments.push_back(Arrays::emitValue(context, node.arguments[i], type->typeParameters[i]));
+        llvm::Value* closure;
+        if (node.calleeValue) { // table["k"](3)
+            node.calleeValue->accept(*this);
+            closure = TypeConversions::loadValueIfPointer(context, getResult());
+        } else {
+            closure = context.Builder.CreateLoad(context.Builder.getPtrTy(), context.NamedValues.at(node.callee), "closure");
         }
-        llvm::Type* returnType = context.getLLVMType(type->typeParameters.back(), context.TheContext);
-        // Значение func это объект замыкания: первое поле адрес функции, сам объект идёт ей скрытым аргументом
-        llvm::Value* closure = context.Builder.CreateLoad(context.Builder.getPtrTy(), context.NamedValues.at(node.callee), "closure");
-        llvm::Value* target = context.Builder.CreateLoad(context.Builder.getPtrTy(), closure, "function");
-        parameterTypes.push_back(context.Builder.getPtrTy());
-        arguments.push_back(closure);
-        parameterTypes.push_back(context.Builder.getPtrTy());
-        arguments.push_back(context.PanicContext);
-        llvm::Value* call = context.Builder.CreateCall(llvm::FunctionType::get(returnType, parameterTypes, false), target, arguments);
-        context.checkPanic();
-        result = returnType->isVoidTy() ? nullptr : TypeConversions::applyCharCast(context, node, call);
+        llvm::Value* call = Arrays::emitClosureCall(context, closure, node.functionValueType, node.arguments);
+        result = call ? TypeConversions::applyCharCast(context, node, call) : nullptr;
         return;
     }
 
@@ -1036,7 +1034,7 @@ void ASTGen::visit(CallNode& node) {
     // chan(n), send, recv, close: рантайм в channels.d. Значение едет в 8-байтовой ячейке, как ключ map
     if (!calleeFunc && (node.callee == "chan" || node.callee == "send" || node.callee == "recv" || node.callee == "close")) {
         auto& b = context.Builder;
-        llvm::Value* line = b.getInt32(ErrorEngine::getInstance().displayLine(node.line));
+        llvm::Value* line = b.getInt32(context.sourceLine(node.line));
         auto declare = [&](const char* name, llvm::Type* ret, std::vector<llvm::Type*> args) {
             return context.getOrDeclareFunction(name, llvm::FunctionType::get(ret, args, false));
         };
@@ -1151,10 +1149,12 @@ void ASTGen::visit(CallNode& node) {
     }
 }
 
+
 void ASTGen::visit(ModuleMark &node)
 {
     LogWarning("visit для ModuleMark: " + node.moduleName);
     this->currentModuleName = node.moduleName;
+    context.LibraryCode = node.foreign;
 }
 
 void ASTGen::visit(BinaryOpNode& node) {

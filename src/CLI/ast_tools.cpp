@@ -34,9 +34,11 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
     ui::stage("Linker: resolving modules and imports");
     
     Linker linker(STDLIB_MS_PATH);
+    linker.setMainTokens(tokens, inputFile);
     
     // Добавляем основной модуль
-    if (!linker.addModule(std::filesystem::path(inputFile).stem().string(), inputFile, program)) {
+    const std::string mainModule = std::filesystem::path(inputFile).stem().string();
+    if (!linker.addModule(mainModule, inputFile, program)) {
         throw std::runtime_error("Could not add the module");
     }
     
@@ -65,6 +67,7 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
             for (const auto& node : module.ast->body) {
                 // Добавляем метку модуля в объединенный AST
                 auto newModuleMark = std::make_shared<ModuleMark>(module.path);
+                newModuleMark->foreign = name != mainModule;
                 combinedAST->body.push_back(newModuleMark);
 
                 // Импорты тоже оставляем: по ним семантика решает, что видно этому модулю
@@ -87,7 +90,7 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
     // Инициализация ErrorEngine
     std::vector<std::string>* sourceFromTokens = new std::vector<std::string>();
     std::vector<int>* lineNumbers = new std::vector<int>();
-    for (const auto& tokenList : tokens) {
+    for (const auto& tokenList : linker.getTokens()) {
         std::string sourceLine;
         for (const auto& token : tokenList) {
             sourceLine += token.value + " ";
@@ -107,7 +110,8 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
     std::cout << "--- Конец исходного кода из токенов ---\n";
 #endif
 
-    ErrorEngine::getInstance().initialize(*sourceFromTokens, *lineNumbers);
+    auto* lineFiles = new std::vector<std::string>(linker.getTokenFiles());
+    ErrorEngine::getInstance().initialize(*sourceFromTokens, *lineNumbers, *lineFiles, inputFile);
 
     return combinedAST;
 }

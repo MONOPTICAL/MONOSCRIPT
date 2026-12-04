@@ -193,7 +193,7 @@ Or build a native executable:
 ./ms --compile hello hello.ms
 ```
 
-Add `--timings` to see where the compile time goes, or run the test suite with `./ms --run_tests`.
+Everything after the file goes to the program (`./ms run hello.ms a b`, read with `os.args()`), so compiler flags come first: `./ms --timings run hello.ms` shows where the compile time goes. Run the test suite with `./ms --run_tests`.
 
 Native executables currently depend on the D runtime library (`libm_std.so`) and Boehm GC on the target system.
 

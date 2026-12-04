@@ -540,7 +540,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimary()
     {
         return parseMemberExpression();
     }
-    else if (currentToken.type == TokenType::LeftBracket && peek().type == TokenType::Type)
+    else if (currentToken.type == TokenType::LeftBracket && (peek().type == TokenType::Type || isLambdaHeader()))
     {
         // [i8]func(i8: a) -> a*a
         advance(); // [
@@ -570,8 +570,14 @@ std::shared_ptr<ASTNode> Parser::parsePrimary()
         if(check(TokenType::Arrow))
         {
             advance(); // Переходим к следующему токену
-            auto body = parseExpression();
+            auto expression = parseExpression();
+            // Тело-выражение сразу становится блоком с return: литерал [1, 2] и {..} тоже BlockNode, семантика спутала бы их с телом
+            std::shared_ptr<ASTNode> statement = expression;
+            if (returnType->toString() != "void") statement = std::make_shared<ReturnNode>(expression);
+            statement->line = expression->line; statement->column = expression->column;
+            auto body = std::make_shared<BlockNode>(std::vector<std::shared_ptr<ASTNode>>{statement});
             auto lambda = std::make_shared<LambdaNode>(returnType, params, body);
+            lambda->library = isLibrary();
             lambda->line = lineIndex; lambda->column = tokenIndex; // Устанавливаем строку и колонку для узла
             return lambda; // Возвращаем узел лямбда-функции
         }
@@ -581,10 +587,25 @@ std::shared_ptr<ASTNode> Parser::parsePrimary()
             nextLine(); // Переходим к следующему токену
             
             auto body = parseBlock(expectedIndent);
-            
+
+            // Лямбда внутри вызова: f(a, [i32](i32: x):  ... блок ...  ) или , на строке после блока продолжает выражение
+            if (lineIndex < static_cast<int>(lines.size())) {
+                const auto& next = lines[lineIndex];
+                const size_t first = getIndentLevel(next);
+                if (static_cast<int>(first) == expectedIndent - 1 && first < next.size()
+                    && (next[first].type == TokenType::RightParen || next[first].type == TokenType::Comma)) {
+                    tokenIndex = first;
+                    auto lambda = std::make_shared<LambdaNode>(returnType, params, body);
+                    lambda->library = isLibrary();
+                    lambda->line = lineIndex; lambda->column = tokenIndex;
+                    return lambda;
+                }
+            }
+
             lineIndex--; // Без этого он скипает 2 линии а не одну
             tokenIndex = getIndentLevel(lines[lineIndex]); // Перепрыгиваем через пайпы/отступы
             auto lamda = std::make_shared<LambdaNode>(returnType, params, body);
+            lamda->library = isLibrary();
             lamda->line = lineIndex; lamda->column = tokenIndex; // Устанавливаем строку и колонку для узла
             return lamda; // Возвращаем узел лямбда-функции
         }
@@ -832,6 +853,26 @@ std::shared_ptr<ASTNode> Parser::parseAccessChain(std::shared_ptr<AccessExpressi
         auto IdentifierASTNode = std::make_shared<IdentifierNode>(root->memberName);
         IdentifierASTNode->line = lineIndex; IdentifierASTNode->column = tokenIndex; // Устанавливаем строку и колонку для узла
         return IdentifierASTNode; // Возвращаем узел идентификатора
+    }
+
+    // table["k"](3): звено [] дало значение func, скобки после него вызывают это значение
+    if (check(TokenType::LeftParen)) {
+        auto call = std::make_shared<CallNode>();
+        call->line = lineIndex; call->column = tokenIndex;
+        advance();
+        if (!check(TokenType::RightParen))
+            do { call->arguments.push_back(parseExpression()); } while (match(TokenType::Comma));
+        consume(TokenType::RightParen, "Expected ')' after function arguments");
+        call->calleeValue = root;
+        // t["p"](1).x, fs[0](5)[1]: результат вызова идёт дальше по цепочке, как у divide(4, 2).value
+        if (check(TokenType::Dot) || check(TokenType::LeftBracket)) {
+            auto next = std::make_shared<AccessExpression>();
+            next->line = call->line; next->column = call->column;
+            next->expression = call;
+            return parseAccessChain(next);
+        }
+        if (check(TokenType::Arrow)) return parseCast(call);
+        return call;
     }
 
     if (check(TokenType::Arrow)) return parseCast(root); // a[0]->i32

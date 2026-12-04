@@ -36,6 +36,11 @@ CLIOptions parseArgs(int argc, char* argv[]) {
     
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
+        // После файла программы всё принадлежит ей, как у go run и python: флаги компилятора пишут до файла
+        if (!options.inputFile.empty() && options.runJIT && !options.testMode) {
+            options.programArgs.push_back(arg);
+            continue;
+        }
         if (arg == "--help") {
             printHelp(argv[0]);
             exit(0);

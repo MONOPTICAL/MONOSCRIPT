@@ -333,10 +333,12 @@ void TypeSymbolVisitor::visit(LambdaNode &node)
     auto lifted = std::make_shared<FunctionNode>("__lambda" + std::to_string(++lambdas), "", node.returnType, node.parameters, std::vector<std::string>{}, body);
     lifted->line = node.line; lifted->column = node.column;
     lifted->isLambda = true;
+    lifted->library = node.library;
 
     // Захват по значению в момент создания, как у Java: внутри лямбды захваченное только читается.
     // shortcut: захватываются все видимые локальные переменные, а не только использованные. Считать использованные, если замыкания станут тяжёлыми
-    if (contexts.size() > 1)
+    // Лямбда в значении поля структуры ничего не захватывает: соседние поля это не локальные переменные
+    if (contexts.size() > 1 && !contexts.back().isStruct)
         for (const auto& [name, variable] : contexts.back().variables) {
             auto global = contexts[0].variables.find(name);
             if (global != contexts[0].variables.end() && global->second == variable) continue;
@@ -349,6 +351,9 @@ void TypeSymbolVisitor::visit(LambdaNode &node)
     node.lifted = lifted;
     declaredFunctions[lifted->name] = lifted;
     genericInstances.push_back(lifted); // Кодгену нужна как обычная функция верхнего уровня
+
+    // Лямбда внутри @pure тоже @pure: её вызовут из чистой функции
+    if (checkLabels("@pure")) lifted->labels.push_back("@pure");
 
     // Тело проверяется как функция верхнего уровня, как копия шаблона
     std::vector<Context> callerContexts(contexts.begin() + 1, contexts.end());

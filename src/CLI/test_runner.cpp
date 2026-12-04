@@ -16,6 +16,7 @@
 //                                  без LLVM такой тест пропускается
 //   // expect-quiet                на успехе компилятор ничего не печатает
 //   // xfail: причина              известный баг: падение не ломает прогон
+//   // args: a b                    аргументы программы для запуска (os.args), через пробел
 //
 // Тесты с запуском выполняются дважды: через JIT и через --compile. Код выхода и вывод должны совпасть с ожидаемым.
 //
@@ -168,6 +169,7 @@ struct TestCase
     std::vector<std::string> outputChecks;
     bool quiet = false;
     std::string xfail;
+    std::vector<std::string> args; // // args: a b
 };
 
 struct RunResult
@@ -260,6 +262,11 @@ static bool loadTest(const fs::path& path, TestCase& test)
             test.quiet = true;
         else if (startsWith(line, "// xfail: "))
             test.xfail = trim(line.substr(10));
+        else if (startsWith(line, "// args: "))
+        {
+            std::istringstream words(line.substr(9));
+            for (std::string word; words >> word;) test.args.push_back(word);
+        }
     }
     return !test.expect.empty();
 }
@@ -292,8 +299,11 @@ static RunResult runCheck(const std::vector<std::string>& command_, const TestCa
     std::string command = inTestDir(test);
     for (const auto& part : command_) command += " " + shellQuote(part);
     if (test.expect == "parse") command += " --parse-only";
-    command += " " + shellQuote(test.path.filename().string()) + " 2>&1";
-    return runShell(command);
+    command += " " + shellQuote(test.path.filename().string());
+    // Аргументы программы идут после файла и только при запуске: без run ms принял бы их за ещё один файл
+    if (std::find(command_.begin(), command_.end(), "run") != command_.end())
+        for (const auto& argument : test.args) command += " " + shellQuote(argument);
+    return runShell(command + " 2>&1");
 }
 
 // Собирает тест через --compile и запускает готовый файл. Если собрать не вышло, в результате ошибка компилятора
@@ -309,7 +319,9 @@ static RunResult runCompiled(const std::string& compiler, const TestCase& test, 
     RunResult result = runCheck(command, test);
     if (result.exitCode == 0)
     {
-        result = runShell(inTestDir(test) + " " + shellQuote(binary.string()) + " 2>&1");
+        std::string invocation = inTestDir(test) + " " + shellQuote(binary.string());
+        for (const auto& argument : test.args) invocation += " " + shellQuote(argument);
+        result = runShell(invocation + " 2>&1");
         result.built = true;
     }
 

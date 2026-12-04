@@ -228,3 +228,8 @@ name = "ms_math_cos"
 pure = true
 ret = "f64"
 args = ["f64"]
+
+[[function]]
+name = "ms_os_args"
+ret = "array<string>"
+args = []

@@ -59,6 +59,8 @@ Map keys are integers or strings. An index out of bounds, a missing map key, an 
 Runtime Error: index 3 out of bounds (len 3) at line 5
 ```
 
+When the error happens inside an imported module, including the standard library (`mono.*`), the line is the one in your main file that called it, not a line inside the module. Compile errors in a module name its file and the line in it.
+
 Integer addition, subtraction and multiplication wrap around on overflow, so `2147483647 + 1` in `i32` is `-2147483648`. The one integer operation that stops the program is dividing the smallest value of a type by `-1`.
 
 ### Typing
@@ -133,6 +135,8 @@ Labels go after the function declaration:
 |`@overwrite`|Replaces an imported function on purpose|
 |`@test`|A unit test, run only by `ms test`, see [Testing](#testing)|
 
+A `@pure` function can take `func` parameters; the caller must pass a `@pure` function or a lambda. Inside it, a lambda is `@pure` too, and a local `func` can hold only a lambda, a `func` parameter or a `@pure` function. A `func` from a struct field, array or map cannot be called there, since nothing says it has no side effects.
+
 ### Generic Functions
 
 A function can work with any type. The types are worked out from the arguments, and the compiler checks and generates a separate copy for each set of types:
@@ -189,6 +193,31 @@ A lambda is written like a function header without a name, with `->` and an expr
 ```
 
 A lambda captures the local variables it sees by value, at the moment it is created: changing `k` later does not change the lambda. A captured variable cannot be assigned inside the lambda, but the object it refers to can change, so `push(log, x)` on a captured array works. A lambda can be kept in a local variable declared as `func<...>` or with `^=`.
+
+A lambda with a block can be written inside a call: the block ends where the call continues, on a line that starts with `)` or `,` at the call's indentation.
+
+```go
+array<i32> tens = arrays.mapped(a, [i32](i32: v):
+|   i32 r = v * 10
+|   return r
+)
+```
+
+Functions and lambdas can also be stored in arrays, maps and struct fields, for example a table of handlers, and called right there: `table["k"](3)`, `list[0](x)`, `h.run(4)`. A global variable cannot hold a function.
+
+```go
+[struct]Button
+|   string label = "ok"
+|   func<i32, i32> onClick = [i32](i32: x) -> x + 1   // a field default captures nothing
+
+[i32]main()
+|   map<string, func<i32, i32>> commands = {}
+|   commands["double"] = [i32](i32: x) -> x * 2
+|   echo(cstr(commands["double"](21)))                // 42
+|   Button b = Button()
+|   echo(cstr(b.onClick(1)))                          // 2
+|   return 0
+```
 
 ### Overloading
 
@@ -376,6 +405,20 @@ Inside a method, `self` is the object. A constant object can only call `@pure` m
 
 An enum is its own type stored as `i32`. Its values only support `==` and `!=`, cannot be assigned or mixed with numbers implicitly, and convert with `->` to and from integers. `cstr` prints the number.
 
+
+### Command-line Arguments
+
+`os.args()` from `mono.core.os` returns the arguments without the program name. Everything after the file in `ms run` belongs to the program, the same as for a built executable; compiler flags go before the file.
+
+```go
+use
+|> mono.core.os
+
+[i32]main()
+|   for a in os.args()          // ./ms run app.ms first second   or   ./app first second
+|   |   echo(a)
+|   return 0
+```
 
 ### Modules
 

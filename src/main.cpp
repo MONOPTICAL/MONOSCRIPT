@@ -26,6 +26,7 @@ int main(int argc, char* argv[]) {
     try {
         // Парсинг аргументов
         CLIOptions options = parseArgs(argc, argv);
+        setProgramArguments(options.inputFile, options.programArgs);
         CodeGenContext::TestMode = options.testMode;
 
         // Тесты фронтенда

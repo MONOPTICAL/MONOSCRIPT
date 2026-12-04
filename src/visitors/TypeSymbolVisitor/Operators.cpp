@@ -107,6 +107,7 @@ std::shared_ptr<ASTNode> toStringHandler(std::shared_ptr<ASTNode>& node, TypeSym
             toStringMethod = "toString_int";
 
         auto inner = std::make_shared<CallNode>(call->callee, call->arguments);
+        inner->calleeValue = call->calleeValue; inner->functionValueType = call->functionValueType; inner->inferredType = call->inferredType; // table["k"](3)
         if (enumTypeNames().count(type->toString())) inner->implicitCastTo = std::make_shared<SimpleTypeNode>("i32"); // enum печатается числом
         callNode = std::make_shared<CallNode>(toStringMethod, std::vector<std::shared_ptr<ASTNode>>{inner});
     } else if (std::dynamic_pointer_cast<IdentifierNode>(node) || std::dynamic_pointer_cast<AccessExpression>(node)) {

@@ -820,13 +820,16 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
     // Добавляем переменную в реестр
     auto varNode = std::make_shared<VariableAssignNode>(node.name, node.isConst, node.type, node.expression);
     varNode->inferredType = node.type; // Устанавливаем тип переменной
-    // Явно объявленная локальная func<...> хранит замыкание и вызывается по имени. Остальное (auto, коллекции, глобальные) пока нельзя вызвать
+    // Явно объявленная локальная func<...> хранит замыкание и вызывается по имени. Замыкание можно хранить и в поле
+    // структуры, массиве или map: вызывают его, взяв в локальную func<...>. Глобальную func и auto без лямбды пока нельзя
     auto funcType = std::dynamic_pointer_cast<GenericTypeNode>(node.type);
     const bool localFunction = funcType && funcType->baseName == "func" && contexts.size() > 1 && contexts.back().returnType
         && (!isAuto || std::dynamic_pointer_cast<LambdaNode>(node.expression)); // f ^= [i32](i32: a) -> a + 1
-    if (node.type && node.type->toString().find("func") != std::string::npos && !localFunction) {
+    const bool storedFunction = contexts.size() > 1 && !isAuto && (contexts.back().isStruct || !funcType || funcType->baseName != "func");
+    if (node.type && node.type->toString().find("func") != std::string::npos && !localFunction && !storedFunction) {
         LogError("Functions can only be passed as arguments, not stored in variables: " + node.name, node.shared_from_this());
     }
+    if (localFunction && node.expression) checkPureFuncSource(node.expression, node.name);
     varNode->isDeferred = node.isDeferred;
     if (node.isDeferred) {
         finalLoopDepth[varNode.get()] = loopDepth;
@@ -904,6 +907,9 @@ void TypeSymbolVisitor::visit(VariableReassignNode& node) {
         if (loopDepth > finalLoopDepth[varAssign.get()])
             LogError("Final variable '" + node.name + "' cannot be assigned in a loop", node.shared_from_this());
     }
+
+    if (auto funcType = std::dynamic_pointer_cast<GenericTypeNode>(varType); funcType && funcType->baseName == "func")
+        checkPureFuncSource(node.expression, node.name);
 
     std::string expressionType;
     if (varTypeStr.starts_with("array")
@@ -1193,6 +1199,24 @@ void TypeSymbolVisitor::visit(CallNode& node) {
     // Перегруженная f: выбираем по типам аргументов. Переменная func с тем же именем важнее
     if (auto group = overloads.find(node.callee); group != overloads.end() && !contexts.back().variables.count(node.callee))
         node.callee = resolveOverload(group->first, group->second, node, argTypes);
+
+    // table["k"](3): func из выражения
+    if (node.calleeValue) {
+        if (checkLabels("@pure"))
+            LogError("Pure function cannot call a func taken from a collection or a field: it may have side effects", node.shared_from_this());
+        node.calleeValue->accept(*this);
+        auto type = std::dynamic_pointer_cast<GenericTypeNode>(node.calleeValue->inferredType);
+        if (!type || type->baseName != "func")
+            LogError("Only a func value can be called with (), got " + (node.calleeValue->inferredType ? node.calleeValue->inferredType->toString() : "unknown"), node.shared_from_this());
+        std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters;
+        for (size_t i = 0; i + 1 < type->typeParameters.size(); i++) parameters.push_back({type->typeParameters[i], ""});
+        if (node.arguments.size() != parameters.size())
+            LogError("The func value expects " + std::to_string(parameters.size()) + " arguments, got " + std::to_string(node.arguments.size()), node.shared_from_this());
+        checkCallArguments(node.arguments, parameters, 0, "The func value");
+        node.functionValueType = type;
+        node.inferredType = type->typeParameters.back();
+        return;
+    }
 
     // keep(x), где keep это параметр типа func. Переменная важнее функции с таким же именем
     if (auto variable = contexts.back().variables.find(node.callee); variable != contexts.back().variables.end()) {
@@ -1578,4 +1602,19 @@ void TypeSymbolVisitor::visit(AttemptNode& node) {
     assignedFinals = definite;
     maybeAssignedFinals = possible;
     if (allReturned) contexts.back().returnedValue = true;
+}
+
+void TypeSymbolVisitor::checkPureFuncSource(const std::shared_ptr<ASTNode>& expr, const std::string& name) {
+    if (!checkLabels("@pure") || std::dynamic_pointer_cast<LambdaNode>(expr)) return;
+    if (auto ident = std::dynamic_pointer_cast<IdentifierNode>(expr)) {
+        if (contexts.back().variables.count(ident->name)) return; // func-параметр или такая же локальная func
+        auto function = std::dynamic_pointer_cast<FunctionNode>(registry.findFunction(ident->name));
+        if (!function) if (auto declared = declaredFunctions.find(ident->name); declared != declaredFunctions.end())
+            function = std::dynamic_pointer_cast<FunctionNode>(declared->second);
+        if (function && std::find(function->labels.begin(), function->labels.end(), "@pure") == function->labels.end())
+            LogError("Pure function cannot keep impure function " + ident->name + " in " + name, expr);
+        return;
+    }
+    LogError("Pure function can keep only a lambda, a func parameter or a @pure function in " + name
+        + ", not a func from a collection or a field: it may have side effects", expr);
 }

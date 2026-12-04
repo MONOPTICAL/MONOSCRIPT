@@ -222,7 +222,7 @@ bool execute(Session& session, const std::string& ir, int generation, const char
         std::cerr << "JIT: " << llvm::toString(symbol.takeError()) << std::endl;
         return false;
     }
-    auto mainFunction = symbol->toPtr<int (*)()>();
+    auto mainFunction = symbol->toPtr<int (*)(int, char**)>(); // REPL без аргументов программы
 
     lineedit::cooked(); // Программе нужен обычный терминал: input(), Ctrl+C
     if (outputColor) std::fputs(ui::style(stdout, outputColor).c_str(), stdout);
@@ -230,7 +230,7 @@ bool execute(Session& session, const std::string& ir, int generation, const char
     const int jumped = sigsetjmp(jumpBack, 1);
     if (jumped == 0) {
         running = 1;
-        mainFunction();
+        mainFunction(0, nullptr);
         running = 0;
         finished = true;
     } else {

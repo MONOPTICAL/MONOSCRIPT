@@ -21,8 +21,17 @@ public:
     void initialize(const std::vector<std::string>& sourceLinesParam, const std::vector<int>& lineNumbersParam) {
         sourceLines = &sourceLinesParam;
         lineNumbers = &lineNumbersParam;
+        lineFiles = nullptr;
         errorCount = 0;
         warningCount = 0;
+    }
+
+    // lineFilesParam - файл каждой строки: строки модулей идут после строк главного файла mainFile
+    void initialize(const std::vector<std::string>& sourceLinesParam, const std::vector<int>& lineNumbersParam,
+                    const std::vector<std::string>& lineFilesParam, const std::string& mainFileParam) {
+        initialize(sourceLinesParam, lineNumbersParam);
+        lineFiles = &lineFilesParam;
+        mainFile = mainFileParam;
     }
 
     // Initialize without source code
@@ -50,6 +59,9 @@ private:
     
     const std::vector<std::string>* sourceLines = nullptr;
     const std::vector<int>* lineNumbers = nullptr;
+    const std::vector<std::string>* lineFiles = nullptr;
+    std::string mainFile;
+    std::string fileOf(int line) const; // Имя файла модуля для строки не из главного файла, иначе пусто
     int errorCount;
     int warningCount;
 
