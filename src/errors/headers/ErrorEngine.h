@@ -2,71 +2,87 @@
 
 #include <string>
 #include <vector>
-#include <iostream>
+#include <map>
+#include <iostream> // Многие файлы получают iostream через этот заголовок
 #include <memory>
+#include "../../lexer/headers/Token.h"
 
+// Одна ошибка или предупреждение, уже в координатах файла
+struct Diagnostic {
+    std::string kind = "error";  // error или warning
+    std::string message;
+    std::string hint;            // = hint: под кодом, пустая - без подсказки
+    std::string file;            // путь файла, пустой в REPL
+    int line = 0;                // настоящий номер строки в файле, 0 - неизвестен
+    int column = -1;             // колонка символа с 0, -1 - неизвестна
+    int width = 1;               // сколько символов подчеркнуть
+    std::string fallbackSource;  // текст строки, если файл не прочитать (REPL)
+};
+
+// Печатает ошибки компилятора в стиле rustc:
+//   error: Type mismatch: expected i32, got string
+//     --> app.ms:5:13
+//      │
+//    5 │ |   i32 x = "str"
+//      │             ^^^^^
+//      = hint: ...
+// Узлы AST хранят номер строки в общей таблице токенов всех файлов и номер токена в ней.
+// Отсюда движок находит файл, настоящую строку и колонку: токены сверяются с текстом файла
 class ErrorEngine {
 public:
-    // Singleton pattern implementation
     ErrorEngine(const ErrorEngine&) = delete;
     ErrorEngine& operator=(const ErrorEngine&) = delete;
-    
+
     static ErrorEngine& getInstance() {
         static ErrorEngine instance;
         return instance;
     }
-    
-    // Initialize with source code
-    // lineNumbersParam - настоящий номер в файле для каждой строки из sourceLinesParam
-    void initialize(const std::vector<std::string>& sourceLinesParam, const std::vector<int>& lineNumbersParam) {
-        sourceLines = &sourceLinesParam;
-        lineNumbers = &lineNumbersParam;
-        lineFiles = nullptr;
-        errorCount = 0;
-        warningCount = 0;
-    }
 
-    // lineFilesParam - файл каждой строки: строки модулей идут после строк главного файла mainFile
-    void initialize(const std::vector<std::string>& sourceLinesParam, const std::vector<int>& lineNumbersParam,
-                    const std::vector<std::string>& lineFilesParam, const std::string& mainFileParam) {
-        initialize(sourceLinesParam, lineNumbersParam);
-        lineFiles = &lineFilesParam;
+    // tokens - строки токенов: сначала главного файла, потом модулей. files - файл каждой строки
+    void initialize(const std::vector<std::vector<Token>>& tokensParam, const std::vector<std::string>& filesParam, const std::string& mainFileParam) {
+        tokens = &tokensParam;
+        files = &filesParam;
         mainFile = mainFileParam;
-    }
-
-    // Initialize without source code
-    void initialize() {
-        sourceLines = {};
         errorCount = 0;
         warningCount = 0;
     }
 
-    // Error reporting methods
-    void report(int line, int column, const std::string& module, const std::string& message, const std::string& errorType = "Error");
-    void reportWithHint(int line, int column, const std::string& module, const std::string& message, const std::string& hint, const std::string& errorType = "Error");
-    void warn(int line, int column, const std::string& message);
+    // Без исходника: ошибки печатаются без строки кода
+    void initialize() {
+        tokens = nullptr;
+        files = nullptr;
+        errorCount = 0;
+        warningCount = 0;
+    }
+
+    // line и column из узла AST: строка общей таблицы и номер токена в ней. Печатает и бросает пустой runtime_error
+    [[noreturn]] void report(int line, int column, const std::string& module, const std::string& message, const std::string& errorType = "Error");
+    [[noreturn]] void reportWithHint(int line, int column, const std::string& module, const std::string& message, const std::string& hint, const std::string& errorType = "Error");
+    // Предупреждение не останавливает компиляцию
+    void warn(int line, int column, const std::string& message, const std::string& hint = "");
+
+    // Печать готовой ошибки и остановка: так ошибаются парсер и линкер, у которых ещё нет общей таблицы
+    [[noreturn]] void fail(const Diagnostic& diagnostic);
+    void print(const Diagnostic& diagnostic);
+    // Место токена tokenIndex в строке lineTokens файла file: настоящая строка, колонка и ширина
+    Diagnostic locate(const std::string& file, const std::vector<Token>& lineTokens, int tokenIndex) const;
 
     // Настоящий номер строки в файле по номеру строки из узла AST
     int displayLine(int line) const;
 
-    // Statistics
-    int getErrorCount() const;
-    int getWarningCount() const;
+    int getErrorCount() const { return errorCount; }
+    int getWarningCount() const { return warningCount; }
 
 private:
-    // Private constructor for singleton
-    ErrorEngine() : sourceLines(nullptr), errorCount(0), warningCount(0) {}
-    
-    const std::vector<std::string>* sourceLines = nullptr;
-    const std::vector<int>* lineNumbers = nullptr;
-    const std::vector<std::string>* lineFiles = nullptr;
-    std::string mainFile;
-    std::string fileOf(int line) const; // Имя файла модуля для строки не из главного файла, иначе пусто
-    int errorCount;
-    int warningCount;
+    ErrorEngine() = default;
 
-    // Error formatting and output
-    void printError(int line, int column, const std::string& errorType, const std::string& message, const std::string& hint = "");
-    void printSourceLine(int line, int column);
-    std::string generatePointer(const std::string& cleanedLine, int originalColumn, int removedCharsCount);
+    const std::vector<std::vector<Token>>* tokens = nullptr;
+    const std::vector<std::string>* files = nullptr;
+    std::string mainFile;
+    mutable std::map<std::string, std::vector<std::string>> sources; // Прочитанные файлы по пути
+    int errorCount = 0;
+    int warningCount = 0;
+
+    Diagnostic fromNode(int line, int column) const;
+    const std::vector<std::string>* sourceOf(const std::string& file) const;
 };

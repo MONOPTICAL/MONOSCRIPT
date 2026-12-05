@@ -159,8 +159,10 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
             auto source = sharedLines;
             const std::string module = moduleName;
             const bool isForeign = foreign;
-            func->instantiate = [source, module, isForeign, line, token](const std::map<std::string, std::string>& types) {
+            const std::string path = sourcePath;
+            func->instantiate = [source, module, isForeign, path, line, token](const std::map<std::string, std::string>& types) {
                 Parser copy(*source, module, line, isForeign);
+                copy.sourcePath = path;
                 copy.typeSubstitution = types;
                 copy.lineIndex = line;
                 copy.tokenIndex = token;
@@ -302,13 +304,13 @@ std::shared_ptr<ASTNode> Parser::parseFor()
 
     if(current().type != TokenType::Keyword && current().value != "in")
     {
-        throwError("Expected 'in' keyword at line");
+        throwError("Expected 'in' in for: for x in items");
     }
     consume(TokenType::Keyword, "Expected 'in' keyword"); // Проверяем наличие ключевого слова in
     
     int currentLine = lineIndex; // Сохраняем текущую линию
     auto iterable = parseExpression(); // Парсим переменную для итерации
-    if (!isEndOfLine()) throwError("Character(" + current().value + ") not parsed at the end of");
+    if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
     if (currentLine < lineIndex) // Если мы не перешли на следующую линию, то это не for
         lineIndex--;
 
@@ -336,7 +338,7 @@ std::shared_ptr<ASTNode> Parser::parseWhile()
 
     consume(TokenType::Keyword, "Expected 'while' keyword"); // Проверяем наличие ключевого слова while
     auto condition = parseExpression();
-    if (!isEndOfLine()) throwError("Character(" + current().value + ") not parsed at the end of");
+    if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
 
     int expectedIndent = getIndentLevel(lines[lineIndex]) + 1;
     nextLine();
@@ -375,7 +377,7 @@ std::shared_ptr<BlockNode> Parser::parseBlock(int expectedIndent)
         int currentLine = lineIndex;
         auto stmt = parseStatement();  // не должен заниматься отступами
         if (stmt) block->statements.push_back(stmt);
-        if ((currentLine == lineIndex) && !isEndOfLine()) throwError("Character(" + current().value + ") not parsed at the end of");
+        if ((currentLine == lineIndex) && !isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
         nextLine();
     }
 
@@ -556,7 +558,7 @@ std::shared_ptr<ASTNode> Parser::parseNamespace()
 
     std::string name = current().value; // Сохраняем имя пространства имён
     consume(TokenType::Identifier, "Expected identifier"); // Проверяем наличие идентификатора
-    if (!isEndOfLine()) throwError("Character(" + current().value + ") not parsed at the end of");
+    if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
 
     std::shared_ptr<NamespaceNode> namespaceNode = std::make_shared<NamespaceNode>();
     namespaceNode->line = line; namespaceNode->column = token;
@@ -597,7 +599,7 @@ std::shared_ptr<ASTNode> Parser::parseEnum()
     consume(TokenType::RightBracket, "Expected ']' after enum");
     std::string name = current().value;
     consume(TokenType::Identifier, "Expected enum name");
-    if (!isEndOfLine()) throwError("Character(" + current().value + ") not parsed at the end of");
+    if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
     enumTypeNames().insert(name);
 
     auto body = std::make_shared<BlockNode>();
@@ -621,7 +623,7 @@ std::shared_ptr<ASTNode> Parser::parseEnum()
             next = std::stoll(current().value) * (negative ? -1 : 1);
             consume(TokenType::Number, "Expected a number for enum member value");
         }
-        if (!isEndOfLine()) throwError("Character(" + current().value + ") not parsed at the end of");
+        if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
 
         auto value = std::make_shared<NumberNode>(next++, std::make_shared<SimpleTypeNode>("i32"));
         value->line = memberLine; value->column = memberToken;
@@ -697,7 +699,7 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
             throwError("Expected > to close type parameters");
         advance();
     }
-    if (!isEndOfLine()) throwError("Character(" + current().value + ") not parsed at the end of");
+    if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
 
     // Пока разбираем шаблон, T это имя типа. В копии подстановка уже задана, и имя копии Stack<i32>
     const bool isTemplate = !typeParameters.empty() && typeSubstitution.empty();

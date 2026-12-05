@@ -8,9 +8,10 @@
 #include <iostream>
 #include <filesystem>
 
-std::vector<std::vector<Token>> tokenizeSource(const std::string& sourceCode, bool showTokens) {
+std::vector<std::vector<Token>> tokenizeSource(const std::string& sourceCode, bool showTokens, const std::string& path) {
     ui::stage("Lexer: splitting the source into tokens");
     Lexer lexer(sourceCode);
+    lexer.sourcePath = path;
     lexer.tokenize();
     
     if (showTokens) {
@@ -87,31 +88,10 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
     }
 
     
-    // Инициализация ErrorEngine
-    std::vector<std::string>* sourceFromTokens = new std::vector<std::string>();
-    std::vector<int>* lineNumbers = new std::vector<int>();
-    for (const auto& tokenList : linker.getTokens()) {
-        std::string sourceLine;
-        for (const auto& token : tokenList) {
-            sourceLine += token.value + " ";
-        }
-        sourceFromTokens->push_back(sourceLine);
-        lineNumbers->push_back(tokenList.front().line);
-    }
-
-#if DEBUG
-    // Выводим для дебага
-    std::cout << "\n--- Исходный код из токенов ---\n";
-    int lineNumber = 0;
-    for (const auto& line : *sourceFromTokens) {
-        std::cout << "#" << lineNumber << " " <<  line << "\n";
-        lineNumber++;
-    }
-    std::cout << "--- Конец исходного кода из токенов ---\n";
-#endif
-
+    // Ошибки ищут файл и строку по общей таблице токенов: главный файл, за ним модули
+    auto* allTokens = new std::vector<std::vector<Token>>(linker.getTokens());
     auto* lineFiles = new std::vector<std::string>(linker.getTokenFiles());
-    ErrorEngine::getInstance().initialize(*sourceFromTokens, *lineNumbers, *lineFiles, inputFile);
+    ErrorEngine::getInstance().initialize(*allTokens, *lineFiles, inputFile);
 
     return combinedAST;
 }

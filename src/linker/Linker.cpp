@@ -1,3 +1,5 @@
+#include "../errors/headers/ErrorEngine.h"
+#include <filesystem>
 #include "headers/Linker.h"
 #include "../parser/headers/Parser.h" 
 #include "../includes/ASTDebugger.hpp"
@@ -78,8 +80,23 @@ bool Linker::processImports(ModuleContext& module) {
                 if (!path.empty()) {
                     const std::string resolved = resolveModule(path[0], module);
                     if (resolved.empty()) {
-                        std::cerr << "Error: could not find module " << path[0] << std::endl;
-                        return false;
+                        // Строка |> name внутри блока use: ищем токен с именем модуля
+                        Diagnostic diagnostic;
+                        int where = importNode->line, token = importNode->column;
+                        for (int line = std::max(importNode->line, 0); line < static_cast<int>(Tokens.size()) && line < importNode->line + 64; ++line) {
+                            bool found = false;
+                            for (size_t i = 0; i < Tokens[line].size() && !found; ++i)
+                                if (Tokens[line][i].value == path[0]) { where = line; token = static_cast<int>(i); found = true; }
+                            if (found) break;
+                        }
+                        if (where >= 0 && where < static_cast<int>(Tokens.size()))
+                            diagnostic = ErrorEngine::getInstance().locate(TokenFiles[where], Tokens[where], token);
+                        diagnostic.message = "Module '" + path[0] + "' not found";
+                        diagnostic.hint = path[0].starts_with("mono.")
+                            ? "standard modules live in mono/std, for example: use |> mono.core.math"
+                            : "a module is a file " + path[0] + ".ms next to " + std::filesystem::path(module.path).filename().string()
+                              + "; standard modules start with mono., for example mono.core.math";
+                        ErrorEngine::getInstance().fail(diagnostic);
                     }
                     path[0] = resolved;
                 }
@@ -190,6 +207,7 @@ bool Linker::loadModule(const std::string& moduleName, const std::string& filePa
     try {
         // Лексический анализ
         Lexer lexer(moduleContent);
+        lexer.sourcePath = filePath;
         lexer.tokenize();
         const auto tokens = lexer.getTokens();
 
@@ -204,6 +222,7 @@ bool Linker::loadModule(const std::string& moduleName, const std::string& filePa
         
         // Парсинг в AST
         Parser parser(placed, moduleName, startLine, true);
+        parser.sourcePath = filePath;
         auto moduleAST = parser.parse();
         
         if (!moduleAST) {
@@ -214,6 +233,7 @@ bool Linker::loadModule(const std::string& moduleName, const std::string& filePa
         return addModule(moduleName, filePath, moduleAST);
         
     } catch (const std::exception& e) {
+        if (e.what()[0] == '\0') throw; // Ошибка в модуле уже напечатана с его файлом и строкой
         std::cerr << "Error loading module " << moduleName << ": " << e.what() << std::endl;
         return false;
     }

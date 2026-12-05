@@ -135,7 +135,7 @@ int checkMain(int argc, char* argv[])
         }
 
         std::string file = argv[1];
-        auto tokens = tokenizeSource(readSourceCode(file), false);
+        auto tokens = tokenizeSource(readSourceCode(file), false, file);
         auto program = parseAndLinkModules(tokens, file, false);
         symanticParseModule(program, false);
     }
@@ -332,10 +332,25 @@ static RunResult runCompiled(const std::string& compiler, const TestCase& test, 
     return result;
 }
 
+// Место ошибки печатается строкой "--> file.ms:9:5" (в REPL "--> line 9:5"): строка это предпоследнее число
 static bool hasErrorOnLine(const std::string& output, int line)
 {
-    const std::string prefix = "[line " + std::to_string(line);
-    return output.find(prefix + ",") != std::string::npos || output.find(prefix + "]") != std::string::npos;
+    std::istringstream lines(output);
+    for (std::string text; std::getline(lines, text);) {
+        const size_t arrow = text.find("--> ");
+        if (arrow == std::string::npos) continue;
+        std::string location = trim(text.substr(arrow + 4));
+        if (location.starts_with("line ")) location = ":" + location.substr(5);
+        std::vector<std::string> parts;
+        for (size_t start = 0, colon; ; start = colon + 1) {
+            colon = location.find(':', start);
+            parts.push_back(location.substr(start, colon == std::string::npos ? std::string::npos : colon - start));
+            if (colon == std::string::npos) break;
+        }
+        if (parts.size() >= 3 && parts[parts.size() - 2] == std::to_string(line)) return true; // file:9:5
+        if (parts.size() == 2 && parts.back() == std::to_string(line)) return true;              // колонка неизвестна: file:9
+    }
+    return false;
 }
 
 // Такой код выхода у программы, остановленной ошибкой выполнения (ms_panic в mono/rt.d)

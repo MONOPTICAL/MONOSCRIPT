@@ -134,7 +134,8 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                 });
 
             if (fieldIt == body->statements.end()) {
-                LogError("Field '" + accessNode->memberName + "' not found in struct '" + currentStructDef->name + "'.", accessNode);
+                LogError("Field '" + accessNode->memberName + "' not found in struct '" + currentStructDef->name + "'",
+                         accessNode->nextAccess ? accessNode->nextAccess : accessNode, hintField(accessNode->memberName, currentStructDef));
                 return;
             }
 

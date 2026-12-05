@@ -20,10 +20,12 @@ public:
     Parser(const std::vector<std::vector<Token>>& tokens, std::string module, int startLine = 0, bool foreign = false) : 
     lines(tokens), moduleName(module), foreign(foreign), lineIndex(startLine), tokenIndex(0)
     {
+        if (module.ends_with(".ms")) sourcePath = module; // Главный файл парсер получает по пути
         this->currentNode = nullptr;
     };
 
     std::shared_ptr<ProgramNode> parse();
+    std::string sourcePath; // Файл для сообщений об ошибках: главный файл или модуль, пустой в REPL
 
 private:
     std::vector<std::vector<Token>> lines; // вектор токенов
@@ -49,7 +51,8 @@ private:
     bool check(TokenType type); // проверяет, является ли текущий токен заданного типа
                                 // и если да, возвращает true, без перехода к следующему токену
     // парсеры
-    std::shared_ptr<ASTNode> parseStatement();
+    std::shared_ptr<ASTNode> parseStatement(); // Ставит узлу место его начала: ошибка подчёркивает строку оператора
+    std::shared_ptr<ASTNode> parseStatementBody();
     std::shared_ptr<ASTNode> parseExpression();
     std::shared_ptr<FunctionNode> parseFunction();
     std::shared_ptr<BlockNode> parseBlock(int);
@@ -107,7 +110,8 @@ return [expression]
     std::shared_ptr<ASTNode> parseBinary(int precedence = 0);
     std::shared_ptr<ASTNode> parseUnary();
     std::shared_ptr<ASTNode> parsePostfix(std::shared_ptr<ASTNode> expression);
-    std::shared_ptr<ASTNode> parsePrimary();
+    std::shared_ptr<ASTNode> parsePrimary(); // Ставит узлу место его первого токена, а не токена после него
+    std::shared_ptr<ASTNode> parsePrimaryBody();
     std::shared_ptr<ASTNode> parseMemberExpression();
     std::shared_ptr<ASTNode> parseAccessChain(std::shared_ptr<AccessExpression> root);
     

@@ -434,6 +434,7 @@ void TypeSymbolVisitor::visit(ProgramNode &node)
     collectDeclarations(node);
 
     for (const auto& statement : node.body) {
+        currentStatement = statement;
         statement->accept(*this);
     }
 
@@ -624,7 +625,8 @@ void TypeSymbolVisitor::visit(FunctionNode &node)
     insideMethod = outerInMethod;
 
     if(contexts.back().returnedValue == false && contexts.back().returnType->toString() != "void") {
-        LogError("Function " + node.name + " must return a value of type " + contexts.back().returnType->toString());
+        LogError("Function " + node.name + " must return a value of type " + contexts.back().returnType->toString(), node.shared_from_this(),
+                 "add a return at the end: some path through " + node.name + " ends without one");
     }
 
     contexts.pop_back(); // Убираем текущий контекст
@@ -656,7 +658,10 @@ void TypeSymbolVisitor::checkCallArguments(std::vector<std::shared_ptr<ASTNode>>
 
 void TypeSymbolVisitor::visit(BlockNode &node)
 {
+    const auto outerStatement = currentStatement;
+    struct Restore { std::shared_ptr<ASTNode>& slot; std::shared_ptr<ASTNode> value; ~Restore() { slot = value; } } restore{currentStatement, outerStatement};
     for (const auto& statement : node.statements) {
+        if (statement && statement->line >= 0) currentStatement = statement;
         statement->accept(*this);
 
         // Забытая проверка ошибки: write_text(...) без чтения результата молча теряет ошибку
@@ -884,7 +889,7 @@ void TypeSymbolVisitor::visit(VariableReassignNode& node) {
     resolveNamespaceVariable(node.name);
     // Проверяем, существует ли переменная в реестре
     if (contexts.back().variables.find(node.name) == contexts.back().variables.end()) {
-        LogError("Variable not found: " + node.name, node.shared_from_this());
+        LogError("Variable not found: " + node.name, node.shared_from_this(), hintVariable(node.name));
     }
 
     std::shared_ptr<VariableAssignNode> varAssign = std::dynamic_pointer_cast<VariableAssignNode>(contexts.back().variables[node.name]);
@@ -1525,7 +1530,7 @@ void TypeSymbolVisitor::visit(CallNode& node) {
 
         // Функция нихуя не найдена
         else
-            LogError("Function not found: " + node.callee, node.shared_from_this());
+            LogError("Function not found: " + node.callee, node.shared_from_this(), hintFunction(node.callee));
     }
 
     // Проверяем типы аргументов

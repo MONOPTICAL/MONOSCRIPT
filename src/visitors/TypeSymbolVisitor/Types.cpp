@@ -22,7 +22,7 @@ void TypeSymbolVisitor::visit(SimpleTypeNode &node)
     auto fullName = findStructFullName(node.name);
     
     if (!type && !registry.findStruct(node.name) && !registry.findNamespace(node.name) && !fullName) {
-        LogError("Unknown type: " + node.name);
+        LogError("Unknown type: " + node.name, nullptr, hintType(node.name));
     }
 
     if (!type && fullName) {
@@ -109,7 +109,7 @@ void TypeSymbolVisitor::visit(IdentifierNode& node)
             function = std::dynamic_pointer_cast<FunctionNode>(builtin);
 
         if (!function) {
-            LogError("Variable not found: " + node.name, node.shared_from_this());
+            LogError("Variable not found: " + node.name, node.shared_from_this(), hintVariable(node.name));
         }
         if (!function->typeParameters.empty()) {
             LogError("Generic function " + node.name + " cannot be passed as a value yet", node.shared_from_this());

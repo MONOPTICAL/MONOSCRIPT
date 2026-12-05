@@ -61,6 +61,17 @@ Runtime Error: index 3 out of bounds (len 3) at line 5
 
 When the error happens inside an imported module, including the standard library (`mono.*`), the line is the one in your main file that called it, not a line inside the module. Compile errors in a module name its file and the line in it.
 
+Compile errors show the file, line and column, the line of code with the exact place underlined, and a hint when there is one:
+
+```
+error: Variable not found: cuont
+  --> app.ms:4:12
+  │
+4 │ |   return cuont + 1
+  │            ^^^^^
+  = hint: did you mean 'count'?
+```
+
 Integer addition, subtraction and multiplication wrap around on overflow, so `2147483647 + 1` in `i32` is `-2147483648`. The one integer operation that stops the program is dividing the smallest value of a type by `-1`.
 
 ### Typing

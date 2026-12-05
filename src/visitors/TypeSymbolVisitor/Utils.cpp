@@ -2,23 +2,142 @@
 #include <algorithm>
 #include "../headers/TypeSymbolVisitor.h"
 #include "../../includes/ASTDebugger.hpp"
-void TypeSymbolVisitor::LogError(const std::string &message, std::shared_ptr<ASTNode> node)
+void TypeSymbolVisitor::LogError(const std::string &message, std::shared_ptr<ASTNode> node, const std::string& hint)
 {
-    if (node) {
-        int column;
+    if (!node) node = currentStatement;
+    const std::string shown = hint.empty() ? autoHint(message) : hint;
+    if (node) ErrorEngine::getInstance().reportWithHint(node->line, node->column, currentModuleName, message, shown);
+    Diagnostic diagnostic;
+    diagnostic.message = message;
+    diagnostic.hint = shown;
+    ErrorEngine::getInstance().fail(diagnostic);
+}
 
-        if (!node->column) column = 0;
-        else column = node->column;
-        
-        ErrorEngine::getInstance().report(
-            node->line, 
-            column, 
-            this->currentModuleName, 
-            message
-        );
+// Расстояние между именами: замена, вставка, удаление буквы или перестановка двух соседних (cuont -> count) стоят 1
+static size_t editDistance(const std::string& a, const std::string& b) {
+    std::vector<std::vector<size_t>> d(a.size() + 1, std::vector<size_t>(b.size() + 1));
+    for (size_t i = 0; i <= a.size(); ++i) d[i][0] = i;
+    for (size_t j = 0; j <= b.size(); ++j) d[0][j] = j;
+    auto same = [](char x, char y) { return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y)); };
+    for (size_t i = 1; i <= a.size(); ++i)
+        for (size_t j = 1; j <= b.size(); ++j) {
+            d[i][j] = std::min({d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (same(a[i - 1], b[j - 1]) ? 0 : 1)});
+            if (i > 1 && j > 1 && same(a[i - 1], b[j - 2]) && same(a[i - 2], b[j - 1]))
+                d[i][j] = std::min(d[i][j], d[i - 2][j - 2] + 1);
+        }
+    return d[a.size()][b.size()];
+}
+
+// Самое похожее имя: опечатка не больше чем в трети букв
+static std::string closestName(const std::string& name, const std::vector<std::string>& candidates) {
+    std::string best;
+    size_t bestDistance = std::max<size_t>(1, name.size() / 3) + 1;
+    for (const auto& candidate : candidates) {
+        if (candidate == name || candidate.empty() || candidate.starts_with("__")) continue;
+        const size_t distance = editDistance(name, candidate);
+        if (distance < bestDistance) { bestDistance = distance; best = candidate; }
     }
-    else
-        throw std::runtime_error("[" + this->currentModuleName + "]Semantic Error: " + message);
+    return best;
+}
+
+std::string TypeSymbolVisitor::autoHint(const std::string& message) {
+    auto after = [&](const std::string& marker) -> std::string {
+        const size_t at = message.find(marker);
+        return at == std::string::npos ? "" : message.substr(at + marker.size());
+    };
+    auto isNumber = [this](const std::string& type) { return getTypeRank(type) > 0 || type == "char"; };
+    auto isInteger = [](const std::string& type) { return isIntegerTypeName(type); };
+
+    // Type mismatch: expected A, got B
+    if (const std::string rest = after("Type mismatch: expected "); !rest.empty() && rest.find(", use explicit cast") == std::string::npos) {
+        const size_t comma = rest.find(", got ");
+        if (comma != std::string::npos) {
+            const std::string expected = rest.substr(0, comma), got = rest.substr(comma + 6);
+            if (expected == "string" && (isNumber(got) || got == "i1"))
+                return "turn the value into text: cstr(x) or \"\" + x";
+            if (isInteger(expected) && (got == "f64" || got == "float"))
+                return "convert it with ->: x->" + expected + " drops the fraction";
+            if (isNumber(expected) && isNumber(got))
+                return "convert it with ->: x->" + expected;
+        }
+    }
+    if (const std::string name = after("Pure function cannot call impure function: "); !name.empty()) {
+        if (!declaredFunctions.count(name)) return name + " has side effects; remove @pure from this function";
+        return "mark " + name + " with @pure if it has no side effects, or remove @pure from this function";
+    }
+    if (const std::string name = after("Cannot reassign constant variable: "); !name.empty())
+        return name + " is declared const; declare it without const to change it";
+    if (const std::string name = after("Variable already defined: "); !name.empty() && name.find(' ') == std::string::npos)
+        return "to change it, assign without the type: " + name + " = ...";
+    // Function f expects 2 arguments, got 1: показываем параметры f
+    if (message.starts_with("Function ") && message.find(" arguments, got ") != std::string::npos) {
+        const std::string name = message.substr(9, message.find(" expects ") - 9);
+        std::shared_ptr<FunctionNode> function;
+        if (auto declared = declaredFunctions.find(name); declared != declaredFunctions.end())
+            function = std::dynamic_pointer_cast<FunctionNode>(declared->second);
+        if (function) {
+            std::string parameters;
+            for (const auto& [type, parameter] : function->parameters)
+                parameters += (parameters.empty() ? "" : ", ") + (type ? type->toString() : "?") + ": " + parameter;
+            return name + " takes (" + parameters + ")";
+        }
+    }
+    if (message.starts_with("Cannot join string with "))
+        return "only numbers, chars and strings join with +; give the struct a method that returns a string";
+    return "";
+}
+
+std::string TypeSymbolVisitor::hintVariable(const std::string& name) {
+    std::vector<std::string> names;
+    for (const auto& [variable, node] : contexts.back().variables) names.push_back(variable);
+    const std::string close = closestName(name, names);
+    if (!close.empty()) return "did you mean '" + close + "'?";
+    return "declare it before use, for example: i32 " + name + " = 0";
+}
+
+std::string TypeSymbolVisitor::hintFunction(const std::string& name) {
+    std::vector<std::string> names;
+    std::vector<std::string> namespaced; // ns.f: f может лежать в namespace
+    auto add = [&](const std::string& full) {
+        if (full.find('<') != std::string::npos || full.starts_with("ms_") || full.starts_with("toString_")) return;
+        const std::string bare = full.substr(0, full.find('('));
+        names.push_back(bare);
+        if (bare.find('.') != std::string::npos) namespaced.push_back(bare);
+    };
+    for (const auto& [function, node] : contexts.back().functions) add(function);
+    for (const auto& [function, node] : declaredFunctions) add(function);
+    for (const auto& [function, nodes] : registry.builtinFunctions) add(function);
+    for (const char* builtin : {"echo", "len", "push", "pop", "has", "del", "copy", "cstr", "range", "spawn", "wait", "send", "recv", "close", "chan", "typeof"})
+        names.push_back(builtin);
+    for (const auto& full : namespaced)
+        if (full.substr(full.rfind('.') + 1) == name) return "it is in a namespace: call it as " + full + "(...)";
+    const std::string close = closestName(name, names);
+    if (!close.empty()) return "did you mean '" + close + "'?";
+    return "";
+}
+
+std::string TypeSymbolVisitor::hintType(const std::string& name) {
+    std::vector<std::string> names;
+    for (const auto& [type, node] : registry.builtinTypes) names.push_back(type);
+    for (const auto& [type, node] : registry.userStructs) names.push_back(type);
+    for (const char* generic : {"array", "map", "func", "result", "task", "chan"}) names.push_back(generic);
+    const std::string close = closestName(name, names);
+    return close.empty() ? "" : "did you mean '" + close + "'?";
+}
+
+std::string TypeSymbolVisitor::hintField(const std::string& name, const std::shared_ptr<StructNode>& structure) {
+    std::vector<std::string> names;
+    if (auto body = structure ? std::dynamic_pointer_cast<BlockNode>(structure->body) : nullptr)
+        for (const auto& statement : body->statements) {
+            if (auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement)) names.push_back(field->name);
+            else if (auto method = std::dynamic_pointer_cast<FunctionNode>(statement)) names.push_back(method->name.substr(0, method->name.find('(')));
+        }
+    const std::string close = closestName(name, names);
+    if (!close.empty()) return "did you mean '" + close + "'?";
+    if (names.empty()) return "";
+    std::string list;
+    for (const auto& field : names) list += (list.empty() ? "" : ", ") + field;
+    return "struct " + structure->name + " has: " + list;
 }
 
 std::shared_ptr<TypeNode> TypeSymbolVisitor::checkForIdentifier(std::shared_ptr<ASTNode>& node)
@@ -30,7 +149,7 @@ std::shared_ptr<TypeNode> TypeSymbolVisitor::checkForIdentifier(std::shared_ptr<
     if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node)) {
         auto it = contexts.back().variables.find(idNode->name);
         if (it == contexts.back().variables.end()) 
-            LogError("Variable not found: " + idNode->name, node);
+            LogError("Variable not found: " + idNode->name, node, hintVariable(idNode->name));
 
         auto varAssign = std::dynamic_pointer_cast<VariableAssignNode>(it->second);
         if (!varAssign) 
@@ -494,7 +613,7 @@ void TypeSymbolVisitor::findMaxRank(const std::shared_ptr<ASTNode>& node, int& m
         }
         else if (contexts.back().functions.find(call->callee) == contexts.back().functions.end()) {
             if (registry.findFunction(call->callee) == nullptr)
-                LogError("Function not found: " + call->callee, node);
+                LogError("Function not found: " + call->callee, node, hintFunction(call->callee));
             else
             {
                 auto func = std::dynamic_pointer_cast<FunctionNode>(registry.findFunction(call->callee));

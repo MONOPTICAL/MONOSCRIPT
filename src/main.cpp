@@ -49,7 +49,7 @@ int main(int argc, char* argv[]) {
         std::string sourceCode = readSourceCode(options.inputFile);
         
         // Токенизация
-        auto tokens = tokenizeSource(sourceCode, options.showTokens);
+        auto tokens = tokenizeSource(sourceCode, options.showTokens, options.inputFile);
 
         // Парсинг и линковка
         auto combinedAST = parseAndLinkModules(tokens, options.inputFile, options.showAST);

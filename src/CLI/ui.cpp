@@ -19,6 +19,8 @@ const char* const RED = "\033[31m";
 const char* const ACCENT = "\033[38;5;141m";
 const char* const WHITE = "\033[97m";
 const char* const DIM = "\033[2m";
+const char* const CYAN = "\033[36m";
+const char* const YELLOW = "\033[33m";
 const char* const BOLD = "\033[1m";
 const char* const RESET = "\033[0m";
 

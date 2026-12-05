@@ -25,7 +25,7 @@ std::shared_ptr<ProgramNode> Parser::parse()
                 ": " + current().value);
         }
         if (statement) program->body.push_back(statement);
-        if (!isEndOfLine() && (currentLine == lineIndex)) throwError("Character(" + current().value + ") not parsed at the end of");
+        if (!isEndOfLine() && (currentLine == lineIndex)) throwError("Unexpected '" + current().value + "' after the end of the statement");
         if (!nextLine()) break; // если не удалось перейти к следующей строке, выходим из цикла
     }
     return program;
@@ -35,6 +35,14 @@ std::shared_ptr<ProgramNode> Parser::parse()
 /// @details Разбирает оператор в зависимости от его типа. Если оператор не распознан, выбрасывает исключение.
 /// @return Указатель на узел AST, представляющий разобранный оператор.
 std::shared_ptr<ASTNode> Parser::parseStatement()
+{
+    const int line = lineIndex, column = tokenIndex;
+    auto statement = parseStatementBody();
+    if (statement && !std::dynamic_pointer_cast<FunctionNode>(statement)) { statement->line = line; statement->column = column; }
+    return statement;
+}
+
+std::shared_ptr<ASTNode> Parser::parseStatementBody()
 {
     Token currentToken = current();
     // Function declaration

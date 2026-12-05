@@ -1,3 +1,4 @@
+#include "../errors/headers/ErrorEngine.h"
 #include "headers/Parser.h"
 #include "../visitors/headers/TomlType.h"
 /*
@@ -79,26 +80,14 @@ bool Parser::nextLine()
 
 void Parser::throwError(const std::string &errMsg)
 {
-    std::string sourceFragment = "";
-    if (lineIndex < lines.size()) 
-    {
-        std::string lineStr = "";
-        for (const auto& token : lines[lineIndex]) 
-        {
-            lineStr += token.value + " ";
-        }
-        
-        sourceFragment = "\n|>  " + lineStr + " <|\n";
-        sourceFragment = std::string(sourceFragment.size()-2, '-') + sourceFragment + std::string(sourceFragment.size()-2, '-');
-    }
-    
-    // Пустые строки выкинуты лексером, поэтому настоящий номер берём из токена
-    const bool hasLine = lineIndex < lines.size();
-    throw std::runtime_error(
-        "Parser Error [line " + std::to_string(hasLine ? lines[lineIndex].front().line : lineIndex+1) +
-        (hasLine && tokenIndex < lines[lineIndex].size() ? ", column " + std::to_string(lines[lineIndex][tokenIndex].column) : "") +
-        "]: " + errMsg + "\n\nSOURCE(FILENAME) - placeholders\n" + sourceFragment
-    );
+    // Конец строки или файла: показываем последнюю строку с токенами и место после её конца
+    int line = std::min(lineIndex, static_cast<int>(lines.size()) - 1);
+    while (line > 0 && lines[line].empty()) --line;
+    const int token = line == lineIndex ? tokenIndex : static_cast<int>(line >= 0 ? lines[line].size() : 0);
+    Diagnostic diagnostic;
+    if (line >= 0) diagnostic = ErrorEngine::getInstance().locate(sourcePath, lines[line], token);
+    diagnostic.message = errMsg;
+    ErrorEngine::getInstance().fail(diagnostic);
 }
 
 /// @brief Проверяет, совпадает ли текущий токен с заданным типом и переходит к следующему токену, если совпадает
@@ -269,6 +258,7 @@ int Parser::getPrecedence(const Token &token) const
 std::shared_ptr<ASTNode> Parser::parseBinary(int precedence) 
 {
     auto left = parseUnary(); // 2
+    const int startLine = left ? left->line : lineIndex, startColumn = left ? left->column : tokenIndex; // Место начала a в a + b
     int initialLine = lineIndex;  // Запоминаем начальную строку
     int movedLine = 0; // Флаг для проверки, был ли сделан переход на следующую строку
 
@@ -314,7 +304,7 @@ std::shared_ptr<ASTNode> Parser::parseBinary(int precedence)
         auto right = parseBinary(currentToken.value == "**" ? currentPrecedence : currentPrecedence + 1);
 
         left = std::make_shared<BinaryOpNode>(left, currentToken.value, right); // Создаём новый узел бинарной операции
-        left->line = lineIndex; left->column = tokenIndex; // Устанавливаем строку и колонку для узла
+        left->line = startLine; left->column = startColumn;
     }
 
     return left; // Возвращаем разобранное выражение
@@ -326,10 +316,11 @@ std::shared_ptr<ASTNode> Parser::parseUnary()
     if ((currentToken.type == TokenType::Operator && (currentToken.value == "!" || currentToken.value == "-" || currentToken.value == "?"))
         || (currentToken.type == TokenType::Keyword && currentToken.value == "bnot"))
     {
+        const int line = lineIndex, column = tokenIndex;
         advance(); // Переходим к следующему токену
         auto right = parseUnary(); // Рекурсивно разбираем правую часть выражения
         auto node = std::make_shared<UnaryOpNode>(currentToken.value, right); // Создаём новый узел унарной операции
-        node->line = lineIndex; node->column = tokenIndex; // Устанавливаем строку и колонку для узла
+        node->line = line; node->column = column;
         return node; // Возвращаем узел унарной операции
     }
     return parsePostfix(parsePrimary());
@@ -356,6 +347,14 @@ std::shared_ptr<ASTNode> Parser::parsePostfix(std::shared_ptr<ASTNode> expressio
 
 std::shared_ptr<ASTNode> Parser::parsePrimary()
 {
+    const int line = lineIndex, column = tokenIndex;
+    auto node = parsePrimaryBody();
+    if (node) { node->line = line; node->column = column; }
+    return node;
+}
+
+std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
+{
     Token currentToken = current();
     if (currentToken.type == TokenType::Number) // Если токен - число
     {
@@ -375,15 +374,13 @@ std::shared_ptr<ASTNode> Parser::parsePrimary()
         }
         catch (const std::invalid_argument& e) // Если преобразование не удалось, выбрасываем исключение
         {
-            throw std::runtime_error("Parser Error: Invalid number format at line " + std::to_string(currentToken.line) +
-                ", column " + std::to_string(currentToken.column) +
-                ": " + currentToken.value);
+            --tokenIndex;
+            throwError("Invalid number: " + currentToken.value);
         }
         catch (const std::out_of_range& e) // Если число не влезает в тип
         {
-            throw std::runtime_error("Parser Error: Number out of range at line " + std::to_string(currentToken.line) +
-                ", column " + std::to_string(currentToken.column) +
-                ": " + currentToken.value);
+            --tokenIndex;
+            throwError("Number is too big for i64: " + currentToken.value);
         }
 
         if (intValue.has_value()) // Если число целое
@@ -739,9 +736,8 @@ std::shared_ptr<ASTNode> Parser::parsePrimary()
         if(check(TokenType::Arrow)) return parseCast(ASTnode); // Если есть каст, то кастим
         else return ASTnode; // Возвращаем узел идентификатора
     }
-    throw std::runtime_error("Parser Error: Unknown primary expression at line " + std::to_string(currentToken.line) +
-        ", column " + std::to_string(currentToken.column) +
-        ": " + currentToken.value);
+    if (currentToken.type == TokenType::None) throwError("Expected an expression, but the line ends here");
+    throwError("Expected an expression, got '" + currentToken.value + "'");
 }
 
 void Parser::parseDotNotation(std::shared_ptr<AccessExpression> next)

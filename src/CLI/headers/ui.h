@@ -15,6 +15,8 @@ namespace ui {
     extern const char* const ACCENT; // Фиолетовый
     extern const char* const WHITE;
     extern const char* const DIM;
+    extern const char* const CYAN;
+    extern const char* const YELLOW;
     extern const char* const BOLD;
     extern const char* const RESET;
 

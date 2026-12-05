@@ -1,3 +1,4 @@
+#include "../errors/headers/ErrorEngine.h"
 #include "headers/Lexer.h"
 #include "iostream"
 
@@ -267,14 +268,14 @@ void Lexer::tokenize()
             resetValues();
         }
         if (isCharNotFinished)
-            throw std::runtime_error("Lexer Error: char literal is not closed: " + currentTokenValue);
+            fail("Char literal is not closed: " + currentTokenValue, "close it with ': 'a'");
         if(currentTokenType != TokenType::None)
             if (currentTokenType == TokenType::Identifier)
                 addToken(IsKeyword(currentTokenValue), currentTokenValue); // Add the token to the current line
             else 
                 addToken(currentTokenType, currentTokenValue); // Add the last token of the line to the current line
         if (isStringnotFinished)
-            throw std::runtime_error("Tokenizer Error: String not finished properly at line " + std::to_string(currentLine));
+            fail("String is not closed", "close it with \" on the same line");
         allTokens.push_back(currentTokens); // Add the current line tokens to the allTokens vector
         currentTokens.clear(); // Clear the current tokens for the next line
         currentIndex = -1; // Reset the current index for the next line
@@ -448,4 +449,20 @@ void Lexer::removeEmpty()
     );
     // Сделано так а не .erase(remove(.begin(), .end(), std::vector<Token>()))
     // Для будущего а то вдруг, хуй знает
+}
+void Lexer::fail(const std::string& message, const std::string& hint) const
+{
+    Diagnostic diagnostic;
+    diagnostic.message = message;
+    diagnostic.hint = hint;
+    diagnostic.file = sourcePath;
+    diagnostic.line = currentLine;
+    if (currentLine >= 1 && currentLine <= static_cast<int>(sourceCode.size())) {
+        const std::string& text = sourceCode[currentLine - 1];
+        diagnostic.fallbackSource = text;
+        // Незакрытый литерал начинается с последней кавычки строки
+        const size_t quote = text.find_last_of("\"'");
+        if (quote != std::string::npos) { diagnostic.column = static_cast<int>(quote); diagnostic.width = static_cast<int>(text.size() - quote); }
+    }
+    ErrorEngine::getInstance().fail(diagnostic);
 }

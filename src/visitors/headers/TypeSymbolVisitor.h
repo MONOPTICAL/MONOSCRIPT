@@ -234,7 +234,15 @@ public:
 
     void                                                            debugContexts();
     
-    void                                                            LogError(const std::string& message, std::shared_ptr<ASTNode> node = nullptr);
+    // node - где ошибка; без него берётся проверяемый сейчас оператор. hint - строка "= hint:" под кодом
+    [[noreturn]] void                                               LogError(const std::string& message, std::shared_ptr<ASTNode> node = nullptr, const std::string& hint = "");
+    std::shared_ptr<ASTNode>                                        currentStatement; // Оператор, который проверяется сейчас
+    // Подсказки для "не найдено": похожее имя переменной, функции, поля или типа. Пусто, если похожего нет
+    std::string                                                     hintVariable(const std::string& name);
+    std::string                                                     autoHint(const std::string& message); // Подсказка к частым ошибкам по их тексту
+    std::string                                                     hintFunction(const std::string& name);
+    std::string                                                     hintType(const std::string& name);
+    std::string                                                     hintField(const std::string& name, const std::shared_ptr<StructNode>& structure);
 
     void                                                            visit(SimpleTypeNode& node) override;
     void                                                            visit(GenericTypeNode& node) override;
