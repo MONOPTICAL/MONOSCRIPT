@@ -12,10 +12,22 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
     std::shared_ptr<NamespaceNode> currentNamespaceDef = nullptr;       
     auto currentLink = node.shared_from_this();
 
-    if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node.expression))
+    if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node.expression)) {
         resolveNamespaceVariable(idNode->name);
+        // Kind.Null внутри [namespace]json это json.Kind.Null, даже если есть глобальный Kind: ближний важнее.
+        // У метода и структуры свой контекст, namespace ищем во внешних
+        if (!contexts.back().variables.count(idNode->name))
+            for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
+                if (!it->currentNamespace.empty()) {
+                    if (registry.findNamespace(it->currentNamespace + "." + idNode->name))
+                        idNode->name = it->currentNamespace + "." + idNode->name;
+                    break;
+                }
+    }
 
-    // math.f(1) сворачивается в вызов функции math.f, Xyi.x в переменную Xyi.x
+    // math.f(1) сворачивается в вызов функции math.f, Xyi.x в переменную Xyi.x.
+    // json.Kind.Null сворачивается дважды: json.Kind тоже namespace
+    while (true)
     if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node.expression);
         idNode && !contexts.back().variables.count(idNode->name) && registry.findNamespace(idNode->name)) {
         auto next = std::dynamic_pointer_cast<AccessExpression>(node.nextAccess);
@@ -37,7 +49,10 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
             node.inferredType = node.expression->inferredType;
             return;
         }
+        if (variable && registry.findNamespace(variable->name)) continue;
+        break;
     }
+    else break;
 
     if (node.expression) {
         if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node.expression)) {

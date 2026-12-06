@@ -53,3 +53,27 @@ use
 |   |   for k in m
 |   |   |   result[k] = m[k]
 |   |   return result
+|   
+|   // Новый map из a и b; при одинаковом ключе берётся значение из b. a и b не меняются
+|   [map<T, Q>]merge<T, Q>(map<T, Q>: a, map<T, Q>: b)
+|   |   map<T, Q> result = {}
+|   |   for k in a
+|   |   |   result[k] = a[k]
+|   |   for k in b
+|   |   |   result[k] = b[k]
+|   |   return result
+|   
+|   // Новый map из пар, для которых f вернула true
+|   [map<T, Q>]filter<T, Q>(map<T, Q>: m, func: f(T: key, Q: value) -> i1)
+|   |   map<T, Q> result = {}
+|   |   for k in m
+|   |   |   if f(k, m[k])
+|   |   |   |   result[k] = m[k]
+|   |   return result
+|   
+|   // Новый map с теми же ключами и значениями f(value)
+|   [map<T, R>]mapValues<T, Q, R>(map<T, Q>: m, func: f(Q: value) -> R)
+|   |   map<T, R> result = {}
+|   |   for k in m
+|   |   |   result[k] = f(m[k])
+|   |   return result

@@ -50,6 +50,7 @@ private:
     const std::string*                                              findStructFullName(const std::string& name) const;
     // Внутри namespace Xyi короткое x это переменная Xyi.x: переписывает имя на полное
     void                                                            resolveNamespaceVariable(std::string& name) const;
+    void                                                            qualifyStructNames(const std::shared_ptr<TypeNode>& type) const;
 
     bool                                                            lastAccessResultField = false; // r.value и прочие поля result только для чтения
     bool                                                            checkResultLiteral(const std::shared_ptr<ASTNode>& node, const std::string& targetType);

@@ -61,6 +61,21 @@ void Lexer::tokenize()
                 }
                 continue;
             }
+            // \\ вне строки: остаток строки файла это кусок многострочного литерала, как есть, без экранирования
+            else if (y == '\\' && peek(1) == '\\')
+            {
+                if (currentTokenValue != "")
+                {
+                    TokenType keyword = IsKeyword(currentTokenValue);
+                    keyword == TokenType::Identifier ? addToken(currentTokenType, currentTokenValue) : addToken(keyword, currentTokenValue);
+                    resetValues();
+                }
+                std::string text = x.substr(currentIndex + 2);
+                if (!text.empty() && text.back() == '\r') text.pop_back();
+                currentTokens.push_back(Token{TokenType::LineString, text, currentLine, currentIndex});
+                resetValues();
+                break;
+            }
             else if (y == '\'' && currentTokenType != TokenType::String)
             {
                 if (currentTokenValue != "")

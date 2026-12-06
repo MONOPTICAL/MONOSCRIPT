@@ -190,6 +190,24 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
         advance();
         return expression;
     }
+    // n->json.Kind: enum из namespace. Модуль может быть ещё не разобран, поэтому имя не сверяем, это сделает семантика
+    if (check(TokenType::Identifier) && peek().type == TokenType::Dot && tokenIndex + 2 < lines[lineIndex].size()
+        && lines[lineIndex][tokenIndex + 2].type == TokenType::Identifier)
+    {
+        const std::string typeName = current().value + "." + lines[lineIndex][tokenIndex + 2].value;
+        expression->implicitCastTo = std::make_shared<SimpleTypeNode>(typeName);
+        expression->implicitCastTo->line = lineIndex; expression->implicitCastTo->column = tokenIndex;
+        advance(); advance(); advance();
+        return expression;
+    }
+    // n->Kind внутри [namespace]json это n->json.Kind
+    if (check(TokenType::Identifier) && !namespaceName.empty() && enumTypeNames().count(namespaceName + "." + current().value))
+    {
+        expression->implicitCastTo = std::make_shared<SimpleTypeNode>(namespaceName + "." + current().value);
+        expression->implicitCastTo->line = lineIndex; expression->implicitCastTo->column = tokenIndex;
+        advance();
+        return expression;
+    }
     // n->Color: каст в enum, объявленный выше
     if (check(TokenType::Identifier) && enumTypeNames().count(current().value))
     {
@@ -368,8 +386,12 @@ std::shared_ptr<BlockNode> Parser::parseBlock(int expectedIndent)
 
         if (actualIndent < expectedIndent) break;
         
-        if (actualIndent > expectedIndent)
+        if (actualIndent > expectedIndent) {
+            tokenIndex = actualIndent;
+            if (tokenIndex < static_cast<int>(lines[lineIndex].size()) && lines[lineIndex][tokenIndex].type == TokenType::LineString)
+                throwError("A multi-line string continues only on the very next line: an empty line or a comment ends it");
             throwError("Unexpected indentation");
+        }
 
         // пропустить Pipe токены
         tokenIndex = actualIndent;
@@ -574,7 +596,10 @@ std::shared_ptr<ASTNode> Parser::parseNamespace()
 
     if (getIndentLevel(lines[lineIndex]) == expectedIndent)
     {
+        const std::string outerNamespace = namespaceName;
+        namespaceName = name;
         namespaceNode->body = parseBlock(expectedIndent);
+        namespaceName = outerNamespace;
         lineIndex--; 
     }
     else
@@ -600,6 +625,8 @@ std::shared_ptr<ASTNode> Parser::parseEnum()
     std::string name = current().value;
     consume(TokenType::Identifier, "Expected enum name");
     if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
+    // Внутри [namespace]json это json.Kind: тип, значения json.Kind.Null; короткое Kind внутри json переписывает семантика
+    if (!namespaceName.empty()) name = namespaceName + "." + name;
     enumTypeNames().insert(name);
 
     auto body = std::make_shared<BlockNode>();

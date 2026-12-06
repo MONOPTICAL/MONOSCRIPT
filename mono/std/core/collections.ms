@@ -7,24 +7,27 @@
 |   |    self.second = s
 
 [struct]set<T>
-|   array<T> elements
+|   map<T, i1> items
 |
 |   [void]init()
-|   |   self.elements = []
+|   |   self.items = {}
 |   
 |   [void]add(T: element)
-|   |   if !self.contains(element)
-|   |   |   push(self.elements, element)
+|   |   self.items[element] = true
 |
 |   [i1]contains(T: element)
-|   |   for e in self.elements
-|   |   |   if e == element
-|   |   |   |   return true
-|   |   return false
+|   |   return has(self.items, element)
 |   
+|   // Удаление отсутствующего элемента ничего не делает
 |   [void]remove(T: element)
-|   |   array<T> newElements = []
-|   |   for e in self.elements
-|   |   |   if e != element
-|   |   |   |   push(newElements, e)
-|   |   self.elements = newElements
+|   |   if has(self.items, element)
+|   |   |   del(self.items, element)
+|
+|   [i32]len()
+|   |   return len(self.items)
+|
+|   [array<T>]values()
+|   |   array<T> result = []
+|   |   for e in self.items
+|   |   |   push(result, e)
+|   |   return result

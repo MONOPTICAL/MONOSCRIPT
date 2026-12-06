@@ -26,6 +26,7 @@ public:
 
     std::shared_ptr<ProgramNode> parse();
     std::string sourcePath; // Файл для сообщений об ошибках: главный файл или модуль, пустой в REPL
+    std::string namespaceName; // Имя namespace, тело которого сейчас разбирается: enum внутри получает полное имя ns.Kind
 
 private:
     std::vector<std::vector<Token>> lines; // вектор токенов
@@ -45,6 +46,8 @@ private:
     Token advance(); // переходит к следующему токену
     Token peek(); // возвращает следующий токен без перехода к нему
     bool isLambdaHeader(); // На [: за парной ] идёт (, как в [Point](): лямбда, а не литерал массива
+    bool lineStringFollows();                   // Строка кончилась, а следующая начинается с \\: литерал продолжает выражение
+    std::shared_ptr<ASTNode> parseLineString(); // Подряд идущие строки \\текст, склеенные через перевод строки
     bool nextLine(); // переходит к следующей строке токенов
     bool match(TokenType type); // проверяет, совпадает ли текущий токен с заданным типом
                                 // и если да, переходит к следующему токену

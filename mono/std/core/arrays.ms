@@ -8,22 +8,45 @@
 |   |   arr[i] = arr[j]
 |   |   arr[j] = tmp
 |   
-|   // Функция сортировки массива
-|   [void]sort<T>(array<T>: arr)
-|   |   // Обычный бубл сорт ну и хух с ним, потом заменю на что-то более нормальное
-|   |   i32 n = len(arr)
-|   |   
-|   |   if len(arr) <= 1 // Если элементов нет или только один, то пусть не вы3бывается
-|   |   |   return null
-|   |   
-|   |   for i in range(n)
-|   |   |   for j in range(i, n)
-|   |   |   |   
-|   |   |   |   if arr[i] > arr[j]
+|   // Вставками: на коротких кусках быстрее quicksort
+|   [void]insertionSort<T>(array<T>: arr, i32: lo, i32: hi) @private
+|   |   for i in range(lo + 1, hi + 1)
+|   |   |   T value = arr[i]
+|   |   |   i32 j = i - 1
+|   |   |   while j >= lo and arr[j] > value
+|   |   |   |   arr[j + 1] = arr[j]
+|   |   |   |   j = j - 1
+|   |   |   arr[j + 1] = value
+|   
+|   // Quicksort на [lo, hi]: опорный элемент из середины, рекурсия в меньшую часть, большая
+|   // крутится в цикле, поэтому глубина стека не больше log2(n)
+|   [void]quickSort<T>(array<T>: arr, i32: lo, i32: hi) @private
+|   |   while hi - lo > 16
+|   |   |   T pivot = arr[lo + (hi - lo) / 2]
+|   |   |   i32 i = lo
+|   |   |   i32 j = hi
+|   |   |   while i <= j
+|   |   |   |   while arr[i] < pivot
+|   |   |   |   |   i = i + 1
+|   |   |   |   while arr[j] > pivot
+|   |   |   |   |   j = j - 1
+|   |   |   |   if i <= j
 |   |   |   |   |   swapInArray(arr, i, j)
-|   |   |   | 
-|   |   |
-|   |     
+|   |   |   |   |   i = i + 1
+|   |   |   |   |   j = j - 1
+|   |   |   if j - lo < hi - i
+|   |   |   |   quickSort(arr, lo, j)
+|   |   |   |   lo = i
+|   |   |   else
+|   |   |   |   quickSort(arr, i, hi)
+|   |   |   |   hi = j
+|   |   insertionSort(arr, lo, hi)
+|   
+|   // Сортировка на месте по возрастанию, quicksort: в среднем O(n log n), не стабильная
+|   [void]sort<T>(array<T>: arr)
+|   |   if len(arr) <= 1
+|   |   |   return null
+|   |   quickSort(arr, 0, len(arr) - 1)
 |   
 |   // Функция возвращает новый отсортированный массив, не изменяя оригинальный
 |   [array<T>]sorted<T>(array<T>: arr)

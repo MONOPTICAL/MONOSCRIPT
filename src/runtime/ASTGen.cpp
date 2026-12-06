@@ -219,9 +219,14 @@ void ASTGen::visit(ProgramNode& node) {
     // После инициализации контекста паники и стека можно продолжать генерацию кода программы
     context.Builder.ClearInsertionPoint();
 
+    // Структуры из namespace и копии шаблонов семантика ставит в начало программы, раньше глобальных
+    // переменных, которые читают значения полей (Kind.Null). Конструкторы уже объявлены в registerStruct,
+    // поэтому тела структур генерируются после всех глобальных объявлений
+    std::vector<std::shared_ptr<ASTNode>> structs;
     std::function<void(const std::shared_ptr<ASTNode>&)> emit = [&](const std::shared_ptr<ASTNode>& n) {
         if (!n) return;
         if (isTest(n) && !CodeGenContext::TestMode) return;
+        if (std::dynamic_pointer_cast<StructNode>(n)) { structs.push_back(n); return; }
 
         // Тело namespace это те же глобальные объявления: переменные тоже идут в стартовую функцию
         if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(n)) {
@@ -244,6 +249,7 @@ void ASTGen::visit(ProgramNode& node) {
         // Результат последнего узла становится результатом программы
     };
     for (auto& n : node.body) emit(n);
+    for (auto& n : structs) n->accept(*this);
 
     checkSpawnGlobals(context);
     finishStartFunction(context, node, startBlock);

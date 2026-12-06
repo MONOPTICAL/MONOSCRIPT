@@ -7,6 +7,16 @@ const std::string* TypeSymbolVisitor::findStructFullName(const std::string& name
     return nullptr;
 }
 
+// Value -> json.Value во всём типе, включая result<Value> и array<Value>. Неизвестные имена не трогает
+void TypeSymbolVisitor::qualifyStructNames(const std::shared_ptr<TypeNode>& type) const
+{
+    if (auto simple = std::dynamic_pointer_cast<SimpleTypeNode>(type)) {
+        if (auto full = findStructFullName(simple->name)) simple->name = *full;
+    } else if (auto generic = std::dynamic_pointer_cast<GenericTypeNode>(type)) {
+        for (const auto& parameter : generic->typeParameters) qualifyStructNames(parameter);
+    }
+}
+
 void TypeSymbolVisitor::resolveNamespaceVariable(std::string& name) const
 {
     const auto& context = contexts.back();
@@ -17,6 +27,13 @@ void TypeSymbolVisitor::resolveNamespaceVariable(std::string& name) const
 void TypeSymbolVisitor::visit(SimpleTypeNode &node)
 {
     if (node.name.find('<') != std::string::npos) instantiateStruct(node.name);
+    // Kind внутри [namespace]json это enum json.Kind, даже если есть глобальный Kind: ближний важнее
+    for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
+        if (!it->currentNamespace.empty()) {
+            if (const std::string full = it->currentNamespace + "." + node.name; enumTypeNames().count(full))
+                node.name = full;
+            break;
+        }
     // Проверяем, существует ли тип в реестре
     auto type = registry.findType(node.name);
     auto fullName = findStructFullName(node.name);

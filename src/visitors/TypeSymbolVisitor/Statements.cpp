@@ -330,7 +330,14 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
             if (ns->isEnum) registry.addBuiltinType(ns->name, std::make_shared<SimpleTypeNode>(ns->name)); // Color это тип
             if (auto block = std::dynamic_pointer_cast<BlockNode>(ns->body))
                 for (const auto& inner : block->statements)
-                    if (auto function = std::dynamic_pointer_cast<FunctionNode>(inner); function && function->associated.empty()) {
+                    // [enum]Kind внутри [namespace]json: парсер уже назвал его json.Kind
+                    if (auto nested = std::dynamic_pointer_cast<NamespaceNode>(inner); nested && nested->isEnum) {
+                        if (registry.findNamespace(nested->name))
+                            LogError("Namespace already defined: " + nested->name, nested);
+                        registry.addNamespace(nested->name, nested);
+                        registry.addBuiltinType(nested->name, std::make_shared<SimpleTypeNode>(nested->name));
+                    }
+                    else if (auto function = std::dynamic_pointer_cast<FunctionNode>(inner); function && function->associated.empty()) {
                         checkGenericParameters(function);
                         function->name = ns->name + "." + function->name;
                         sameName[function->name].push_back(function);
@@ -448,16 +455,19 @@ void TypeSymbolVisitor::visit(NamespaceNode &node)
     // Добавляем пространство имён в текущий контекст
     contexts.back().namespaces[node.name] = node.shared_from_this();
 
-    if(!contexts.back().scopePath.empty())
-        LogError("Namespace declaration inside another scope is not allowed");
+    // Внутри namespace можно объявить только enum: его значения это константы, у них нет своей области видимости
+    const bool nestedEnum = node.isEnum && contexts.size() == 1 && !contexts.back().currentNamespace.empty();
+    if(!contexts.back().scopePath.empty() && !nestedEnum)
+        LogError("Only an enum can be declared inside a namespace");
 
     // Уже зарегистрирован в collectDeclarations
+    const std::string outerScopePath = contexts.back().scopePath, outerNamespace = contexts.back().currentNamespace;
     contexts.back().scopePath = node.name;
     contexts.back().currentNamespace = node.name;
     // Проходим по телу пространства имён
     node.body->accept(*this);
-    contexts.back().scopePath = ""; // Убираем пространство имён из текущего контекста после обработки его тела
-    contexts.back().currentNamespace = "";
+    contexts.back().scopePath = outerScopePath; // Возвращаем внешний namespace после обработки тела
+    contexts.back().currentNamespace = outerNamespace;
 }
 
 void TypeSymbolVisitor::visit(FunctionNode &node)
@@ -1535,6 +1545,13 @@ void TypeSymbolVisitor::visit(CallNode& node) {
 
     // Проверяем типы аргументов
     std::shared_ptr<FunctionNode> func = std::dynamic_pointer_cast<FunctionNode>(contexts.back().functions[node.callee]);
+
+    // ns.f, вызванная выше своего определения: короткие имена структур в её сигнатуре ещё не переписаны,
+    // и result<Value> не совпал бы с result<json.Value>
+    if (func->name.find('.') != std::string::npos) {
+        qualifyStructNames(func->returnType);
+        for (const auto& parameter : func->parameters) qualifyStructNames(parameter.first);
+    }
 
     if (checkLabels("@pure") && std::find(func->labels.begin(), func->labels.end(), "@pure") == func->labels.end())
         LogError("Pure function cannot call impure function: " + node.callee, node.shared_from_this());

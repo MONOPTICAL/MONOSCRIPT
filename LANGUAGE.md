@@ -86,6 +86,27 @@ Integer addition, subtraction and multiplication wrap around on overflow, so `21
 
 ## Syntax
 
+### Multi-line Strings
+
+Each line of a multi-line string starts with `\\`. Everything after `\\` up to the end of the line is taken as is, without escapes, so quotes and backslashes need nothing special. Lines that follow each other are joined with a newline; there is no newline after the last one:
+
+```go
+[i32]main()
+|   string query =
+|   |   \\SELECT name FROM users
+|   |   \\WHERE name != "root" AND path LIKE 'C:\\%'
+|
+|   string help = \\usage: app [options]
+|   |   \\  -v    verbose
+|
+|   echo(json.stringify(json.parse(
+|   |   \\{"port": 8080}
+|   )? else json.nullValue()))
+|   return 0
+```
+
+The first line can follow `=` on the statement line, or start on the next line one level deeper. All further lines use that same indent, and each must be the very next line of the file: an empty line or a comment ends the string. A line with `)`, `,` or `]` one level shallower continues the expression after the string. Because a `\\` line runs to the end of the line, `f(\\text)` takes `text)` as the text; close the call on the next line.
+
 ### Functions
 
 The return type goes in square brackets, and the parameter type goes before its name:
@@ -416,6 +437,25 @@ Inside a method, `self` is the object. A constant object can only call `@pure` m
 
 An enum is its own type stored as `i32`. Its values only support `==` and `!=`, cannot be assigned or mixed with numbers implicitly, and convert with `->` to and from integers. `cstr` prints the number.
 
+An enum can also live inside a namespace; it is the only declaration allowed there. Inside the namespace it has its short name, outside only the full one:
+
+```go
+[namespace]json
+|   [enum]Kind
+|   |   Null
+|   |   Int
+|
+|   [i1]isNull(Kind: k) @pure
+|   |   return k == Kind.Null
+
+[i32]main()
+|   json.Kind k = 1->json.Kind
+|   echo(cstr(json.isNull(k)) + " " + cstr(k == json.Kind.Int))   // false true
+|   return 0
+```
+
+Inside the namespace the short name wins over a global enum with the same name.
+
 
 ### Command-line Arguments
 
@@ -489,3 +529,64 @@ A test is a top-level function without parameters that returns `void` or `result
 |`fail(msg)`|always|
 
 The line in a failed assertion's message points into `mono.tests`, not at the test; runtime panics such as an out-of-bounds index report their own line. Tests share the global state of one process: a panic does not undo side effects, so a test that changes a global or a file can affect the tests after it. `ms test` runs every `@test` of the program, including tests in imported modules.
+
+### Files
+
+`readFile(path)` returns the whole file as `result<string>`; `writeFile(path, text)` replaces the file and `appendFile(path, text)` adds to its end, both return `result<void>`. They are built in, no `use` needed:
+
+```go
+[result<void>]saveTwice(string: path)
+|   writeFile(path, "first\n")?
+|   appendFile(path, "second\n")?
+|   string text = readFile(path)?
+|   echo(text)
+|   return ok()
+
+[i32]main()
+|   saveTwice("/tmp/notes.txt")? else: echo(error.error); return 1
+|   string config = readFile("missing.json")? else "{}"
+|   return 0
+```
+
+Error codes: 3 the file or folder does not exist, 4 permission denied, 6 any other input/output error (for example, reading a folder), 1 the file contains a NUL byte, which a string cannot hold. The message names the operation, the path and the reason: `readFile: cannot open 'missing.json': No such file or directory`.
+
+### JSON
+
+`mono.json` parses and writes JSON without a dynamic type: every value is a `json.Value` with a `kind` (`json.Kind.Null`, `Bool`, `Int`, `Float`, `String`, `Array`, `Object`). Accessors return `result`, so a missing key or a wrong type is an error you can handle or pass on with `?`:
+
+```go
+use
+|> mono.json
+
+[struct]User
+|   string name = ""
+|   i64 age = 0
+
+[result<User>]userFrom(json.Value: v)
+|   User u = User()
+|   json.Value name = v.get("name")?
+|   u.name = name.asString()?
+|   json.Value age = v.get("age")?
+|   u.age = age.asInt()?
+|   return ok(u)
+
+[i32]main()
+|   json.Value v = json.parse("{\"name\": \"Ann\", \"age\": 31}")? else: echo(error.error); return 1
+|   u ^= userFrom(v)? else: echo(error.error); return 1
+|   echo(u.name)                                   // Ann
+|   v.put("admin", json.boolValue(true))
+|   echo(json.stringify(v))                        // {"name":"Ann","age":31,"admin":true}
+|   return 0
+```
+
+|Function|Result|
+|---|---|
+|`json.parse(text)`, `json.parseWith(text, maxDepth)`|`result<json.Value>`; error 1 is syntax, 2 is nesting deeper than the limit (512 by default), 3 is a number outside `f64`. The message starts with `json: line L, column C:`|
+|`json.stringify(v)`, `json.pretty(v, indent)`|compact or indented text; NaN and infinity are written as `null`|
+|`json.nullValue()`, `boolValue`, `intValue`, `floatValue`, `stringValue`, `arrayValue()`, `objectValue()`|a new value|
+|`v.get(key)`, `v.at(i)`|`result<json.Value>`|
+|`v.asString()`, `asBool()`, `asInt()`, `asFloat()`|`result` of the value; `asInt` also takes a float without a fractional part|
+|`v.put(key, x)`, `v.add(x)`, `v.removeKey(key)`|change an object or an array; a wrong kind panics|
+|`v.len()`, `v.hasKey(key)`, `v.isNull()`, `v.typeName()`|information about the value|
+
+An integer without `.` or an exponent that fits `i64` is `Int`, any other number is `Float`. Object fields keep their order in `v.keys` and `v.items`; a repeated key keeps the last value. Strings are UTF-8, `\u` escapes and surrogate pairs are decoded, and `\u0000` is an error because strings cannot hold a NUL byte.

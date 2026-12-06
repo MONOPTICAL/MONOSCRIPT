@@ -353,8 +353,61 @@ std::shared_ptr<ASTNode> Parser::parsePrimary()
     return node;
 }
 
+bool Parser::lineStringFollows()
+{
+    if (!isEndOfLine() || lineIndex + 1 >= static_cast<int>(lines.size()) || lines[lineIndex].empty()) return false;
+    const auto& next = lines[lineIndex + 1];
+    const size_t first = getIndentLevel(next);
+    return first < next.size() && next[first].type == TokenType::LineString
+        && next[first].line == lines[lineIndex].front().line + 1
+        && static_cast<int>(first) == getIndentLevel(lines[lineIndex]) + 1;
+}
+
+std::shared_ptr<ASTNode> Parser::parseLineString()
+{
+    const int line = lineIndex, column = tokenIndex;
+    const int statementIndent = getIndentLevel(lines[lineIndex]);
+    // С начала своей строки: продолжения на том же отступе. После = на строке оператора: на один глубже
+    const int indent = tokenIndex == statementIndent ? statementIndent : statementIndent + 1;
+    std::string text = current().value;
+    int sourceLine = current().line;
+    advance();
+    while (lineIndex + 1 < static_cast<int>(lines.size())) {
+        const auto& next = lines[lineIndex + 1];
+        const size_t first = getIndentLevel(next);
+        // Пустая строка или комментарий между кусками заканчивают литерал: продолжение только на соседней строке файла
+        if (first >= next.size() || next[first].type != TokenType::LineString || next[first].line != sourceLine + 1) break;
+        lineIndex++;
+        tokenIndex = static_cast<int>(first);
+        if (static_cast<int>(first) != indent)
+            throwError("Every line of a multi-line string must have the same indent");
+        text += "\n" + next[first].value;
+        sourceLine = next[first].line;
+        advance();
+    }
+    // f(\\текст ... ) и [\\a, \\b]: строка с ) , или ] на отступ меньше продолжает выражение, как после блочной лямбды
+    if (lineIndex + 1 < static_cast<int>(lines.size())) {
+        const auto& next = lines[lineIndex + 1];
+        const size_t first = getIndentLevel(next);
+        if (first < next.size() && static_cast<int>(first) == indent - 1 && next[first].line == sourceLine + 1
+            && (next[first].type == TokenType::RightParen || next[first].type == TokenType::Comma || next[first].type == TokenType::RightBracket)) {
+            lineIndex++;
+            tokenIndex = static_cast<int>(first);
+        }
+    }
+    auto node = std::make_shared<StringNode>(text);
+    node->line = line; node->column = column;
+    return node;
+}
+
 std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
 {
+    // x = в конце строки, а следующая начинается с \\: значение это многострочная строка
+    if (lineStringFollows()) {
+        lineIndex++;
+        tokenIndex = getIndentLevel(lines[lineIndex]);
+    }
+    if (current().type == TokenType::LineString) return parseLineString();
     Token currentToken = current();
     if (currentToken.type == TokenType::Number) // Если токен - число
     {

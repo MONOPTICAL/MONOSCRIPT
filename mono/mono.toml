@@ -230,6 +230,119 @@ ret = "f64"
 args = ["f64"]
 
 [[function]]
+name = "ms_math_trunc"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_exp"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_log"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_log2"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_log10"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_asin"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_acos"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_atan"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_cbrt"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_sinh"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_cosh"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_tanh"
+pure = true
+ret = "f64"
+args = ["f64"]
+
+[[function]]
+name = "ms_math_atan2"
+pure = true
+ret = "f64"
+args = ["f64", "f64"]
+
+[[function]]
+name = "ms_math_hypot"
+pure = true
+ret = "f64"
+args = ["f64", "f64"]
+
+[[function]]
+name = "ms_math_fmod"
+pure = true
+ret = "f64"
+args = ["f64", "f64"]
+
+[[function]]
+name = "ms_parse_f64"
+pure = true
+ret = "f64"
+args = ["string"]
+
+[[function]]
 name = "ms_os_args"
 ret = "array<string>"
 args = []
+
+[[function]]
+name = "readFile"
+# Ошибки: 3 нет файла, 4 нет доступа, 6 ввод-вывод, 1 нулевой байт в файле
+panic_context = true
+ret = "result<string>"
+args = ["string"]
+
+[[function]]
+name = "writeFile"
+ret = "result<void>"
+args = ["string", "string"]
+
+[[function]]
+name = "appendFile"
+ret = "result<void>"
+args = ["string", "string"]

@@ -81,18 +81,21 @@ Diagnostic ErrorEngine::locate(const std::string& file, const std::vector<Token>
         return diagnostic;
     }
     const std::string& text = (*source)[diagnostic.line - 1];
-    std::vector<int> starts;
+    std::vector<int> starts, widths;
     size_t position = 0;
     for (const auto& token : lineTokens) {
-        const size_t found = text.find(token.value, position);
+        // Кусок многострочной строки в файле записан с \\ впереди: подчёркиваем вместе с ним
+        const std::string needle = token.type == TokenType::LineString ? "\\\\" + token.value : token.value;
+        const size_t found = text.find(needle, position);
         if (found == std::string::npos) break;
         starts.push_back(static_cast<int>(found));
-        position = found + token.value.size();
+        widths.push_back(static_cast<int>(needle.size()));
+        position = found + needle.size();
     }
 
     if (tokenIndex >= static_cast<int>(lineTokens.size()) && !starts.empty() && starts.size() == lineTokens.size()) {
         // Узел записал место после своего последнего токена: показываем конец строки
-        diagnostic.column = starts.back() + static_cast<int>(lineTokens.back().value.size());
+        diagnostic.column = starts.back() + widths.back();
         return diagnostic;
     }
     if (tokenIndex < 0 || tokenIndex >= static_cast<int>(starts.size())) return diagnostic;
@@ -114,7 +117,7 @@ Diagnostic ErrorEngine::locate(const std::string& file, const std::vector<Token>
             else if (lineTokens[i].type == TokenType::RightParen && --depth == 0) { last = i; break; }
         }
     }
-    diagnostic.width = starts[last] + static_cast<int>(lineTokens[last].value.size()) - diagnostic.column;
+    diagnostic.width = starts[last] + widths[last] - diagnostic.column;
     return diagnostic;
 }
 
