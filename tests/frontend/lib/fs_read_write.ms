@@ -6,7 +6,7 @@
 // expect-output: привет 12
 
 [result<void>]run()
-|   string path = "/tmp/ms_test_fs_read_write.txt"
+|   string path = "ms_test_fs_read_write.txt"
 |   writeFile(path, "hello\n")?
 |   appendFile(path, "world\n")?
 |   string text = readFile(path)?

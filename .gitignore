@@ -15,3 +15,4 @@ ms
 /graphify-out/
 /logo-concepts/
 /.claude/
+/tests/frontend/**/ms_test_*

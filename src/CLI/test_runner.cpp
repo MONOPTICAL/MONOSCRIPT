@@ -41,10 +41,7 @@
 #include <string>
 #include <vector>
 
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
+#include "headers/process.h"
 
 namespace fs = std::filesystem;
 
@@ -149,16 +146,6 @@ int checkMain(int argc, char* argv[])
 
 // --- Раннер ---
 
-#if defined(_WIN32) || defined(_WIN64)
-
-int runFrontendTests(const std::vector<std::string>&, const std::vector<std::string>&, const std::string&, bool, const std::string&)
-{
-    std::cerr << "Error: tests are not supported on Windows yet." << std::endl;
-    return 1;
-}
-
-#else
-
 struct TestCase
 {
     fs::path path;
@@ -185,17 +172,6 @@ static std::string trim(const std::string& value)
     size_t first = value.find_first_not_of(whitespace);
     if (first == std::string::npos) return "";
     return value.substr(first, value.find_last_not_of(whitespace) - first + 1);
-}
-
-static std::string shellQuote(const std::string& value)
-{
-    std::string result = "'";
-    for (char c : value)
-    {
-        if (c == '\'') result += "'\\''";
-        else result += c;
-    }
-    return result + "'";
 }
 
 static bool startsWith(const std::string& value, const std::string& prefix)
@@ -271,45 +247,28 @@ static bool loadTest(const fs::path& path, TestCase& test)
     return !test.expect.empty();
 }
 
-static RunResult runShell(const std::string& command)
+// Запуск из папки теста: линкер ищет импортируемые модули рядом. 10 секунд на тест
+static RunResult runInTestDir(const std::vector<std::string>& command, const TestCase& test)
 {
-    RunResult result{-1, ""};
-    FILE* pipe = popen(command.c_str(), "r");
-    if (!pipe) return result;
-
-    char buffer[4096];
-    size_t count;
-    while ((count = fread(buffer, 1, sizeof(buffer), pipe)) > 0)
-        result.output.append(buffer, count);
-
-    int status = pclose(pipe);
-    if (WIFEXITED(status)) result.exitCode = WEXITSTATUS(status);
-    else if (WIFSIGNALED(status)) result.exitCode = 128 + WTERMSIG(status);
-    return result;
-}
-
-// Запуск из папки теста: линкер ищет импортируемые модули рядом
-static std::string inTestDir(const TestCase& test)
-{
-    return "cd " + shellQuote(test.path.parent_path().string()) + " && timeout 10";
+    const ProcessResult process = runProcess(command, test.path.parent_path().string(), 10);
+    return RunResult{process.exitCode, process.output};
 }
 
 static RunResult runCheck(const std::vector<std::string>& command_, const TestCase& test)
 {
-    std::string command = inTestDir(test);
-    for (const auto& part : command_) command += " " + shellQuote(part);
-    if (test.expect == "parse") command += " --parse-only";
-    command += " " + shellQuote(test.path.filename().string());
+    std::vector<std::string> command = command_;
+    if (test.expect == "parse") command.push_back("--parse-only");
+    command.push_back(test.path.filename().string());
     // Аргументы программы идут после файла и только при запуске: без run ms принял бы их за ещё один файл
     if (std::find(command_.begin(), command_.end(), "run") != command_.end())
-        for (const auto& argument : test.args) command += " " + shellQuote(argument);
-    return runShell(command + " 2>&1");
+        command.insert(command.end(), test.args.begin(), test.args.end());
+    return runInTestDir(command, test);
 }
 
 // Собирает тест через --compile и запускает готовый файл. Если собрать не вышло, в результате ошибка компилятора
 static RunResult runCompiled(const std::string& compiler, const TestCase& test, bool offOptimization = false)
 {
-    const fs::path binary = fs::temp_directory_path() / ("ms_test_" + std::to_string(getpid()) + "_" +
+    const fs::path binary = fs::temp_directory_path() / ("ms_test_" + std::to_string(currentProcessId()) + "_" +
                                                          test.path.stem().string() + (offOptimization ? "_O0" : ""));
 
     std::vector<std::string> command = {compiler};
@@ -319,15 +278,15 @@ static RunResult runCompiled(const std::string& compiler, const TestCase& test, 
     RunResult result = runCheck(command, test);
     if (result.exitCode == 0)
     {
-        std::string invocation = inTestDir(test) + " " + shellQuote(binary.string());
-        for (const auto& argument : test.args) invocation += " " + shellQuote(argument);
-        result = runShell(invocation + " 2>&1");
+        std::vector<std::string> invocation = {binary.string()};
+        invocation.insert(invocation.end(), test.args.begin(), test.args.end());
+        result = runInTestDir(invocation, test);
         result.built = true;
     }
 
     // Если сборка упала, компилятор оставляет промежуточные файлы
     std::error_code ignored;
-    for (const char* suffix : {"", ".ll", ".o"})
+    for (const char* suffix : {"", ".ll", ".o", ".exe"}) // gcc на Windows сам дописывает .exe
         fs::remove(binary.string() + suffix, ignored);
     return result;
 }
@@ -699,5 +658,3 @@ int runFrontendTests(const std::vector<std::string>& checkCommand, const std::ve
 
     return (failed == 0 && fixed == 0 && !tests.empty()) ? 0 : 1;
 }
-
-#endif

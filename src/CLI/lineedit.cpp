@@ -5,8 +5,14 @@
 #include <cstdlib>
 #include <fstream>
 #include <set>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <termios.h>
 #include <unistd.h>
+#endif
 
 namespace lineedit {
 
@@ -83,6 +89,45 @@ std::string highlight(const std::string& code) {
 
 // --- Терминал ---
 
+#if defined(_WIN32)
+
+// Консоль Windows 10+ в режиме VT отдаёт стрелки и Home/End теми же последовательностями, что терминал Linux,
+// поэтому разбор клавиш ниже общий, а здесь только включение сырого режима и ввод-вывод байтами
+static DWORD originalMode = 0;
+static bool rawMode = false;
+
+void cooked() {
+    if (rawMode) SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), originalMode);
+    rawMode = false;
+}
+
+static void raw() {
+    if (rawMode) return;
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    static bool saved = false;
+    if (!saved) {
+        GetConsoleMode(input, &originalMode);
+        SetConsoleCP(CP_UTF8); // иначе не-ASCII придёт в кодовой странице консоли
+        std::atexit(cooked);
+        saved = true;
+    }
+    // Без LINE_INPUT, ECHO и PROCESSED: каждая клавиша сразу, Ctrl+C приходит байтом 3, как в сыром режиме termios
+    SetConsoleMode(input, ENABLE_VIRTUAL_TERMINAL_INPUT);
+    rawMode = true;
+}
+
+static void put(const std::string& text) {
+    DWORD written = 0;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+}
+
+static bool readByte(char& c) {
+    DWORD count = 0;
+    return ReadFile(GetStdHandle(STD_INPUT_HANDLE), &c, 1, &count, nullptr) && count == 1;
+}
+
+#else
+
 static termios original;
 static bool rawMode = false;
 
@@ -120,6 +165,8 @@ static void put(const std::string& text) {
 static bool readByte(char& c) {
     return ::read(STDIN_FILENO, &c, 1) == 1;
 }
+
+#endif
 
 static size_t columns(const std::string& text) {
     size_t count = 0;

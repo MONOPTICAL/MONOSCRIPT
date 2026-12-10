@@ -1,6 +1,7 @@
 #include "headers/repl.h"
 #include "headers/ast_tools.h"
 #include "headers/lineedit.h"
+#include "headers/runner.h"
 #include "headers/symantic.h"
 #include "headers/ui.h"
 #include "../loader/headers/loader.h"
@@ -19,16 +20,20 @@
 #include <csetjmp>
 #include <csignal>
 #include <cstdlib>
-#include <dlfcn.h>
-#include <fcntl.h>
-#include <poll.h>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <regex>
 #include <sstream>
-#include <sys/wait.h>
 #include <thread>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/Program.h>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 // Сессия построчная: каждая строка компилируется в свой модуль и сразу выполняется в одном и том же JIT.
 // Переменные верхнего уровня становятся глобальными переменными JIT, модули следующих строк ссылаются на них, а не создают заново.
@@ -36,8 +41,20 @@
 
 namespace {
 
-sigjmp_buf jumpBack;
 volatile sig_atomic_t running = 0;
+volatile int jumpReason = 0; // 1: паника программы, 2: Ctrl+C
+
+#if defined(_WIN32)
+// longjmp из MinGW раскручивает стек через SEH, а у кода из JIT нет таблиц раскрутки: упадёт.
+// __builtin_longjmp просто восстанавливает регистры, как siglongjmp на Linux
+void* jumpBack[5];
+#define REPL_SETJMP() __builtin_setjmp(jumpBack)
+#define REPL_LONGJMP(reason) (jumpReason = (reason), __builtin_longjmp(jumpBack, 1))
+#else
+sigjmp_buf jumpBack;
+#define REPL_SETJMP() sigsetjmp(jumpBack, 1)
+#define REPL_LONGJMP(reason) (jumpReason = (reason), siglongjmp(jumpBack, 1))
+#endif
 
 // Паника программы не должна убивать сессию: тот же текст, что у ms_panic из rt.d, но вместо exit возврат в REPL
 extern "C" void replPanic(const char* message, int line) {
@@ -45,12 +62,12 @@ extern "C" void replPanic(const char* message, int line) {
     std::fprintf(stderr, "%sRuntime Error%s: %s", ui::style(stderr, "\033[1;31m").c_str(), ui::style(stderr, ui::RESET).c_str(), message);
     if (line > 0) std::fprintf(stderr, " at line %d", line);
     std::fprintf(stderr, "\n");
-    siglongjmp(jumpBack, 1);
+    REPL_LONGJMP(1);
 }
 
 // shortcut: прыжок из обработчика сигнала может застать сборщик мусора с захваченной блокировкой. Если начнутся зависания, прерывать через флаг в прологах функций
 void onInterrupt(int) {
-    if (running) siglongjmp(jumpBack, 2);
+    if (running) REPL_LONGJMP(2);
 }
 
 const std::string KW = "(?:if|else|while|for|in|return|break|continue|and|or|not|is|use|const|final|public|private|this|defined|true|false|null|none|struct|attempt|panic|namespace)\\b";
@@ -108,9 +125,71 @@ struct Session {
     int generation = 0; // Номер строки: из него имена её main и новых глобальных переменных
 };
 
+// Тело компиляции строки, в отдельном процессе: IR в out, ошибки в stderr. 0 - IR готов
+int compileLine(const std::string& source, int offset, int generation, llvm::raw_ostream& out) {
+    Declarations::replPrefix = "__repl.g." + std::to_string(generation) + ".";
+    try {
+        auto tokens = tokenizeSource(source, false);
+        for (auto& row : tokens)
+            for (auto& token : row) token.line -= offset;
+        auto ast = symanticParseModule(parseAndLinkModules(tokens, "", false), false);
+        llvm::LLVMContext llvmContext;
+        CodeGenContext context(std::filesystem::current_path().string(), &llvmContext);
+        ASTGen codeGen(context);
+        ast->accept(codeGen);
+        if (!context.TheModule || !context.TheModule->getFunction("main")) return 1;
+        context.TheModule->print(out, nullptr);
+        out.flush();
+        return 0;
+    } catch (const std::exception& e) {
+        if (e.what()[0] != '\0') std::cerr << ui::style(stderr, ui::RED) << e.what() << ui::style(stderr, ui::RESET) << std::endl;
+        return 1;
+    }
+}
+
 // Компилятор местами делает exit(), а его глобальное состояние не рассчитано на повторный запуск,
 // поэтому разбор, семантика и кодоген идут в дочернем процессе. Обратно приходит текст LLVM IR.
 // offset: столько строк источника до введённой, чтобы ошибки показывали номер внутри неё
+#if defined(_WIN32)
+
+// fork на Windows нет: ms запускает сам себя с --repl-compile, исходник и IR идут через временные файлы.
+// stdout ребёнка в NUL: отладочная печать компилятора не должна смешаться с IR
+bool compile(const std::string& source, int offset, int generation, bool quiet, std::string& ir) {
+    llvm::SmallString<128> sourcePath, irPath, errorsPath;
+    if (llvm::sys::fs::createTemporaryFile("ms-repl", "ms", sourcePath) ||
+        llvm::sys::fs::createTemporaryFile("ms-repl", "ll", irPath) ||
+        llvm::sys::fs::createTemporaryFile("ms-repl", "txt", errorsPath)) return false;
+    std::ofstream(sourcePath.str().str(), std::ios::binary) << source;
+
+    std::cout.flush();
+    std::fflush(stdout);
+    const std::string self = llvm::sys::fs::getMainExecutable(nullptr, reinterpret_cast<void*>(&runRepl));
+    const std::string generationText = std::to_string(generation), offsetText = std::to_string(offset);
+    std::vector<llvm::StringRef> args = {self, "--repl-compile", generationText, offsetText, sourcePath, irPath};
+    // Ошибки ребёнок пишет в файл, а не в терминал, поэтому цвет решаем здесь
+    if (ui::colorEnabled(stderr)) args.push_back("--color");
+    const std::optional<llvm::StringRef> redirects[] = {std::nullopt, llvm::StringRef(""), quiet ? llvm::StringRef("") : llvm::StringRef(errorsPath)};
+
+    ui::pipelineBegin(2, false);
+    ui::stage("Compiling");
+    const int code = llvm::sys::ExecuteAndWait(self, args, std::nullopt, redirects);
+
+    auto slurp = [](const llvm::SmallString<128>& path) {
+        std::ifstream file(path.str().str(), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    ir = code == 0 ? slurp(irPath) : "";
+    const std::string errors = quiet ? "" : slurp(errorsPath);
+    for (const auto* path : {&sourcePath, &irPath, &errorsPath}) llvm::sys::fs::remove(*path);
+
+    const bool ok = code == 0;
+    if (!ok || !errors.empty()) ui::pipelineStop();
+    std::fputs(errors.c_str(), stderr);
+    return ok;
+}
+
+#else
+
 bool compile(const std::string& source, int offset, int generation, bool quiet, std::string& ir) {
     int out[2], err[2];
     if (pipe(out) != 0) return false;
@@ -126,25 +205,8 @@ bool compile(const std::string& source, int offset, int generation, bool quiet, 
         int devnull = open("/dev/null", O_WRONLY);
         dup2(devnull, STDOUT_FILENO); // Отладочная печать компилятора в сессии не нужна
         dup2(quiet ? devnull : err[1], STDERR_FILENO);
-        Declarations::replPrefix = "__repl.g." + std::to_string(generation) + ".";
-        try {
-            auto tokens = tokenizeSource(source, false);
-            for (auto& row : tokens)
-                for (auto& token : row) token.line -= offset;
-            auto ast = symanticParseModule(parseAndLinkModules(tokens, "", false), false);
-            llvm::LLVMContext llvmContext;
-            CodeGenContext context(std::filesystem::current_path().string(), &llvmContext);
-            ASTGen codeGen(context);
-            ast->accept(codeGen);
-            if (!context.TheModule || !context.TheModule->getFunction("main")) _exit(1);
-            llvm::raw_fd_ostream stream(out[1], false);
-            context.TheModule->print(stream, nullptr);
-            stream.flush();
-            _exit(0);
-        } catch (const std::exception& e) {
-            if (e.what()[0] != '\0') std::cerr << ui::style(stderr, ui::RED) << e.what() << ui::style(stderr, ui::RESET) << std::endl;
-            _exit(1);
-        }
+        llvm::raw_fd_ostream stream(out[1], false);
+        _exit(compileLine(source, offset, generation, stream));
     }
     close(out[1]);
     close(err[1]);
@@ -182,6 +244,8 @@ bool compile(const std::string& source, int offset, int generation, bool quiet, 
     std::fputs(errors.c_str(), stderr);
     return ok;
 }
+
+#endif
 
 // Кладёт модуль в JIT и выполняет его main. Новые глобальные переменные запоминаются, только если строка выполнилась целиком
 bool execute(Session& session, const std::string& ir, int generation, const char* outputColor) {
@@ -227,7 +291,7 @@ bool execute(Session& session, const std::string& ir, int generation, const char
     lineedit::cooked(); // Программе нужен обычный терминал: input(), Ctrl+C
     if (outputColor) std::fputs(ui::style(stdout, outputColor).c_str(), stdout);
     volatile bool finished = false;
-    const int jumped = sigsetjmp(jumpBack, 1);
+    const int jumped = REPL_SETJMP() ? jumpReason : 0;
     if (jumped == 0) {
         running = 1;
         mainFunction(0, nullptr);
@@ -250,13 +314,7 @@ bool startJIT(Session& session) {
     llvm::InitializeNativeTargetAsmPrinter();
     llvm::InitializeNativeTargetAsmParser();
 
-    const std::string library = loader::findLibraryPath();
-    void* handle = library.empty() ? nullptr : dlopen(library.c_str(), RTLD_NOW | RTLD_GLOBAL);
-    if (!handle) handle = dlopen("libm_std.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!handle) {
-        std::cerr << "Error loading standard library (libm_std.so): " << dlerror() << std::endl;
-        return false;
-    }
+    if (!loadStandardLibrary()) return false;
 
     auto jit = llvm::orc::LLJITBuilder().create();
     if (!jit) {
@@ -269,6 +327,7 @@ bool startJIT(Session& session) {
     llvm::orc::SymbolMap overrides;
     overrides[session.jit->mangleAndIntern("ms_panic")] = {llvm::orc::ExecutorAddr::fromPtr(&replPanic), llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable};
     llvm::cantFail(dylib.define(llvm::orc::absoluteSymbols(std::move(overrides))));
+    addPlatformSymbols(*session.jit);
     return true;
 }
 
@@ -323,8 +382,14 @@ void printHelp() {
 int runRepl() {
     Session session;
     if (!startJIT(session)) return 1;
+#if defined(_WIN32)
+    // shortcut: на Windows обработчик Ctrl+C работает в другом потоке, прыгнуть из него в программу нельзя.
+    // Пока программа строки выполняется, Ctrl+C завершает весь ms; в строке ввода это просто клавиша
+    if (const char* home = std::getenv("USERPROFILE")) lineedit::loadHistory(std::string(home) + "\\.ms_history");
+#else
     std::signal(SIGINT, onInterrupt);
     if (const char* home = std::getenv("HOME")) lineedit::loadHistory(std::string(home) + "/.ms_history");
+#endif
 
     const std::string accent = ui::style(stdout, ui::ACCENT), dim = ui::style(stdout, ui::DIM),
                       reset = ui::style(stdout, ui::RESET);
@@ -419,4 +484,16 @@ int runRepl() {
     }
     lineedit::cooked();
     return 0;
+}
+
+// ms --repl-compile GENERATION OFFSET SOURCE IR [--color]: ребёнок compile() на Windows
+int replCompileMain(int argc, char* argv[]) {
+    if (argc < 6) return 2;
+    if (argc > 6 && std::string(argv[6]) == "--color") ui::forceColor = true;
+    std::ifstream file(argv[4], std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    std::error_code error;
+    llvm::raw_fd_ostream out(argv[5], error, llvm::sys::fs::OF_None);
+    if (error) return 1;
+    return compileLine(source, std::atoi(argv[3]), std::atoi(argv[2]), out);
 }

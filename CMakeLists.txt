@@ -34,6 +34,7 @@ add_library(ms_frontend STATIC
     src/CLI/ast_tools.cpp
     src/CLI/symantic.cpp
     src/CLI/test_runner.cpp
+    src/CLI/process.cpp
     src/errors/ErrorEngine.cpp
 )
 
@@ -59,22 +60,43 @@ if(LLVM_FOUND)
   message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
 
   # Врубаем определения LLVM чтобы билдил нормально
-  add_definitions(${LLVM_DEFINITIONS})
+  # Строкой через пробел (так отдаёт MSYS2): без разбора CMake склеил бы все -D в одно определение
+  separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})
+  add_definitions(${LLVM_DEFINITIONS_LIST})
 
   # СТАНДАРНАЯ БИБЛИОТЕКА
   # ----------------------
   file(GLOB_RECURSE D_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/mono/*.d") # Все .d файлы в mono и подпапках
-  set(D_LIB ${CMAKE_BINARY_DIR}/libm_std.so) # Путь к .so библиотеке
+  if(WIN32)
+    # LDC, а не dmd: с -betterC druntime не нужен, и объектник собирается в DLL тем же gcc, что и всё остальное.
+    # Триплет msvc, а не windows-gnu: для windows-gnu druntime не объявляет C-рантайм (нет FILE), а UCRT у MSVC
+    # и MinGW UCRT64 один и тот же ucrtbase. DLL нужна JIT, статическая libm_std.a нужна ms --compile
+    find_program(LDC2 ldc2 REQUIRED)
+    set(D_LIB ${CMAKE_BINARY_DIR}/m_std.dll)
+    set(D_OBJ ${CMAKE_BINARY_DIR}/m_std.obj)
+    set(D_STATIC ${CMAKE_BINARY_DIR}/libm_std.a) # для ms --compile: на Windows программы линкуются статически
+    add_custom_command(
+        OUTPUT ${D_LIB} ${D_STATIC}
+        COMMAND ${LDC2} "-I${CMAKE_SOURCE_DIR}" -betterC -O3 -mtriple=x86_64-pc-windows-msvc -c -singleobj -of=${D_OBJ} ${D_SOURCES}
+        COMMAND ${CMAKE_CXX_COMPILER} -shared -o ${D_LIB} ${D_OBJ} -lgc
+        COMMAND ${CMAKE_COMMAND} -E rm -f ${D_STATIC}
+        COMMAND ${CMAKE_AR} rcs ${D_STATIC} ${D_OBJ}
+        DEPENDS ${D_SOURCES}
+        COMMENT "Building D shared library: ${D_LIB}"
+    )
+  else()
+    set(D_LIB ${CMAKE_BINARY_DIR}/libm_std.so) # Путь к .so библиотеке
 
-  # Создаём .so библиотеку из .d файлов.
-  # -O -inline: без них вся библиотека работает как отладочная сборка (strings: 146 -> 81 мс).
-  # -release не ставим: он выключает проверки границ внутри самой библиотеки
-  add_custom_command(
-      OUTPUT ${D_LIB}
-      COMMAND dmd "-I${CMAKE_SOURCE_DIR}" -betterC -O -inline -shared -fPIC -L-lgc -of=${D_LIB} ${D_SOURCES}
-      DEPENDS ${D_SOURCES}
-      COMMENT "Building D shared library: ${D_LIB}"
-  )
+    # Создаём .so библиотеку из .d файлов.
+    # -O -inline: без них вся библиотека работает как отладочная сборка (strings: 146 -> 81 мс).
+    # -release не ставим: он выключает проверки границ внутри самой библиотеки
+    add_custom_command(
+        OUTPUT ${D_LIB}
+        COMMAND dmd "-I${CMAKE_SOURCE_DIR}" -betterC -O -inline -shared -fPIC -L-lgc -of=${D_LIB} ${D_SOURCES}
+        DEPENDS ${D_SOURCES}
+        COMMENT "Building D shared library: ${D_LIB}"
+    )
+  endif()
   add_custom_target(build_dlib ALL DEPENDS ${D_LIB}) # Создаём цель для сборки библиотеки
   add_definitions(-DSTDLIB_SO_PATH="${D_LIB}") # Путь к .so библиотеке
   # ----------------------
@@ -140,10 +162,14 @@ if(LLVM_FOUND)
   target_include_directories(ms PRIVATE ${GC_INCLUDE_DIR})
 
   target_link_libraries(ms PRIVATE ms_frontend ${llvm_libs} ${GC_LIBRARY})
-  target_compile_definitions(ms PRIVATE LLVM_TOOLS_PATH="${LLVM_TOOLS_BINARY_DIR}")
 
   if(UNIX AND NOT APPLE)
       target_link_options(ms PRIVATE -Wl,--export-dynamic)
+  endif()
+  if(WIN32)
+      # Программы из JIT работают в основном потоке ms: стек как на Linux (8 МБ), а не 2 МБ по умолчанию у MinGW,
+      # иначе глубина рекурсии до паники зависела бы от платформы
+      target_link_options(ms PRIVATE -Wl,--stack,8388608)
   endif()
 
   # УСТАНОВКА
@@ -153,6 +179,12 @@ if(LLVM_FOUND)
   set(MS_DATA_DIR lib/monoscript)
   install(TARGETS ms RUNTIME DESTINATION bin)
   install(FILES ${D_LIB} mono/mono.toml DESTINATION ${MS_DATA_DIR})
+  if(WIN32)
+      # libgc.a рядом с libm_std.a: ms --compile линкует программы статически, и от MSYS2 нужен только gcc.
+      # DLL, без которых не стартует ms.exe (libgc-1, libstdc++ и др.), докладывает в bin релизный workflow
+      find_library(GC_STATIC_LIBRARY NAMES libgc.a REQUIRED)
+      install(FILES ${D_STATIC} ${GC_STATIC_LIBRARY} DESTINATION ${MS_DATA_DIR})
+  endif()
   install(DIRECTORY mono/std/ DESTINATION ${MS_DATA_DIR}/std
       FILES_MATCHING PATTERN "*.ms"
       PATTERN "_test" EXCLUDE)
