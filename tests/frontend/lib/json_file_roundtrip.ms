@@ -4,7 +4,7 @@ use
 |> mono.json
 
 [result<void>]run()
-|   string path = "/tmp/ms_test_json_file_roundtrip.json"
+|   string path = "ms_test_json_file_roundtrip.json"
 |   json.Value cfg = json.objectValue()
 |   cfg.put("port", json.intValue(8080))
 |   cfg.put("host", json.stringValue("localhost"))

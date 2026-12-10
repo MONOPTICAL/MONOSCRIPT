@@ -17,10 +17,14 @@
 int main(int argc, char* argv[]) {
     // Сборщик мусора запускается первым, до любого выделения памяти программой
     GC_INIT();
+    ui::initConsole();
 
     // Служебный режим: так -run_tests запускает сам себя на каждый тест
     if (argc > 1 && std::string(argv[1]) == "--check-file") {
         return checkMain(argc - 1, argv + 1);
+    }
+    if (argc > 1 && std::string(argv[1]) == "--repl-compile") {
+        return replCompileMain(argc, argv);
     }
 
     try {
@@ -41,7 +45,7 @@ int main(int argc, char* argv[]) {
         }
 
         // Сколько всего стадий, зависит от режима: см. вызовы ui::stage
-        const int stageCount = options.runJIT ? 8 : options.compileExecutable ? 10 : 5;
+        const int stageCount = options.runJIT ? 8 : options.compileExecutable ? 9 : 5;
         ui::pipelineBegin(stageCount, options.compileExecutable);
         if (options.showTimings) ui::printTimingsAtExit();
 

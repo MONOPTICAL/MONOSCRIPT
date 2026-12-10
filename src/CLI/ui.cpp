@@ -8,7 +8,12 @@
 #include <thread>
 #include <vector>
 
-#if !defined(_WIN32) && !defined(_WIN64)
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <io.h>
+#else
 #include <sys/ioctl.h>
 #include <unistd.h>
 #endif
@@ -27,9 +32,28 @@ const char* const RESET = "\033[0m";
 // Белый на настоящем чёрном: цвет 16 не зависит от темы терминала
 static const char* const BANNER_COLORS = "\033[97;48;5;16m";
 
+#if defined(_WIN32)
+// Консоль, которая не понимает ANSI (до Windows 10), считаем не терминалом: иначе вместо цветов мусор
+static bool vtOutput = false;
+#endif
+
+void initConsole() {
+#if defined(_WIN32)
+    SetConsoleOutputCP(CP_UTF8); // баннер, спиннер и галочки в UTF-8
+    bool ok = true;
+    for (DWORD id : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE}) {
+        const HANDLE handle = GetStdHandle(id);
+        DWORD mode = 0;
+        if (!GetConsoleMode(handle, &mode)) continue; // не консоль, а файл или канал
+        ok = SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) && ok;
+    }
+    vtOutput = ok;
+#endif
+}
+
 bool isTerminal(FILE* stream) {
-#if defined(_WIN32) || defined(_WIN64)
-    return false;
+#if defined(_WIN32)
+    return _isatty(_fileno(stream)) && (stream == stdin || vtOutput);
 #else
     return isatty(fileno(stream));
 #endif
@@ -50,7 +74,11 @@ std::string style(FILE* stream, const char* code) {
 }
 
 static int terminalWidth(FILE* stream) {
-#if !defined(_WIN32) && !defined(_WIN64)
+#if defined(_WIN32)
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (GetConsoleScreenBufferInfo(GetStdHandle(stream == stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE), &info))
+        return info.srWindow.Right - info.srWindow.Left + 1;
+#else
     winsize size{};
     if (ioctl(fileno(stream), TIOCGWINSZ, &size) == 0 && size.ws_col > 0) return size.ws_col;
 #endif

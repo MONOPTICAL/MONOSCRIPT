@@ -16,6 +16,8 @@ env:
   LLVM_VERSION: 22
   DMD_VERSION: 2.111.0
   DMD_SHA256: fe4e7cd23bab67d7fb0dcea6a8e25ece2934405e716e5ff3292122944a324a95 # меняется вместе с DMD_VERSION
+  LDC_VERSION: 1.40.1
+  LDC_SHA256: 6f3333e6c8b5650be0af67795b000d6ea588ccfecda987986c795ec4bd175e85 # ldc2-*-windows-x64.7z, меняется вместе с LDC_VERSION
 
 jobs:
   linux:
@@ -101,9 +103,108 @@ jobs:
             ${{ env.ASSET }}
             ${{ env.ASSET }}.sha256
 
+  windows:
+    # Тулчейн MSYS2 UCRT64 (на раннере он уже стоит в C:\msys64): LLVM 22, Boehm GC, gcc. D-библиотеку собирает LDC
+    runs-on: windows-latest
+    env:
+      MSYSTEM: UCRT64
+      CHERE_INVOKING: 1 # login-оболочка MSYS2 иначе уходит в домашнюю папку
+      ASSET: monoscript-windows-x86_64.zip
+    defaults:
+      run:
+        shell: C:\msys64\usr\bin\bash.exe --login -eo pipefail {0}
+    steps:
+      # Тесты сверяют вывод построчно, и Windows должен гонять те же файлы, что Linux. CRLF в исходниках
+      # язык понимает (все программы из tests/frontend/run дают тот же вывод), это проверено отдельно
+      - name: Keep LF line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-llvm22 mingw-w64-ucrt-x86_64-gc \
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python
+          # LDC архивом, а не action: политика MONOPTICAL пускает только actions от GitHub
+          curl -fsSL -o ldc.7z "https://github.com/ldc-developers/ldc/releases/download/v$LDC_VERSION/ldc2-$LDC_VERSION-windows-x64.7z"
+          echo "$LDC_SHA256  ldc.7z" | sha256sum -c -
+          "/c/Program Files/7-Zip/7z.exe" x -bd -y ldc.7z >/dev/null
+
+      - name: Build
+        run: |
+          export PATH="$PWD/ldc2-$LDC_VERSION-windows-x64/bin:$PATH"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=/ucrt64/opt/llvm$LLVM_VERSION/lib/cmake/llvm
+          cmake --build build
+
+      - name: Check version matches tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          expected="monoscript ${GITHUB_REF_NAME#v}"
+          actual="$(./ms.exe --version | tr -d '\r')"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, but ms --version says '$actual': bump project(ms VERSION ...) in CMakeLists.txt"
+            exit 1
+          fi
+
+      - name: Test
+        run: |
+          ./ms.exe --run_tests
+          python -I tests/cli_paths.py ./ms.exe
+
+      - name: Package
+        run: |
+          cmake --install build --prefix staging
+          cp LICENSE staging/
+          # DLL из MinGW, без которых не стартуют ms.exe и m_std.dll: обходим таблицы импорта, системные DLL пропускаем.
+          # libgc-1.dll остаётся DLL нарочно: ms.exe и m_std.dll должны делить один сборщик мусора
+          queue="staging/bin/ms.exe staging/lib/monoscript/m_std.dll"
+          while [ -n "$queue" ]; do
+            set -- $queue; file=$1; shift; queue="$*"
+            for dll in $(objdump -p "$file" | sed -n 's/^\s*DLL Name: //p'); do
+              if [ -f "/ucrt64/bin/$dll" ] && [ ! -f "staging/bin/$dll" ]; then
+                cp "/ucrt64/bin/$dll" staging/bin/
+                queue="$queue staging/bin/$dll"
+              fi
+            done
+          done
+          ls staging/bin
+          (cd staging && "/c/Program Files/7-Zip/7z.exe" a -tzip -bd "../$ASSET" . >/dev/null)
+          sha256sum "$ASSET" > "$ASSET.sha256"
+
+      # Как на Linux: ставим тем же install.ps1, что и пользователи, с подставным сервером вместо GitHub,
+      # и запускаем без MSYS2 в PATH и без исходников рядом
+      - name: Smoke test install.ps1
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force mirror/download/v0.0.0 | Out-Null
+          Copy-Item $env:ASSET, "$env:ASSET.sha256" mirror/download/v0.0.0/
+          $server = Start-Process -PassThru -WindowStyle Hidden C:\msys64\ucrt64\bin\python.exe -ArgumentList '-m', 'http.server', '8000', '--directory', 'mirror'
+          Start-Sleep -Seconds 3
+          Rename-Item mono mono.hidden
+          Rename-Item build build.hidden
+          try {
+            & ./scripts/install.ps1 -Version 0.0.0 -BaseUrl http://localhost:8000 -InstallDir "$env:RUNNER_TEMP\ms"
+            $env:Path = "C:\Windows\System32;C:\Windows;$env:RUNNER_TEMP\ms\bin"
+            "use`n|> mono.core.math`n`n[i32]main()`n|   echo(`"hello from release`")`n|   return 0`n" | Set-Content -NoNewline "$env:RUNNER_TEMP\hello.ms"
+            $output = ms run "$env:RUNNER_TEMP\hello.ms"
+            if ($output -notcontains "hello from release") { throw "unexpected output: $output" }
+          } finally {
+            Rename-Item mono.hidden mono
+            Rename-Item build.hidden build
+            Stop-Process $server
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+
   publish:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [linux]
+    needs: [linux, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -124,7 +225,16 @@ jobs:
           ```
 
           Requires the Boehm GC library (`sudo apt install libgc1`, Fedora `gc`, Arch `gc`).
-          `ms --compile` also needs `gcc` and LLVM's `llc` in PATH; `ms run` needs neither.
+          `ms --compile` also needs `gcc` to link executables; `ms run` does not.
+
+          Windows x64 (PowerShell):
+          ```
+          irm https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.ps1 | iex
+          ```
+
+          `ms run` works out of the box. `ms --compile` needs `gcc` in PATH, for example from
+          [MSYS2](https://www.msys2.org) UCRT64: `pacman -S mingw-w64-ucrt-x86_64-gcc`.
+          Compiled programs are standalone `.exe` files.
           EOF
           # Только v1.0.0-rc1 и подобные: pre-release не бывает latest, и install-скрипты его не увидят
           prerelease=""

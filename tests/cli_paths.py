@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix="ms paths ") as directory:
     root = pathlib.Path(directory)
     source = root / "hello source.ms"
     source.write_text('[i32]main()\n|   echo("hello")\n|   return 0\n')
-    # These characters must remain filename bytes, including in llc and gcc argv.
+    # These characters must remain filename bytes, including in the object file path and gcc argv.
     for name in ["output with spaces", "output'quote", "output;echo INJECTED", "output$(echo INJECTED)", "output`echo INJECTED`"]:
         binary = root / name
         built = run([compiler, "--compile", str(binary), str(source)])

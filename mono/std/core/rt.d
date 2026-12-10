@@ -3,7 +3,10 @@ module mono.std.core.rt;
 import core.stdc.stdio : fflush, fprintf, snprintf, stderr, stdout;
 import core.stdc.stdlib : exit, getenv;
 import mono.std.core.abi : MsArray, MsPanicContext, MsResultVoid, stringFromCString;
-import core.sys.posix.unistd : isatty;
+version (Windows)
+    private extern(C) nothrow @nogc int _isatty(int fd);
+else
+    import core.sys.posix.unistd : _isatty = isatty;
 
 extern(C) nothrow @nogc
 {
@@ -35,7 +38,7 @@ extern(C) void ms_panic(const char* message, int line) nothrow @nogc
 {
     // То что делает ms_panic, это допечатывает что программа не допиздела, и просто делает exit() с кодом 101(PANIC_EXIT_CODE)
     fflush(stdout);
-    const bool color = isatty(2) && getenv("NO_COLOR") is null;
+    const bool color = _isatty(2) && getenv("NO_COLOR") is null;
     fprintf(stderr, "%sRuntime Error%s: %s", color ? "\033[1;31m".ptr : "".ptr, color ? "\033[0m".ptr : "".ptr, message);
     if (line > 0)
         fprintf(stderr, " at line %d", line);
@@ -140,35 +143,48 @@ private void tuneHeap() nothrow @nogc
 
 enum size_t FREE_SPACE_DIVISOR = 1;
 
-private extern(C) nothrow @nogc
-{
-    import core.sys.posix.sys.types : pthread_t, pthread_attr_t;
-    pthread_t pthread_self();
-    int pthread_getattr_np(pthread_t, pthread_attr_t*);
-    int pthread_attr_getstack(const pthread_attr_t*, void**, size_t*);
-    int pthread_attr_destroy(pthread_attr_t*);
-}
-
 // Room left for ms_raise and the GC after the limit is hit.
 enum STACK_RESERVE = 256 * 1024;
 
-// Function prologues compare the stack pointer with stackLimit, so deep recursion becomes a panic.
-// shortcut: glibc-only (pthread_getattr_np); on failure the limit stays null and the check is off.
-extern(C) void ms_stack_init(MsPanicContext* panic) nothrow @nogc
+version (Windows)
 {
-    pthread_attr_t attr; // Чисто переменная чтобы хранить в ней атрибуты тякущего потока
-                         // Какие атрибуты есть у потока?
-                         // stack size - размер стека потока
-                         // stack base - адрес начала стека потока
-                         // 
-    if (pthread_getattr_np(pthread_self(), &attr) != 0) return; // Не смогли получить аттрибуты потока, выходим
-                                                                // pthread_self() - текущий поток, &attr - куда записать аттрибуты потока
-    
-    void* low;
-    size_t size;
-    if (pthread_attr_getstack(&attr, &low, &size) == 0 && size > 2 * STACK_RESERVE)
-        panic.stackLimit = cast(char*) low + STACK_RESERVE;
-    pthread_attr_destroy(&attr);
+    // Windows 8+. Нижняя граница это конец зарезервированного стека, а не уже выделенных страниц:
+    // стек растёт через guard-страницу до неё, так что предел честный
+    private extern(Windows) nothrow @nogc void GetCurrentThreadStackLimits(size_t* low, size_t* high);
+
+    // Function prologues compare the stack pointer with stackLimit, so deep recursion becomes a panic.
+    extern(C) void ms_stack_init(MsPanicContext* panic) nothrow @nogc
+    {
+        size_t low, high;
+        GetCurrentThreadStackLimits(&low, &high);
+        if (high - low > 2 * STACK_RESERVE)
+            panic.stackLimit = cast(char*) low + STACK_RESERVE;
+    }
+}
+else
+{
+    private extern(C) nothrow @nogc
+    {
+        import core.sys.posix.sys.types : pthread_t, pthread_attr_t;
+        pthread_t pthread_self();
+        int pthread_getattr_np(pthread_t, pthread_attr_t*);
+        int pthread_attr_getstack(const pthread_attr_t*, void**, size_t*);
+        int pthread_attr_destroy(pthread_attr_t*);
+    }
+
+    // Function prologues compare the stack pointer with stackLimit, so deep recursion becomes a panic.
+    // shortcut: glibc-only (pthread_getattr_np); on failure the limit stays null and the check is off.
+    extern(C) void ms_stack_init(MsPanicContext* panic) nothrow @nogc
+    {
+        pthread_attr_t attr; // атрибуты текущего потока: там размер и начало его стека
+        if (pthread_getattr_np(pthread_self(), &attr) != 0) return; // не смогли получить, проверка выключена
+
+        void* low;
+        size_t size;
+        if (pthread_attr_getstack(&attr, &low, &size) == 0 && size > 2 * STACK_RESERVE)
+            panic.stackLimit = cast(char*) low + STACK_RESERVE;
+        pthread_attr_destroy(&attr);
+    }
 }
 
 extern(C) void gc_collect() nothrow @nogc
@@ -429,7 +445,7 @@ private __gshared int testsPassed, testsFailed;
 extern(C) void ms_test_report(const char* name, MsPanicContext* panic, MsResultVoid* result) nothrow @nogc
 {
     fflush(stdout);
-    const bool color = isatty(1) && getenv("NO_COLOR") is null;
+    const bool color = _isatty(1) && getenv("NO_COLOR") is null;
     const(char)* red = color ? "\033[1;31m".ptr : "".ptr, green = color ? "\033[32m".ptr : "".ptr, reset = color ? "\033[0m".ptr : "".ptr;
 
     if (panic.pending)

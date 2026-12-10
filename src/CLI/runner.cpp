@@ -12,7 +12,8 @@
 #include <llvm/Support/Error.h>
 #include <iostream>
 #include <chrono>
-#include <dlfcn.h>
+#include <llvm/Support/DynamicLibrary.h>
+#include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
 
 #include <llvm/IR/PassManager.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -24,6 +25,37 @@ void setProgramArguments(const std::string& programPath, const std::vector<std::
     programArguments.insert(programArguments.end(), arguments.begin(), arguments.end());
 }
 
+#if defined(_WIN32)
+// LLVM для MinGW вставляет в начало main вызов __main (запуск конструкторов из CRT). В JIT его нет,
+// а конструкторы самого ms к этому времени давно отработали, так что хватает пустой функции
+extern "C" void msNoMain() {}
+#endif
+
+void addPlatformSymbols(llvm::orc::LLJIT& jit) {
+#if defined(_WIN32)
+    llvm::orc::SymbolMap symbols;
+    symbols[jit.mangleAndIntern("__main")] = {llvm::orc::ExecutorAddr::fromPtr(&msNoMain), llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable};
+    llvm::cantFail(jit.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols))));
+#else
+    (void)jit;
+#endif
+}
+
+// Как dlopen с RTLD_GLOBAL, но и на Windows: символы библиотеки (и её зависимостей, libgc)
+// потом находит DynamicLibrarySearchGenerator::GetForCurrentProcess
+bool loadStandardLibrary() {
+    static bool loaded = false;
+    if (loaded) return true;
+    const std::string path = loader::findLibraryPath();
+    std::string error;
+    if (llvm::sys::DynamicLibrary::LoadLibraryPermanently(path.c_str(), &error)) {
+        std::cerr << "Error loading the standard library (" << path << "): " << error << std::endl;
+        return false;
+    }
+    loaded = true;
+    return true;
+}
+
 int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LLVMContext> Ctx, std::string mainFunction, bool offOptimization) {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
@@ -32,18 +64,8 @@ int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LL
     llvm::ExitOnError ExitOnErr;
     ExitOnErr.setBanner("Error JIT: ");
 
-    void* handle = nullptr;
-    std::string lib_path_primary_attempt = loader::findLibraryPath();
-    
-    if (!lib_path_primary_attempt.empty() && lib_path_primary_attempt != "libm_std.so") 
-        handle = dlopen(lib_path_primary_attempt.c_str(), RTLD_NOW | RTLD_GLOBAL);
-    
-    if (!handle) handle = dlopen("libm_std.so", RTLD_NOW | RTLD_GLOBAL);
-    
-    
-    if (!handle) {
+    if (!loadStandardLibrary()) {
         ui::pipelineStop();
-        std::cerr << "Error loading standard library (libm_std.so): " << dlerror() << std::endl;
         return RUN_FAILED;
     }
 
@@ -55,6 +77,7 @@ int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LL
         llvm::cantFail(llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
             JIT->getDataLayout().getGlobalPrefix()))
     );
+    addPlatformSymbols(*JIT);
 
 #if DEBUG
     std::cout << "\n--- LLVM IR ---" << std::endl;

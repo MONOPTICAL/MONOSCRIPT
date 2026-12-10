@@ -5,7 +5,9 @@
 // Оформление CLI. Цвет и анимация только в настоящем терминале: в конвейере и в тестах вывод остаётся простым текстом.
 // Анимация пишет в stderr и останавливается до старта программы, поэтому её вывод ничему не мешает
 namespace ui {
-    bool isTerminal(FILE* stream);
+    // Windows: UTF-8 и ANSI-последовательности в консоли. На остальных ничего не делает. Звать первым делом в main
+void initConsole();
+bool isTerminal(FILE* stream);
     bool colorEnabled(FILE* stream);
     extern bool forceColor; // Цвет даже в трубе: REPL печатает ошибки компилятора за него
 

@@ -1,4 +1,20 @@
-#include "headers/loader.h" 
+#include "headers/loader.h"
+
+#if defined(__linux__)
+    #include <unistd.h>
+    #include <limits.h>
+#elif defined(__APPLE__)
+    #include <mach-o/dyld.h>
+    #include <limits.h>
+    #include <stdlib.h>
+#elif defined(_WIN32)
+    #define WIN32_LEAN_AND_MEAN
+    #define NOMINMAX
+    #include <windows.h>
+    #ifndef PATH_MAX
+        #define PATH_MAX MAX_PATH
+    #endif
+#endif
 #include <iostream>
 #include <filesystem>
 
@@ -108,7 +124,9 @@ std::string findStdDir() {
 
 std::string findLibraryPath(const std::string& Default_LIB) {
 #ifdef STDLIB_SO_PATH
-    const std::string path = firstExisting(Default_LIB, STDLIB_SO_PATH);
+    // Зашитый путь ведёт к самой библиотеке, а рядом с ней лежат и её варианты (libm_std.a на Windows)
+    const std::string builtIn = (std::filesystem::path(STDLIB_SO_PATH).parent_path() / Default_LIB).string();
+    const std::string path = firstExisting(Default_LIB, builtIn.c_str());
 #else
     const std::string path = firstExisting(Default_LIB, nullptr);
 #endif

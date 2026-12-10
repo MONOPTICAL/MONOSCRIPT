@@ -5,20 +5,7 @@
 #include <fstream>
 #include <vector> 
 
-#if defined(__linux__)
-    #include <unistd.h>
-    #include <limits.h>
-    #include <libgen.h>
-#elif defined(__APPLE__)
-    #include <mach-o/dyld.h>
-    #include <limits.h> 
-    #include <libgen.h>
-#elif defined(_WIN32) || defined(_WIN64)
-    #include <windows.h>
-    #ifndef PATH_MAX
-        #define PATH_MAX MAX_PATH
-    #endif
-#endif
+// Платформенные заголовки только в loader.cpp: windows.h объявляет TokenType и ломает лексер
 
 namespace loader {
 std::string getExecutableDir();
@@ -27,7 +14,15 @@ std::string findTomlPath();
 
 std::string findStdDir();
 
-std::string findLibraryPath(const std::string& Default_LIB = "libm_std.so");
+// Имя файла стандартной библиотеки на этой платформе
+#if defined(_WIN32)
+constexpr const char* STDLIB_FILE = "m_std.dll";
+#else
+constexpr const char* STDLIB_FILE = "libm_std.so";
+#endif
+
+// Полный путь, если файл нашёлся, иначе голое имя: его ищет системный загрузчик
+std::string findLibraryPath(const std::string& Default_LIB = STDLIB_FILE);
 
 std::string findTestsPath();
 
