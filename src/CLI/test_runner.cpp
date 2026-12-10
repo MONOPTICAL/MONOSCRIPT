@@ -16,6 +16,7 @@
 //                                  без LLVM такой тест пропускается
 //   // expect-quiet                на успехе компилятор ничего не печатает
 //   // xfail: причина              известный баг: падение не ломает прогон
+//   // args: a b                    аргументы программы для запуска (os.args), через пробел
 //
 // Тесты с запуском выполняются дважды: через JIT и через --compile. Код выхода и вывод должны совпасть с ожидаемым.
 //
@@ -134,7 +135,7 @@ int checkMain(int argc, char* argv[])
         }
 
         std::string file = argv[1];
-        auto tokens = tokenizeSource(readSourceCode(file), false);
+        auto tokens = tokenizeSource(readSourceCode(file), false, file);
         auto program = parseAndLinkModules(tokens, file, false);
         symanticParseModule(program, false);
     }
@@ -168,6 +169,7 @@ struct TestCase
     std::vector<std::string> outputChecks;
     bool quiet = false;
     std::string xfail;
+    std::vector<std::string> args; // // args: a b
 };
 
 struct RunResult
@@ -260,6 +262,11 @@ static bool loadTest(const fs::path& path, TestCase& test)
             test.quiet = true;
         else if (startsWith(line, "// xfail: "))
             test.xfail = trim(line.substr(10));
+        else if (startsWith(line, "// args: "))
+        {
+            std::istringstream words(line.substr(9));
+            for (std::string word; words >> word;) test.args.push_back(word);
+        }
     }
     return !test.expect.empty();
 }
@@ -292,8 +299,11 @@ static RunResult runCheck(const std::vector<std::string>& command_, const TestCa
     std::string command = inTestDir(test);
     for (const auto& part : command_) command += " " + shellQuote(part);
     if (test.expect == "parse") command += " --parse-only";
-    command += " " + shellQuote(test.path.filename().string()) + " 2>&1";
-    return runShell(command);
+    command += " " + shellQuote(test.path.filename().string());
+    // Аргументы программы идут после файла и только при запуске: без run ms принял бы их за ещё один файл
+    if (std::find(command_.begin(), command_.end(), "run") != command_.end())
+        for (const auto& argument : test.args) command += " " + shellQuote(argument);
+    return runShell(command + " 2>&1");
 }
 
 // Собирает тест через --compile и запускает готовый файл. Если собрать не вышло, в результате ошибка компилятора
@@ -309,7 +319,9 @@ static RunResult runCompiled(const std::string& compiler, const TestCase& test, 
     RunResult result = runCheck(command, test);
     if (result.exitCode == 0)
     {
-        result = runShell(inTestDir(test) + " " + shellQuote(binary.string()) + " 2>&1");
+        std::string invocation = inTestDir(test) + " " + shellQuote(binary.string());
+        for (const auto& argument : test.args) invocation += " " + shellQuote(argument);
+        result = runShell(invocation + " 2>&1");
         result.built = true;
     }
 
@@ -320,10 +332,25 @@ static RunResult runCompiled(const std::string& compiler, const TestCase& test, 
     return result;
 }
 
+// Место ошибки печатается строкой "--> file.ms:9:5" (в REPL "--> line 9:5"): строка это предпоследнее число
 static bool hasErrorOnLine(const std::string& output, int line)
 {
-    const std::string prefix = "[line " + std::to_string(line);
-    return output.find(prefix + ",") != std::string::npos || output.find(prefix + "]") != std::string::npos;
+    std::istringstream lines(output);
+    for (std::string text; std::getline(lines, text);) {
+        const size_t arrow = text.find("--> ");
+        if (arrow == std::string::npos) continue;
+        std::string location = trim(text.substr(arrow + 4));
+        if (location.starts_with("line ")) location = ":" + location.substr(5);
+        std::vector<std::string> parts;
+        for (size_t start = 0, colon; ; start = colon + 1) {
+            colon = location.find(':', start);
+            parts.push_back(location.substr(start, colon == std::string::npos ? std::string::npos : colon - start));
+            if (colon == std::string::npos) break;
+        }
+        if (parts.size() >= 3 && parts[parts.size() - 2] == std::to_string(line)) return true; // file:9:5
+        if (parts.size() == 2 && parts.back() == std::to_string(line)) return true;              // колонка неизвестна: file:9
+    }
+    return false;
 }
 
 // Такой код выхода у программы, остановленной ошибкой выполнения (ms_panic в mono/rt.d)
@@ -337,7 +364,7 @@ static std::string evaluate(const TestCase& test, const RunResult& run)
     // Программа дошла до конца: код выхода теперь её собственный, это не ошибка компилятора.
     // Строки вывода ищем по порядку: между ними может быть отладочный вывод
     const bool programFinished = run.output.find(" exited with code ") != std::string::npos;
-    if (test.expect == "run" && programFinished) {
+    if (test.expect == "run" && (programFinished || run.exitCode == 0)) {
         std::istringstream programOutput(run.output);
         std::string programLine;
         size_t nextOutputCheck = 0;

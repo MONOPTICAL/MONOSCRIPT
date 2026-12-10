@@ -17,6 +17,13 @@
 #include <llvm/IR/PassManager.h>
 #include <llvm/Passes/PassBuilder.h>
 
+static std::vector<std::string> programArguments; // [0] путь к программе, как argv[0]
+
+void setProgramArguments(const std::string& programPath, const std::vector<std::string>& arguments) {
+    programArguments = {programPath};
+    programArguments.insert(programArguments.end(), arguments.begin(), arguments.end());
+}
+
 int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LLVMContext> Ctx, std::string mainFunction, bool offOptimization) {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
@@ -90,7 +97,7 @@ int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LL
     ExitOnErr(JIT->addIRModule(std::move(TSM)));
 
     auto MainSymbol = ExitOnErr(JIT->lookup(mainFunction));
-    auto MainFn = MainSymbol.toPtr<int(*)()>();
+    auto MainFn = MainSymbol.toPtr<int(*)(int, char**)>();
 
     // Анимация заканчивается до старта: дальше экран принадлежит программе
     ui::pipelineStop();
@@ -99,7 +106,10 @@ int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LL
     #if DEBUG
         std::cout << "Executing " << mainFunction << "()...\n";
     #endif
-    int Result = MainFn();
+    std::vector<char*> argv;
+    for (auto& argument : programArguments) argv.push_back(argument.data());
+    argv.push_back(nullptr);
+    int Result = MainFn(static_cast<int>(argv.size() - 1), argv.data());
     #if DEBUG
         std::cout << "Function " << mainFunction << "() executed.\n";
     #endif
@@ -147,6 +157,7 @@ int runProgram(std::shared_ptr<ProgramNode> combinedAST, const std::string& curr
             auto t_jit_end = std::chrono::high_resolution_clock::now();
 #endif
             if (result == RUN_FAILED) return RUN_FAILED;
+            if (CodeGenContext::TestMode) return result; // Итог уже напечатал ms_test_summary
 
             std::cout << ui::style(stdout, result == 0 ? ui::DIM : ui::ACCENT) << "[" << entryFunctionName << " exited with code " << result << "]"
                       << ui::style(stdout, ui::RESET) << std::endl;

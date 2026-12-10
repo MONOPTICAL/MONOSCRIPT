@@ -1,0 +1,135 @@
+# Установка MONOSCRIPT на Windows.
+#
+#   irm https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.ps1 | iex
+#
+# Через iex параметры не передать, поэтому у каждого есть переменная окружения:
+#   $env:MONOSCRIPT_VERSION = "0.1.0"   версия, по умолчанию последний релиз
+#   $env:MONOSCRIPT_INSTALL = "D:\ms"   куда ставить
+# Или с параметрами:
+#   & ([scriptblock]::Create((irm <url>))) -Version 0.1.0
+#   & ([scriptblock]::Create((irm <url>))) -Uninstall
+#
+# Релиз должен содержать два файла:
+#   monoscript-windows-x86_64.zip         bin\ms.exe и lib\monoscript\ (раскладка из loader.cpp)
+#   monoscript-windows-x86_64.zip.sha256  его хеш
+# Имя без версии, чтобы releases/latest/download работал без запроса к API GitHub (у API есть лимит)
+
+param(
+    [string]$Version = $env:MONOSCRIPT_VERSION,
+    [string]$InstallDir = $env:MONOSCRIPT_INSTALL,
+    [string]$BaseUrl = "https://github.com/MONOPTICAL/MONOSCRIPT/releases",
+    [switch]$Uninstall
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue" # с полосой прогресса Invoke-WebRequest в PowerShell 5.1 качает в разы медленнее
+
+if (-not $InstallDir) { $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\monoscript" }
+$BinDir = Join-Path $InstallDir "bin"
+$Asset = "monoscript-windows-x86_64.zip"
+
+function Fail([string]$Message) {
+    Write-Host "error: $Message" -ForegroundColor Red
+    # exit закрыл бы окно PowerShell, если скрипт запущен через iex
+    throw $Message
+}
+
+# PATH читаем и пишем через реестр, а не [Environment]: тот раскрывает записи вида %USERPROFILE%\bin
+# и сохраняет их уже раскрытыми как REG_SZ, то есть навсегда портит PATH пользователя
+function Get-UserPath {
+    $key = Get-Item "HKCU:\Environment"
+    $path = $key.GetValue("Path", "", "DoNotExpandEnvironmentNames")
+    if ($path) { return $path.Split(";") | Where-Object { $_ } }
+    return @()
+}
+
+function Set-UserPath([string[]]$Entries) {
+    # Тип значения оставляем прежним, ExpandString только для нового
+    $key = Get-Item "HKCU:\Environment"
+    $kind = "ExpandString"
+    if ($key.GetValueNames() -contains "Path") { $kind = $key.GetValueKind("Path").ToString() }
+    New-ItemProperty -Path "HKCU:\Environment" -Name "Path" -PropertyType $kind -Value ($Entries -join ";") -Force | Out-Null
+    # Запись в реестр никому не сообщает об изменении, а SetEnvironmentVariable рассылает WM_SETTINGCHANGE:
+    # без этого новые терминалы из проводника не увидят PATH до перезахода в систему
+    [Environment]::SetEnvironmentVariable("MONOSCRIPT_PATH_REFRESH", "1", "User")
+    [Environment]::SetEnvironmentVariable("MONOSCRIPT_PATH_REFRESH", $null, "User")
+}
+
+# Удаляем папку только если в ней наша установка: InstallDir мог прийти из переменной окружения с опечаткой
+function Remove-Installation {
+    if (-not (Test-Path $InstallDir)) { return }
+    if (-not (Test-Path (Join-Path $BinDir "ms.exe"))) {
+        Fail "$InstallDir exists but does not look like a MONOSCRIPT installation (no bin\ms.exe), not touching it"
+    }
+    Remove-Item -Recurse -Force $InstallDir
+}
+
+if ($Uninstall) {
+    Remove-Installation
+    Set-UserPath (Get-UserPath | Where-Object { $_ -ne $BinDir })
+    Write-Host "MONOSCRIPT removed from $InstallDir"
+    return
+}
+
+# ARM64 Windows запускает x64 через эмуляцию, а 32-битную систему не поддерживаем
+$arch = $env:PROCESSOR_ARCHITEW6432
+if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+if ($arch -ne "AMD64" -and $arch -ne "ARM64") { Fail "unsupported architecture $arch, only 64-bit Windows is supported" }
+
+# В PowerShell 5.1 по умолчанию может быть выключен TLS 1.2, а GitHub без него не отвечает
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+if ($Version) {
+    $tag = "v" + $Version.TrimStart("v")
+    $url = "$BaseUrl/download/$tag/$Asset"
+} else {
+    $tag = "latest"
+    $url = "$BaseUrl/latest/download/$Asset"
+}
+
+$temp = Join-Path ([IO.Path]::GetTempPath()) ("monoscript-" + [Guid]::NewGuid())
+New-Item -ItemType Directory -Path $temp | Out-Null
+try {
+    $zip = Join-Path $temp $Asset
+    Write-Host "Downloading MONOSCRIPT ($tag)..."
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+        $expected = (Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256").Content
+    } catch {
+        Fail "could not download $url : $($_.Exception.Message)"
+    }
+
+    # Файл .sha256 в формате sha256sum: "<хеш>  <имя>", а Content бывает байтами, если сервер не сказал charset
+    if ($expected -is [byte[]]) { $expected = [Text.Encoding]::ASCII.GetString($expected) }
+    $expected = ($expected.Trim() -split "\s+")[0].ToLower()
+    $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+    if ($expected -ne $actual) { Fail "checksum mismatch for $Asset (expected $expected, got $actual)" }
+
+    $unpacked = Join-Path $temp "unpacked"
+    Expand-Archive -Path $zip -DestinationPath $unpacked
+    if (-not (Test-Path (Join-Path $unpacked "bin\ms.exe"))) { Fail "$Asset has no bin\ms.exe" }
+
+    # Старую версию убираем целиком: иначе в std останутся модули, которых в новой уже нет
+    Remove-Installation
+    New-Item -ItemType Directory -Force -Path (Split-Path $InstallDir) | Out-Null
+    # Copy, а не Move: Move-Item в PowerShell 5.1 не переносит папку на другой диск
+    Copy-Item -Recurse -Path $unpacked -Destination $InstallDir
+} finally {
+    Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue
+}
+
+if ((Get-UserPath) -notcontains $BinDir) {
+    Set-UserPath (@(Get-UserPath) + $BinDir)
+    Write-Host "Added $BinDir to your PATH, new terminals will see it"
+}
+# В текущей сессии PATH сам не обновится
+if (($env:Path.Split(";")) -notcontains $BinDir) { $env:Path = "$env:Path;$BinDir" }
+
+$ms = Join-Path $BinDir "ms.exe"
+$installed = & $ms --version 2>$null
+if ($LASTEXITCODE -eq 0 -and $installed) {
+    Write-Host "Installed $installed to $InstallDir" -ForegroundColor Green
+} else {
+    Write-Host "Installed to $InstallDir, but 'ms --version' did not run, the build may be missing a DLL" -ForegroundColor Yellow
+}
+Write-Host "Try it: ms run hello.ms"

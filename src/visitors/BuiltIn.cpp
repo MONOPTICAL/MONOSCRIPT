@@ -68,12 +68,16 @@ void registerBuiltInTypes(Registry& registry)
     registry.addBuiltinType("i16", std::make_shared<SimpleTypeNode>("i16"));
     registry.addBuiltinType("i32", std::make_shared<SimpleTypeNode>("i32"));
     registry.addBuiltinType("i64", std::make_shared<SimpleTypeNode>("i64"));
+    for (const char* name : {"u8", "u16", "u32", "u64"})
+        registry.addBuiltinType(name, std::make_shared<SimpleTypeNode>(name));
     registry.addBuiltinType("float", std::make_shared<SimpleTypeNode>("float"));
     registry.addBuiltinType("f64", std::make_shared<SimpleTypeNode>("f64"));
     registry.addBuiltinType("char", std::make_shared<SimpleTypeNode>("char"));
     registry.addBuiltinType("func", std::make_shared<SimpleTypeNode>("func")); // func<параметры..., результат>
     registry.addBuiltinType("panic_info", std::make_shared<SimpleTypeNode>("panic_info"));
     registry.addBuiltinType("result", std::make_shared<SimpleTypeNode>("result")); // result<T>: значение или ошибка
+    registry.addBuiltinType("task", std::make_shared<SimpleTypeNode>("task")); // task<T>: spawn в другом потоке, wait отдаёт result<T>
+    registry.addBuiltinType("chan", std::make_shared<SimpleTypeNode>("chan")); // chan<T>: очередь между потоками, chan(n) с буфером n
     registry.addBuiltinType("string", std::make_shared<SimpleTypeNode>("string"));
     registry.addBuiltinType("null", std::make_shared<SimpleTypeNode>("null"));
     registry.addBuiltinType("none", std::make_shared<SimpleTypeNode>("none"));

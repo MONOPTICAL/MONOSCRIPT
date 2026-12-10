@@ -5,8 +5,10 @@
 #include "CLI/headers/compile.h"
 #include "CLI/headers/test_runner.h"
 #include "CLI/headers/ui.h"
+#include "CLI/headers/repl.h"
 #include "errors/headers/ErrorEngine.h"
 #include "loader/headers/loader.h"
+#include "runtime/headers/CodeGenContext.h"
 #include <gc/gc.h>
 #include <iostream>
 #include <chrono>
@@ -24,11 +26,18 @@ int main(int argc, char* argv[]) {
     try {
         // Парсинг аргументов
         CLIOptions options = parseArgs(argc, argv);
+        setProgramArguments(options.inputFile, options.programArgs);
+        CodeGenContext::TestMode = options.testMode;
 
         // Тесты фронтенда
         if (options.runTests) {
             std::string self = loader::getExecutableDir() + "/" + std::filesystem::path(argv[0]).filename().string();
             return runFrontendTests({self, "--check-file"}, {self, "run"}, loader::findTestsPath(), options.verbose, options.inputFile);
+        }
+
+        // Без файла в терминале: интерактивная сессия. Ввод из конвейера по-прежнему читается как программа
+        if (options.inputFile.empty() && !options.compileExecutable && ui::isTerminal(stdin)) {
+            return runRepl();
         }
 
         // Сколько всего стадий, зависит от режима: см. вызовы ui::stage
@@ -40,7 +49,7 @@ int main(int argc, char* argv[]) {
         std::string sourceCode = readSourceCode(options.inputFile);
         
         // Токенизация
-        auto tokens = tokenizeSource(sourceCode, options.showTokens);
+        auto tokens = tokenizeSource(sourceCode, options.showTokens, options.inputFile);
 
         // Парсинг и линковка
         auto combinedAST = parseAndLinkModules(tokens, options.inputFile, options.showAST);

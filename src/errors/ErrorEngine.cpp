@@ -1,129 +1,177 @@
 #include "headers/ErrorEngine.h"
 #include "../CLI/headers/ui.h"
-#include <iostream> // Используем cerr для ошибок
-#include <iomanip>
-#include <cctype> // Для isspace
-#include <utility> // Добавлено для std::pair
-
-int ErrorEngine::getErrorCount() const {
-    return errorCount;
-}
-
-int ErrorEngine::getWarningCount() const {
-    return warningCount;
-}
+#include <iostream>
+#include <fstream>
+#include <filesystem>
+#include <stdexcept>
 
 void ErrorEngine::report(int line, int column, const std::string& module, const std::string& message, const std::string& errorType) {
-    printError(line, column, errorType, message);
-
-    if (errorType != "Error") { // Или более строгая проверка типа
-        errorCount++;
-    }
+    reportWithHint(line, column, module, message, "", errorType);
 }
 
-void ErrorEngine::reportWithHint(int line, int column, const std::string& module, const std::string& message, const std::string& hint, const std::string& errorType) {
-    printError(line, column, errorType, message, hint);
-     if (errorType != "Error") {
-        errorCount++;
-    }
+void ErrorEngine::reportWithHint(int line, int column, const std::string&, const std::string& message, const std::string& hint, const std::string&) {
+    Diagnostic diagnostic = fromNode(line, column);
+    diagnostic.message = message;
+    diagnostic.hint = hint;
+    fail(diagnostic);
 }
 
-void ErrorEngine::warn(int line, int column, const std::string& message) {
-    printError(line, column, "Warn", message);
+void ErrorEngine::warn(int line, int column, const std::string& message, const std::string& hint) {
+    Diagnostic diagnostic = fromNode(line, column);
+    diagnostic.kind = "warning";
+    diagnostic.message = message;
+    diagnostic.hint = hint;
+    print(diagnostic);
     warningCount++;
 }
 
-// --- Приватные методы ---
+void ErrorEngine::fail(const Diagnostic& diagnostic) {
+    print(diagnostic);
+    errorCount++;
+    throw std::runtime_error(""); // Текст уже напечатан: main видит пустое сообщение и молчит
+}
 
 int ErrorEngine::displayLine(int line) const {
-    if (lineNumbers && line >= 0 && line < static_cast<int>(lineNumbers->size())) {
-        return (*lineNumbers)[line];
-    }
+    if (tokens && line >= 0 && line < static_cast<int>(tokens->size()) && !(*tokens)[line].empty())
+        return (*tokens)[line].front().line;
     return line + 1;
 }
 
-void ErrorEngine::printError(int line, int column, const std::string& errorType, const std::string& message, const std::string& hint) {
+const std::vector<std::string>* ErrorEngine::sourceOf(const std::string& file) const {
+    if (file.empty()) return nullptr;
+    auto cached = sources.find(file);
+    if (cached == sources.end()) {
+        std::vector<std::string> lines;
+        std::ifstream input(file);
+        for (std::string text; std::getline(input, text);) {
+            if (!text.empty() && text.back() == '\r') text.pop_back();
+            lines.push_back(text);
+        }
+        cached = sources.emplace(file, std::move(lines)).first;
+    }
+    return cached->second.empty() ? nullptr : &cached->second;
+}
+
+Diagnostic ErrorEngine::fromNode(int line, int column) const {
+    if (!tokens || line < 0 || line >= static_cast<int>(tokens->size())) {
+        Diagnostic diagnostic;
+        diagnostic.file = mainFile;
+        return diagnostic;
+    }
+    const std::string file = files && line < static_cast<int>(files->size()) ? (*files)[line] : mainFile;
+    return locate(file, (*tokens)[line], column);
+}
+
+Diagnostic ErrorEngine::locate(const std::string& file, const std::vector<Token>& lineTokens, int tokenIndex) const {
+    Diagnostic diagnostic;
+    diagnostic.file = file;
+    if (lineTokens.empty()) return diagnostic;
+    diagnostic.line = lineTokens.front().line;
+    for (const auto& token : lineTokens) diagnostic.fallbackSource += token.value + " ";
+
+    // Колонки лексера неточные: ищем токены по порядку в настоящей строке файла
+    const auto* source = sourceOf(file);
+    if (!source || diagnostic.line < 1 || diagnostic.line > static_cast<int>(source->size())) {
+        // REPL: строки файла нет, подчёркиваем токен в склеенной строке
+        int position = 0;
+        for (int i = 0; i < static_cast<int>(lineTokens.size()); ++i) {
+            if (i == tokenIndex) { diagnostic.column = position; diagnostic.width = static_cast<int>(lineTokens[i].value.size()); }
+            position += static_cast<int>(lineTokens[i].value.size()) + 1;
+        }
+        return diagnostic;
+    }
+    const std::string& text = (*source)[diagnostic.line - 1];
+    std::vector<int> starts, widths;
+    size_t position = 0;
+    for (const auto& token : lineTokens) {
+        // Кусок многострочной строки в файле записан с \\ впереди: подчёркиваем вместе с ним
+        const std::string needle = token.type == TokenType::LineString ? "\\\\" + token.value : token.value;
+        const size_t found = text.find(needle, position);
+        if (found == std::string::npos) break;
+        starts.push_back(static_cast<int>(found));
+        widths.push_back(static_cast<int>(needle.size()));
+        position = found + needle.size();
+    }
+
+    if (tokenIndex >= static_cast<int>(lineTokens.size()) && !starts.empty() && starts.size() == lineTokens.size()) {
+        // Узел записал место после своего последнего токена: показываем конец строки
+        diagnostic.column = starts.back() + widths.back();
+        return diagnostic;
+    }
+    if (tokenIndex < 0 || tokenIndex >= static_cast<int>(starts.size())) return diagnostic;
+
+    // Звено .name записывает место точки: подчёркиваем имя за ней
+    if (lineTokens[tokenIndex].type == TokenType::Dot && tokenIndex + 1 < static_cast<int>(starts.size())) ++tokenIndex;
+    diagnostic.column = starts[tokenIndex];
+    int last = tokenIndex;
+    // Место это первый токен строки после отступа: ошибка про весь оператор, подчёркиваем его до конца
+    int first = 0;
+    while (first < static_cast<int>(lineTokens.size()) && lineTokens[first].type == TokenType::Pipe) ++first;
+    if (tokenIndex == first && starts.size() == lineTokens.size()) last = static_cast<int>(lineTokens.size()) - 1;
+    // f(...) подчёркивается целиком, до парной скобки
+    else if (lineTokens[tokenIndex].type == TokenType::Identifier && tokenIndex + 1 < static_cast<int>(lineTokens.size())
+        && lineTokens[tokenIndex + 1].type == TokenType::LeftParen) {
+        int depth = 0;
+        for (int i = tokenIndex + 1; i < static_cast<int>(starts.size()); ++i) {
+            if (lineTokens[i].type == TokenType::LeftParen) ++depth;
+            else if (lineTokens[i].type == TokenType::RightParen && --depth == 0) { last = i; break; }
+        }
+    }
+    diagnostic.width = starts[last] + widths[last] - diagnostic.column;
+    return diagnostic;
+}
+
+// Путь для вывода: от текущей папки, если файл в ней, иначе как есть
+static std::string displayPath(const std::string& file) {
+    std::error_code error;
+    const auto relative = std::filesystem::proximate(file, error);
+    if (error || relative.empty()) return file;
+    const std::string text = relative.generic_string();
+    return text.starts_with("..") ? file : text;
+}
+
+void ErrorEngine::print(const Diagnostic& diagnostic) {
     ui::pipelineStop();
-    std::cerr << ui::style(stderr, ui::RED) << ui::style(stderr, ui::BOLD) << errorType << ui::style(stderr, ui::RESET)
-              << ui::style(stderr, ui::DIM) << " [line " << displayLine(line) << ", column " << column + 1 << "]" << ui::style(stderr, ui::RESET)
-              << ": " << message << std::endl;
+    const bool isError = diagnostic.kind != "warning";
+    const std::string kindColor = ui::style(stderr, ui::BOLD) + ui::style(stderr, isError ? ui::RED : ui::YELLOW);
+    const std::string reset = ui::style(stderr, ui::RESET);
+    const std::string dim = ui::style(stderr, ui::DIM);
+    const std::string accent = ui::style(stderr, ui::ACCENT);
+    const std::string bold = ui::style(stderr, ui::BOLD);
 
-    if (sourceLines && sourceLines->size() > 0) {
-        printSourceLine(line, column);
+    std::cerr << kindColor << diagnostic.kind << reset << bold << ": " << diagnostic.message << reset << "\n";
+
+    // Текст строки: из файла, а в REPL склеенный из токенов
+    std::string code;
+    if (const auto* source = sourceOf(diagnostic.file); source && diagnostic.line >= 1 && diagnostic.line <= static_cast<int>(source->size()))
+        code = (*source)[diagnostic.line - 1];
+    else
+        code = diagnostic.fallbackSource;
+    for (char& c : code) if (c == '\t') c = ' ';
+
+    const std::string number = diagnostic.line > 0 ? std::to_string(diagnostic.line) : "";
+    const std::string gutter(number.size() + 1, ' ');
+
+    if (diagnostic.line > 0) {
+        std::cerr << gutter << accent << "--> " << reset;
+        if (!diagnostic.file.empty()) std::cerr << displayPath(diagnostic.file) << ":" << diagnostic.line;
+        else std::cerr << "line " << diagnostic.line;
+        if (diagnostic.column >= 0) std::cerr << ":" << diagnostic.column + 1;
+        std::cerr << "\n";
     }
 
-    if (!hint.empty()) {
-        std::cerr << ui::style(stderr, ui::ACCENT) << "    Hint: " << hint << ui::style(stderr, ui::RESET) << std::endl;
-    }
-    throw std::runtime_error("");
-}
-
-void ErrorEngine::printSourceLine(int line, int column) {
-    // Сначала проверяем, что указатель не NULL
-    if (!sourceLines) {
-        std::cerr << "    (Can't reach source code)" << std::endl;
-        return;
+    if (diagnostic.line > 0 && !code.empty()) {
+        std::cerr << gutter << dim << "│" << reset << "\n";
+        std::cerr << dim << number << " │ " << reset << code << "\n";
+        if (diagnostic.column >= 0) {
+            const int width = std::max(1, std::min(diagnostic.width, static_cast<int>(code.size()) - diagnostic.column));
+            std::cerr << gutter << dim << "│ " << reset << std::string(diagnostic.column, ' ')
+                      << kindColor << std::string(width, '^') << reset << "\n";
+        }
     }
 
-    int lineCount = static_cast<int>(sourceLines->size());
-
-    // Проверяем границы перед доступом к sourceLines
-    if (line >= 0 && line < lineCount) {
-        // Лямбда теперь возвращает пару: очищенную строку и количество удаленных символов
-        auto removeLeadingPipesAndSpaces = [](const std::string& line) -> std::pair<std::string, size_t> {
-            size_t startPos = 0;
-            while (startPos < line.length() && (line[startPos] == '|' || std::isspace(static_cast<unsigned char>(line[startPos])))) {
-                startPos++;
-            }
-            return {line.substr(startPos), startPos};
-        };
-
-        const std::string& originalLine = (*sourceLines)[line];
-        auto [codeLine, removedCharsCount] = removeLeadingPipesAndSpaces(originalLine);
-
-        // Вывод номера строки и самой строки
-        std::cerr << std::setw(5) << displayLine(line) << " | " << codeLine << std::endl;
-        // Вывод указателя (передаем очищенную строку, исходную колонку и кол-во удаленных символов)
-        std::cerr << std::setw(5) << "" << " | " << ui::style(stderr, ui::RED) << generatePointer(codeLine, column, removedCharsCount) << ui::style(stderr, ui::RESET) << std::endl;
-    } else {
-        std::cerr << "    (Can't reach source code at line " << line + 1 << ")" << std::endl;
+    if (!diagnostic.hint.empty()) {
+        std::cerr << gutter << ui::style(stderr, ui::CYAN) << bold << "= hint: " << reset << diagnostic.hint << "\n";
     }
-}
-
-std::string ErrorEngine::generatePointer(const std::string& cleanedLine, int originalColumn, int removedCharsCount) {
-    // Корректируем колонку для очищенной строки
-    int adjustedColumn = originalColumn - removedCharsCount;
-
-    // Проверка, что скорректированная колонка находится в пределах очищенной строки
-    if (adjustedColumn < 0 || adjustedColumn >= static_cast<int>(cleanedLine.length())) {
-         // Если колонка вне пределов, возвращаем старый указатель '^' на исходной позиции (или пустую строку)
-         if (originalColumn >= 0) {
-             return std::string(originalColumn, ' ') + '^'; // Используем исходную колонку для '^'
-         }
-         return "";
-    }
-
-    // Находим начало слова (двигаемся влево от adjustedColumn)
-    int wordStart = adjustedColumn;
-    while (wordStart > 0 && !std::isspace(static_cast<unsigned char>(cleanedLine[wordStart - 1]))) {
-        wordStart--;
-    }
-
-    // Находим конец слова (двигаемся вправо от adjustedColumn)
-    int wordEnd = adjustedColumn;
-    while (wordEnd < static_cast<int>(cleanedLine.length()) - 1 && !std::isspace(static_cast<unsigned char>(cleanedLine[wordEnd + 1]))) {
-        wordEnd++;
-    }
-
-    // Рассчитываем длину выделения
-    int highlightLength = wordEnd - wordStart + 1;
-    if (highlightLength <= 0) { // Защита
-         if (originalColumn >= 0) {
-             return std::string(originalColumn, ' ') + '^';
-         }
-         return "";
-    }
-
-    // Генерируем строку с пробелами и символами '~'
-    return std::string(wordStart, ' ') + std::string(highlightLength, '~');
+    std::cerr.flush();
 }

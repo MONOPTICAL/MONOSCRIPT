@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 
 struct CLIOptions {
     bool showTokens = false;
@@ -8,11 +9,13 @@ struct CLIOptions {
     bool runJIT = false; // LLVM JIT
     bool offOptimization = false; // LLVM Optimization
     bool compileExecutable = false; // LLVM Compile
+    bool testMode = false; // ms test FILE: запускает @test функции вместо main
     bool runTests = false; // Тесты фронтенда, inputFile тогда работает как фильтр по имени
     bool verbose = false; // Подробный вывод тестов
     bool showTimings = false; // Сколько заняла каждая стадия компилятора
     std::string ExecutableFile;
     std::string inputFile;
+    std::vector<std::string> programArgs; // Всё после файла программы: ms run app.ms a b -> os.args() = [a, b]
 };
 
 void printHelp(const char* programName);

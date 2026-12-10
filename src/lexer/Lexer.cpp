@@ -1,3 +1,4 @@
+#include "../errors/headers/ErrorEngine.h"
 #include "headers/Lexer.h"
 #include "iostream"
 
@@ -9,6 +10,7 @@ Lexer::Lexer(const std::string &sourceCode)
     this->currentTokenType = TokenType::None;
     this->currentTokenValue = "";
     this->isStringnotFinished = false;
+    this->isCharNotFinished = false;
     this->isInMultilineComment = false;
 }
 
@@ -58,6 +60,21 @@ void Lexer::tokenize()
                     resetValues();
                 }
                 continue;
+            }
+            // \\ вне строки: остаток строки файла это кусок многострочного литерала, как есть, без экранирования
+            else if (y == '\\' && peek(1) == '\\')
+            {
+                if (currentTokenValue != "")
+                {
+                    TokenType keyword = IsKeyword(currentTokenValue);
+                    keyword == TokenType::Identifier ? addToken(currentTokenType, currentTokenValue) : addToken(keyword, currentTokenValue);
+                    resetValues();
+                }
+                std::string text = x.substr(currentIndex + 2);
+                if (!text.empty() && text.back() == '\r') text.pop_back();
+                currentTokens.push_back(Token{TokenType::LineString, text, currentLine, currentIndex});
+                resetValues();
+                break;
             }
             else if (y == '\'' && currentTokenType != TokenType::String)
             {
@@ -196,7 +213,7 @@ void Lexer::tokenize()
 
                 // Склеиваем только настоящие пары, иначе x=-1 станет оператором =-
                 static const std::vector<std::string> operatorPairs = {
-                    "==", "!=", "<=", ">=", "^=", "**", "//", "/*", "->", ">>"
+                    "==", "!=", "<=", ">=", "^=", "**", "//", "/*", "->", ">>", "+=", "-=", "*=", "/=", "%="
                 };
                 if (std::find(operatorPairs.begin(), operatorPairs.end(), currentTokenValue) == operatorPairs.end())
                 {
@@ -266,14 +283,14 @@ void Lexer::tokenize()
             resetValues();
         }
         if (isCharNotFinished)
-            throw std::runtime_error("Lexer Error: char literal is not closed: " + currentTokenValue);
+            fail("Char literal is not closed: " + currentTokenValue, "close it with ': 'a'");
         if(currentTokenType != TokenType::None)
             if (currentTokenType == TokenType::Identifier)
                 addToken(IsKeyword(currentTokenValue), currentTokenValue); // Add the token to the current line
             else 
                 addToken(currentTokenType, currentTokenValue); // Add the last token of the line to the current line
         if (isStringnotFinished)
-            throw std::runtime_error("Tokenizer Error: String not finished properly at line " + std::to_string(currentLine));
+            fail("String is not closed", "close it with \" on the same line");
         allTokens.push_back(currentTokens); // Add the current line tokens to the allTokens vector
         currentTokens.clear(); // Clear the current tokens for the next line
         currentIndex = -1; // Reset the current index for the next line
@@ -309,6 +326,8 @@ void Lexer::printTokens()
 void Lexer::addToken(TokenType type, const std::string &value)
 {
     std::string trimmed = ParsingFunctions::trim(value); // for safety reasons
+    if (trimmed.empty())
+        return;
     char first = trimmed[0]; if(first-0 < 33) return; // ёбанный компилятор сука
     //IC(trimmed);
     Token token = {type, trimmed, currentLine, currentIndex};
@@ -362,6 +381,7 @@ TokenType Lexer::IsKeyword(const std::string &value) const
         "or", // Logical OR
         "else",  // Else statement
         "attempt", "panic",
+        "namespace",
         "while",  // While loop
         "for",  // For loop
         "return", // Return statement
@@ -373,6 +393,7 @@ TokenType Lexer::IsKeyword(const std::string &value) const
         "use", // Import module
         "const", // Constant declaration
         "in", // In operator for iteration
+        "band", "bor", "xor", "shl", "shr", "bnot", // Битовые операции словами, как and и or: | уже занят отступом
         "is", // Type check operator
         "final", // Final keyword for initialization
         "public", // Public access modifier
@@ -383,7 +404,7 @@ TokenType Lexer::IsKeyword(const std::string &value) const
     }; 
 
     std::vector<std::string> builtinTypes = {
-        "i1", "i8", "i16","i32", "i64", "string", "void", "array", "map", "float", "f64", "char", "struct", "func"
+        "i1", "i8", "i16","i32", "i64", "u8", "u16", "u32", "u64", "string", "void", "array", "map", "float", "f64", "char", "struct", "func"
     };
 
     std::vector<std::string> labels = {
@@ -423,7 +444,7 @@ std::optional<char> Lexer::peek(int offset) const
     {
         return sourceCode[currentLine-1][currentIndex+offset];
     }
-    return NULL;
+    return std::nullopt;
 }
 
 void Lexer::resetValues()
@@ -443,4 +464,20 @@ void Lexer::removeEmpty()
     );
     // Сделано так а не .erase(remove(.begin(), .end(), std::vector<Token>()))
     // Для будущего а то вдруг, хуй знает
+}
+void Lexer::fail(const std::string& message, const std::string& hint) const
+{
+    Diagnostic diagnostic;
+    diagnostic.message = message;
+    diagnostic.hint = hint;
+    diagnostic.file = sourcePath;
+    diagnostic.line = currentLine;
+    if (currentLine >= 1 && currentLine <= static_cast<int>(sourceCode.size())) {
+        const std::string& text = sourceCode[currentLine - 1];
+        diagnostic.fallbackSource = text;
+        // Незакрытый литерал начинается с последней кавычки строки
+        const size_t quote = text.find_last_of("\"'");
+        if (quote != std::string::npos) { diagnostic.column = static_cast<int>(quote); diagnostic.width = static_cast<int>(text.size() - quote); }
+    }
+    ErrorEngine::getInstance().fail(diagnostic);
 }

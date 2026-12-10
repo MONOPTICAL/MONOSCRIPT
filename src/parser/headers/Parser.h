@@ -8,19 +8,31 @@
 #include <optional>
 #include <algorithm>
 
+// x += e парсер разворачивает в x = x + (e), поэтому работают и числа, и строки, и operator+ у структур
+inline bool isCompoundAssignment(const std::string& op) {
+    return op.size() == 2 && op[1] == '=' && std::string_view("+-*/%").find(op[0]) != std::string_view::npos;
+}
+
 class Parser {
 public:
-    Parser(const std::vector<std::vector<Token>>& tokens, std::string module) : 
-    moduleName(module), lines(tokens), lineIndex(0), tokenIndex(0)
+    // startLine: строки до него принадлежат другим файлам. Номер строки в узлах тогда общий для всех модулей, как в ErrorEngine
+    // foreign: не главный файл программы, паника внутри берёт строку места вызова
+    Parser(const std::vector<std::vector<Token>>& tokens, std::string module, int startLine = 0, bool foreign = false) : 
+    lines(tokens), moduleName(module), foreign(foreign), lineIndex(startLine), tokenIndex(0)
     {
+        if (module.ends_with(".ms")) sourcePath = module; // Главный файл парсер получает по пути
         this->currentNode = nullptr;
     };
 
     std::shared_ptr<ProgramNode> parse();
+    std::string sourcePath; // Файл для сообщений об ошибках: главный файл или модуль, пустой в REPL
+    std::string namespaceName; // Имя namespace, тело которого сейчас разбирается: enum внутри получает полное имя ns.Kind
 
 private:
     std::vector<std::vector<Token>> lines; // вектор токенов
     std::string moduleName; // имя модуля
+    bool foreign = false;
+    bool isLibrary() const { return foreign; }
     int lineIndex; // индекс текущей строки токенов
     int tokenIndex; // индекс текущего токена в строке
     int currentIndent; // текущий уровень отступа
@@ -33,13 +45,17 @@ private:
     Token current(); // возвращает текущий токен
     Token advance(); // переходит к следующему токену
     Token peek(); // возвращает следующий токен без перехода к нему
+    bool isLambdaHeader(); // На [: за парной ] идёт (, как в [Point](): лямбда, а не литерал массива
+    bool lineStringFollows();                   // Строка кончилась, а следующая начинается с \\: литерал продолжает выражение
+    std::shared_ptr<ASTNode> parseLineString(); // Подряд идущие строки \\текст, склеенные через перевод строки
     bool nextLine(); // переходит к следующей строке токенов
     bool match(TokenType type); // проверяет, совпадает ли текущий токен с заданным типом
                                 // и если да, переходит к следующему токену
     bool check(TokenType type); // проверяет, является ли текущий токен заданного типа
                                 // и если да, возвращает true, без перехода к следующему токену
     // парсеры
-    std::shared_ptr<ASTNode> parseStatement();
+    std::shared_ptr<ASTNode> parseStatement(); // Ставит узлу место его начала: ошибка подчёркивает строку оператора
+    std::shared_ptr<ASTNode> parseStatementBody();
     std::shared_ptr<ASTNode> parseExpression();
     std::shared_ptr<FunctionNode> parseFunction();
     std::shared_ptr<BlockNode> parseBlock(int);
@@ -52,6 +68,8 @@ private:
     std::shared_ptr<ASTNode> parseReturn();
     std::shared_ptr<ASTNode> parseCall();
     std::shared_ptr<ASTNode> parseStruct();
+    std::shared_ptr<ASTNode> parseNamespace();
+    std::shared_ptr<ASTNode> parseEnum();
 
     std::shared_ptr<ASTNode> parseUse();
 
@@ -95,7 +113,8 @@ return [expression]
     std::shared_ptr<ASTNode> parseBinary(int precedence = 0);
     std::shared_ptr<ASTNode> parseUnary();
     std::shared_ptr<ASTNode> parsePostfix(std::shared_ptr<ASTNode> expression);
-    std::shared_ptr<ASTNode> parsePrimary();
+    std::shared_ptr<ASTNode> parsePrimary(); // Ставит узлу место его первого токена, а не токена после него
+    std::shared_ptr<ASTNode> parsePrimaryBody();
     std::shared_ptr<ASTNode> parseMemberExpression();
     std::shared_ptr<ASTNode> parseAccessChain(std::shared_ptr<AccessExpression> root);
     

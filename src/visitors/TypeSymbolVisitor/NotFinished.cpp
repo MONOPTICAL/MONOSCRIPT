@@ -9,7 +9,50 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
     lastAccessResultField = false;
     std::shared_ptr<TypeNode> currentType = nullptr;
     std::shared_ptr<StructNode> currentStructDef = nullptr;
+    std::shared_ptr<NamespaceNode> currentNamespaceDef = nullptr;       
     auto currentLink = node.shared_from_this();
+
+    if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node.expression)) {
+        resolveNamespaceVariable(idNode->name);
+        // Kind.Null внутри [namespace]json это json.Kind.Null, даже если есть глобальный Kind: ближний важнее.
+        // У метода и структуры свой контекст, namespace ищем во внешних
+        if (!contexts.back().variables.count(idNode->name))
+            for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
+                if (!it->currentNamespace.empty()) {
+                    if (registry.findNamespace(it->currentNamespace + "." + idNode->name))
+                        idNode->name = it->currentNamespace + "." + idNode->name;
+                    break;
+                }
+    }
+
+    // math.f(1) сворачивается в вызов функции math.f, Xyi.x в переменную Xyi.x.
+    // json.Kind.Null сворачивается дважды: json.Kind тоже namespace
+    while (true)
+    if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node.expression);
+        idNode && !contexts.back().variables.count(idNode->name) && registry.findNamespace(idNode->name)) {
+        auto next = std::dynamic_pointer_cast<AccessExpression>(node.nextAccess);
+        auto call = next ? std::dynamic_pointer_cast<CallNode>(next->expression) : nullptr;
+        auto variable = next ? std::dynamic_pointer_cast<IdentifierNode>(next->expression) : nullptr;
+        if (!call && !variable) {
+            LogError("Only functions and variables can be accessed through namespace '" + idNode->name + "'", node.shared_from_this());
+            return;
+        }
+        if (call) call->callee = idNode->name + "." + call->callee;
+        else variable->name = idNode->name + "." + variable->name;
+        node.baseName = call ? call->callee : variable->name;
+        node.expression = next->expression;
+        node.memberName = next->memberName;
+        node.notation = next->notation;
+        node.nextAccess = next->nextAccess;
+        if (!node.nextAccess) {
+            node.expression->accept(*this);
+            node.inferredType = node.expression->inferredType;
+            return;
+        }
+        if (variable && registry.findNamespace(variable->name)) continue;
+        break;
+    }
+    else break;
 
     if (node.expression) {
         if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node.expression)) {
@@ -22,6 +65,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                 }
             } else {
                 currentStructDef = registry.findStruct(idNode->name);
+                currentNamespaceDef = registry.findNamespace(idNode->name);
             }
         } else { 
             node.expression->accept(*this);
@@ -31,6 +75,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
 
     if (currentType) {
         currentStructDef = registry.findStruct(currentType->toString());
+        currentNamespaceDef = registry.findNamespace(currentType->toString());
     }
 
     if (!currentType && !currentStructDef) {
@@ -98,19 +143,36 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                 [&](const auto& stmt) {
                     if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(stmt)) return var->name == accessNode->memberName;
                     if (auto str = std::dynamic_pointer_cast<StructNode>(stmt)) return str->name == accessNode->memberName;
-                    if (auto method = std::dynamic_pointer_cast<FunctionNode>(stmt)) return method->name == accessNode->memberName;
+                    if (auto method = std::dynamic_pointer_cast<FunctionNode>(stmt))
+                        return method->name == accessNode->memberName || method->name.starts_with(accessNode->memberName + "(");
                     return false;
                 });
 
             if (fieldIt == body->statements.end()) {
-                LogError("Field '" + accessNode->memberName + "' not found in struct '" + currentStructDef->name + "'.", accessNode);
+                LogError("Field '" + accessNode->memberName + "' not found in struct '" + currentStructDef->name + "'",
+                         accessNode->nextAccess ? accessNode->nextAccess : accessNode, hintField(accessNode->memberName, currentStructDef));
                 return;
             }
 
             auto memberLink = std::dynamic_pointer_cast<AccessExpression>(accessNode->nextAccess);
             auto call = memberLink ? std::dynamic_pointer_cast<CallNode>(memberLink->expression) : nullptr;
             auto method = std::dynamic_pointer_cast<FunctionNode>(*fieldIt);
-            if (call && !method)
+            // Перегруженный метод: выбираем по типам аргументов, как функцию
+            if (method && call && method->name != accessNode->memberName) {
+                std::vector<std::shared_ptr<TypeNode>> argTypes;
+                for (const auto& argument : call->arguments) {
+                    argument->accept(*this);
+                    argTypes.push_back(argument->implicitCastTo ? argument->implicitCastTo : argument->inferredType);
+                }
+                auto candidates = findMethods(currentStructDef, accessNode->memberName);
+                const std::string chosen = resolveOverload(currentStructDef->name + "." + accessNode->memberName, candidates, *call, argTypes, 1);
+                for (const auto& candidate : candidates) if (candidate->name == chosen) method = candidate;
+            }
+            if (method && call) call->callee = method->name;
+            auto fieldVar = std::dynamic_pointer_cast<VariableAssignNode>(*fieldIt);
+            auto fieldFunc = fieldVar ? std::dynamic_pointer_cast<GenericTypeNode>(fieldVar->type) : nullptr;
+            if (fieldFunc && fieldFunc->baseName != "func") fieldFunc = nullptr;
+            if (call && !method && !fieldFunc)
                 LogError("'" + accessNode->memberName + "' is a field of struct '" + currentStructDef->name + "', not a method", accessNode);
             if (method && !call)
                 LogError("Method '" + accessNode->memberName + "' of struct '" + currentStructDef->name + "' must be called with ()", accessNode);
@@ -142,6 +204,23 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
 
                 currentType = method->returnType;
                 currentStructDef = registry.findStruct(currentType->toString());
+                memberLink->inferredType = currentType;
+            }
+            else if (call && fieldFunc) {
+                // h.run(4): вызов значения func из поля, как f(4) у переменной
+                if (checkLabels("@pure"))
+                    LogError("Pure function cannot call func field " + structName + "." + accessNode->memberName + ": it may have side effects", accessNode);
+                std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters;
+                for (size_t i = 0; i + 1 < fieldFunc->typeParameters.size(); i++) parameters.push_back({fieldFunc->typeParameters[i], ""});
+                const std::string fieldName = structName + "." + accessNode->memberName;
+                if (call->arguments.size() != parameters.size())
+                    LogError("Field " + fieldName + " expects " + std::to_string(parameters.size()) + " arguments, got " + std::to_string(call->arguments.size()), accessNode);
+                for (const auto& argument : call->arguments) argument->accept(*this);
+                checkCallArguments(call->arguments, parameters, 0, "Field " + fieldName);
+                call->functionValueType = fieldFunc;
+                currentType = fieldFunc->typeParameters.back();
+                currentStructDef = registry.findStruct(currentType->toString());
+                call->inferredType = currentType;
                 memberLink->inferredType = currentType;
             }
             else if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(*fieldIt)) {
@@ -323,6 +402,13 @@ void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
     }
 
     access->accept(*this);
+    // m.x = 6: после свёртки namespace цель это сама переменная, и константу так не поменять
+    if (auto target = std::dynamic_pointer_cast<IdentifierNode>(access->expression); target && !access->nextAccess) {
+        auto it = contexts.back().variables.find(target->name);
+        if (it != contexts.back().variables.end())
+            if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(it->second); var && var->isConst)
+                LogError("Cannot reassign constant variable: " + target->name, node.shared_from_this());
+    }
     checkPureAlias(access->expression);
     auto targetType = access->inferredType;
     if (!targetType)

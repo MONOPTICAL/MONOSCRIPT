@@ -2,15 +2,17 @@
 #include "../lexer/headers/Lexer.h"
 #include "../parser/headers/Parser.h"
 #include "../linker/headers/Linker.h"
+#include "../loader/headers/loader.h"
 #include "../includes/ASTDebugger.hpp"
 #include "../errors/headers/ErrorEngine.h"
 #include "headers/ui.h"
 #include <iostream>
 #include <filesystem>
 
-std::vector<std::vector<Token>> tokenizeSource(const std::string& sourceCode, bool showTokens) {
+std::vector<std::vector<Token>> tokenizeSource(const std::string& sourceCode, bool showTokens, const std::string& path) {
     ui::stage("Lexer: splitting the source into tokens");
     Lexer lexer(sourceCode);
+    lexer.sourcePath = path;
     lexer.tokenize();
     
     if (showTokens) {
@@ -33,10 +35,12 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
 
     ui::stage("Linker: resolving modules and imports");
     
-    Linker linker(STDLIB_MS_PATH);
+    Linker linker(loader::findStdDir());
+    linker.setMainTokens(tokens, inputFile);
     
     // Добавляем основной модуль
-    if (!linker.addModule(std::filesystem::path(inputFile).stem().string(), inputFile, program)) {
+    const std::string mainModule = std::filesystem::path(inputFile).stem().string();
+    if (!linker.addModule(mainModule, inputFile, program)) {
         throw std::runtime_error("Could not add the module");
     }
     
@@ -65,6 +69,7 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
             for (const auto& node : module.ast->body) {
                 // Добавляем метку модуля в объединенный AST
                 auto newModuleMark = std::make_shared<ModuleMark>(module.path);
+                newModuleMark->foreign = name != mainModule;
                 combinedAST->body.push_back(newModuleMark);
 
                 // Импорты тоже оставляем: по ним семантика решает, что видно этому модулю
@@ -84,30 +89,10 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
     }
 
     
-    // Инициализация ErrorEngine
-    std::vector<std::string>* sourceFromTokens = new std::vector<std::string>();
-    std::vector<int>* lineNumbers = new std::vector<int>();
-    for (const auto& tokenList : tokens) {
-        std::string sourceLine;
-        for (const auto& token : tokenList) {
-            sourceLine += token.value + " ";
-        }
-        sourceFromTokens->push_back(sourceLine);
-        lineNumbers->push_back(tokenList.front().line);
-    }
-
-#if DEBUG
-    // Выводим для дебага
-    std::cout << "\n--- Исходный код из токенов ---\n";
-    int lineNumber = 0;
-    for (const auto& line : *sourceFromTokens) {
-        std::cout << "#" << lineNumber << " " <<  line << "\n";
-        lineNumber++;
-    }
-    std::cout << "--- Конец исходного кода из токенов ---\n";
-#endif
-
-    ErrorEngine::getInstance().initialize(*sourceFromTokens, *lineNumbers);
+    // Ошибки ищут файл и строку по общей таблице токенов: главный файл, за ним модули
+    auto* allTokens = new std::vector<std::vector<Token>>(linker.getTokens());
+    auto* lineFiles = new std::vector<std::string>(linker.getTokenFiles());
+    ErrorEngine::getInstance().initialize(*allTokens, *lineFiles, inputFile);
 
     return combinedAST;
 }

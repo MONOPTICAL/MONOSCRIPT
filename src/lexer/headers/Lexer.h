@@ -15,7 +15,9 @@ class Lexer
 {
 public:
     Lexer(const std::string& sourceCode);
+    std::string sourcePath; // Файл для сообщений об ошибках, пустой в REPL
     void tokenize();
+    [[noreturn]] void fail(const std::string& message, const std::string& hint) const; // Ошибка в текущей строке
     void printTokens();
     const std::vector<std::vector<Token>>& getTokens() const; // Returns a vector of vectors of tokens
     /* Token Vector:

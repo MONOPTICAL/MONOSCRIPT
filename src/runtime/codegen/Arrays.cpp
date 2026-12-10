@@ -6,6 +6,28 @@ llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node)
 
 namespace Arrays
 {
+    llvm::Value* emitClosureCall(CodeGenContext& context, llvm::Value* closure, const std::shared_ptr<TypeNode>& funcType,
+                                 const std::vector<std::shared_ptr<ASTNode>>& arguments)
+    {
+        auto type = std::dynamic_pointer_cast<GenericTypeNode>(funcType);
+        std::vector<llvm::Type*> parameterTypes;
+        std::vector<llvm::Value*> values;
+        for (size_t i = 0; i + 1 < type->typeParameters.size(); i++) {
+            parameterTypes.push_back(context.getLLVMType(type->typeParameters[i], context.TheContext));
+            values.push_back(emitValue(context, arguments[i], type->typeParameters[i]));
+        }
+        llvm::Type* returnType = context.getLLVMType(type->typeParameters.back(), context.TheContext);
+        // Сам объект замыкания идёт функции скрытым аргументом перед контекстом паники
+        llvm::Value* target = context.Builder.CreateLoad(context.Builder.getPtrTy(), closure, "function");
+        parameterTypes.push_back(context.Builder.getPtrTy());
+        values.push_back(closure);
+        parameterTypes.push_back(context.Builder.getPtrTy());
+        values.push_back(context.PanicContext);
+        llvm::Value* call = context.Builder.CreateCall(llvm::FunctionType::get(returnType, parameterTypes, false), target, values);
+        context.checkPanic();
+        return returnType->isVoidTy() ? nullptr : call;
+    }
+
     bool isLiteral(const std::shared_ptr<ASTNode>& expression)
     {
         if (std::dynamic_pointer_cast<BlockNode>(expression)) return true;
@@ -26,8 +48,8 @@ namespace Arrays
             throw std::runtime_error("Codegen Error: could not generate a collection element");
 
         value = TypeConversions::loadValueIfPointer(context, value);
-        value = TypeConversions::applyImplicitCast(context, value, expression->implicitCastTo);
-        return TypeConversions::convertValueToType(context, value, context.getLLVMType(type, context.TheContext));
+        value = TypeConversions::applyImplicitCast(context, value, expression->implicitCastTo, "", TypeConversions::isUnsignedNode(expression));
+        return TypeConversions::convertNodeValue(context, value, context.getLLVMType(type, context.TheContext), expression, type);
     }
 
     llvm::Value* emitLiteral(CodeGenContext& context, const std::shared_ptr<ASTNode>& literal, const std::shared_ptr<TypeNode>& arrayType)
@@ -107,7 +129,7 @@ namespace Arrays
                     llvm::Value* error = context.Builder.CreateLoad(context.Builder.getPtrTy(), context.Builder.CreateStructGEP(layout, base, 2), "error");
                     llvm::Function* panic = context.getOrDeclareFunction("ms_panic_result",
                         llvm::FunctionType::get(context.Builder.getVoidTy(), {context.Builder.getPtrTy(), context.Builder.getInt32Ty()}, false));
-                    context.Builder.CreateCall(panic, {error, context.Builder.getInt32(ErrorEngine::getInstance().displayLine(next->line)), context.PanicContext});
+                    context.Builder.CreateCall(panic, {error, context.Builder.getInt32(context.sourceLine(next->line)), context.PanicContext});
                     context.propagatePanic();
 
                     context.Builder.SetInsertPoint(okBlock);
@@ -126,17 +148,20 @@ namespace Arrays
             } else if (link->notation == "[]" && currentType && currentType->toString() == "string") {
                 next->expression->accept(codeGen);
                 llvm::Value* index = TypeConversions::loadValueIfPointer(context, codeGen.getResult());
-                index = TypeConversions::applyImplicitCast(context, index, next->expression->implicitCastTo);
-                llvm::Value* wideIndex = index->getType()->isIntegerTy(1)
+                index = TypeConversions::applyImplicitCast(context, index, next->expression->implicitCastTo, "", TypeConversions::isUnsignedNode(next->expression));
+                llvm::Value* wideIndex = index->getType()->isIntegerTy(1) || TypeConversions::isUnsignedNode(next->expression)
                     ? context.Builder.CreateZExt(index, context.Builder.getInt64Ty(), "index")
                     : context.Builder.CreateSExt(index, context.Builder.getInt64Ty(), "index");
                 elementPtr = context.emitCall(context.getOrDeclareFunction("ms_str_at",
                     llvm::FunctionType::get(context.Builder.getPtrTy(), {context.Builder.getPtrTy(), context.Builder.getInt64Ty(), context.Builder.getInt32Ty()}, false)),
-                    {base, wideIndex, context.Builder.getInt32(ErrorEngine::getInstance().displayLine(next->line))}, "char_ptr");
+                    {base, wideIndex, context.Builder.getInt32(context.sourceLine(next->line))}, "char_ptr");
             } else if (link->notation == "[]") {
                 next->expression->accept(codeGen);
                 llvm::Value* index = TypeConversions::loadValueIfPointer(context, codeGen.getResult());
-                index = TypeConversions::applyImplicitCast(context, index, next->expression->implicitCastTo);
+                index = TypeConversions::applyImplicitCast(context, index, next->expression->implicitCastTo, "", TypeConversions::isUnsignedNode(next->expression));
+                // Индекс без знака расширяем нулями сами: getArrayElementPtr расширяет со знаком
+                if (TypeConversions::isUnsignedNode(next->expression) && !next->expression->implicitCastTo && !index->getType()->isIntegerTy(64))
+                    index = context.Builder.CreateZExt(index, context.Builder.getInt64Ty(), "uindex");
                 elementPtr = context.getArrayElementPtr(base, elementType, index, next->line);
             } else {
                 auto layout = currentType ? context.Structs.find(currentType->toString()) : context.Structs.end();
@@ -145,6 +170,22 @@ namespace Arrays
 
                 // Вызов метода: результат кладём во временную ячейку, чтобы цепочка шла дальше как обычно
                 if (auto call = std::dynamic_pointer_cast<CallNode>(next->expression)) {
+                    // h.run(4): run это поле типа func, зовём лежащее в нём замыкание
+                    if (call->functionValueType) {
+                        llvm::Value* field = context.Builder.CreateStructGEP(layout->second.type, base, layout->second.fieldIndex.at(call->callee), call->callee);
+                        llvm::Value* closure = context.Builder.CreateLoad(context.Builder.getPtrTy(), field, "closure");
+                        llvm::Value* returned = emitClosureCall(context, closure, call->functionValueType, call->arguments);
+                        if (!returned) {
+                            elementPtr = nullptr;
+                            isVoidCall = true;
+                        } else {
+                            elementPtr = context.createEntryAlloca(elementType, "field_call_result");
+                            context.Builder.CreateStore(returned, elementPtr);
+                        }
+                        currentType = next->inferredType;
+                        link = next.get();
+                        continue;
+                    }
                     auto method = layout->second.methods.at(call->callee);
                     llvm::Function* function = declareUserFunction(context, *method);
 

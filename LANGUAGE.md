@@ -1,0 +1,592 @@
+# The MONOSCRIPT Language
+
+The full tour: types, syntax, error handling and the native ABI. For the short pitch, see the [README](README.md).
+
+## Paradigms
+
+|Paradigm|Description|
+|---|---|
+|Imperative|`if`, `for`, `while`, mutable variables, step-by-step execution.|
+|Modular|`use`, `@private` and `@overwrite`.|
+|Structural|Custom `struct`s, no class inheritance.|
+|Functional|Pure functions with `@pure`, lambdas with closures. Pipes are planned.|
+
+## Data Types
+
+### Primitive Types
+
+- `i1` — boolean, `true` and `false`
+- `i8`, `i16`, `i32`, `i64` — signed integers
+- `u8`, `u16`, `u32`, `u64` — unsigned integers. Division, `%`, comparison and `shr` work without sign
+- `float` — 32-bit floating-point numbers
+- `f64` — 64-bit floating-point numbers
+- `string` — immutable UTF-8 bytes with a stored length; embedded NUL bytes are rejected
+- `char` — one byte: `'a'`, `'\\n'`. `s[i]`, `for c in s` and `len(s)` work in bytes
+- `void` — absence of value (used for functions)
+
+### Containers and Structs
+
+- `array<T>` — arrays
+- `map<K, V>` — key-value mappings
+- `struct` — user-defined structures, also generic: `[struct]Stack<T>`
+
+A generic struct gets its type arguments from where the value goes: `Stack<i32> s = Stack()`, a `return Stack()` from a function returning `Stack<i32>`, or a field default. A field of type `T` may have no value and starts as the zero value of its type: `0`, `""`, an empty collection or a new struct. Each `Stack<i32>` is a separate copy, like a generic function; an operation `T` does not support is reported when that copy is checked. A generic function cannot take `Stack<T>` yet, use a method instead.
+
+An integer converts implicitly only when every value fits: `u8` into `u16`, `i16` or `i32`, `i8` into `i64`. A signed value never becomes unsigned implicitly, and mixing `i32` with `u32` in one expression is an error, so write `->u32`. An explicit integer cast keeps the low bits: `300->u8` is 44 and `(-1)->u8` is 255. A float that does not fit the target integer type panics. An unsigned literal is at most the `i64` maximum; build larger `u64` values with an expression, such as `bnot 0->u64`.
+
+Like in Python, numbers are copied, while objects are passed by reference. Use `copy(x)` when you need a separate shallow copy. In `@pure` functions, copies that still share nested mutable objects with an argument are rejected. Returning or wrapping borrowed mutable objects is also rejected; this check is conservative. Objects live on a garbage-collected heap, and a reference is never null.
+
+```go
+[i32]main()
+|   array<i32> scores = [10, 20, 30]
+|   scores[0] = 5
+|   for score in scores
+|   |   echo("score: " + score)
+|
+|   map<string, i32> ports = {"ssh": 22}
+|   ports["http"] = 80
+|   if has(ports, "ssh")
+|   |   del(ports, "ssh")
+|   for name in ports                // keys come in insertion order
+|   |   echo(name + " = " + ports[name])
+|
+|   return len(scores) + len(ports)
+```
+
+Map keys are integers or strings. An index out of bounds, a missing map key, an integer division by zero, or a cast from `float` that does not fit stops the program with a message, the line number and exit code 101:
+
+```
+Runtime Error: index 3 out of bounds (len 3) at line 5
+```
+
+When the error happens inside an imported module, including the standard library (`mono.*`), the line is the one in your main file that called it, not a line inside the module. Compile errors in a module name its file and the line in it.
+
+Compile errors show the file, line and column, the line of code with the exact place underlined, and a hint when there is one:
+
+```
+error: Variable not found: cuont
+  --> app.ms:4:12
+  │
+4 │ |   return cuont + 1
+  │            ^^^^^
+  = hint: did you mean 'count'?
+```
+
+Integer addition, subtraction and multiplication wrap around on overflow, so `2147483647 + 1` in `i32` is `-2147483648`. The one integer operation that stops the program is dividing the smallest value of a type by `-1`.
+
+### Typing
+
+|Form|Example|
+|---|---|
+|Explicit type|`i32 count = 0`|
+|Inferred type|`name ^= "value"`|
+|Constant|`const i32 limit = 10`, `final limit ^= 10`|
+|Assigned once, later|`final i32 limit`, then `limit = 10` on every path before it is read|
+|Cast|`value->i8`|
+
+## Syntax
+
+### Multi-line Strings
+
+Each line of a multi-line string starts with `\\`. Everything after `\\` up to the end of the line is taken as is, without escapes, so quotes and backslashes need nothing special. Lines that follow each other are joined with a newline; there is no newline after the last one:
+
+```go
+[i32]main()
+|   string query =
+|   |   \\SELECT name FROM users
+|   |   \\WHERE name != "root" AND path LIKE 'C:\\%'
+|
+|   string help = \\usage: app [options]
+|   |   \\  -v    verbose
+|
+|   echo(json.stringify(json.parse(
+|   |   \\{"port": 8080}
+|   )? else json.nullValue()))
+|   return 0
+```
+
+The first line can follow `=` on the statement line, or start on the next line one level deeper. All further lines use that same indent, and each must be the very next line of the file: an empty line or a comment ends the string. A line with `)`, `,` or `]` one level shallower continues the expression after the string. Because a `\\` line runs to the end of the line, `f(\\text)` takes `text)` as the text; close the call on the next line.
+
+### Functions
+
+The return type goes in square brackets, and the parameter type goes before its name:
+
+```go
+[i32]sum(i32: a, i32: b)
+|   return a + b
+
+[i32]main()
+|   echo("1 + 2 = " + sum(1, 2))
+|   return 0
+```
+
+### Operators
+
+|Operator|Meaning|
+|---|---|
+|`=`|Assignment|
+|`^=`|Declaration with inferred type|
+|`+ - * / %`|Arithmetic, `+` also joins strings|
+|`**`|Power, binds tighter than `*` and from the right: `2 ** 3 ** 2` is `2 ** 9`. Integer power with a negative exponent panics|
+|`band bor xor shl shr bnot`|Bitwise operations on integers, written as words because `\|` marks indentation. They bind tighter than comparison: `x band 1 == 0` is `(x band 1) == 0`. `shr` keeps the sign of a signed value and fills an unsigned one with zeros; shifting by a negative amount or by the type's width or more panics|
+|`== != > < >= <=`|Comparison of numbers and strings|
+|`and or !`|Logical operations|
+|`->`|Cast|
+
+### Control Structures
+
+- `if`, `else if`, `else`
+- `for i in range(n)`, `for i in range(a, b)`, `for x in array`, `for key in map`
+- `while ...`
+- `break`, `continue`
+
+A single simple statement can follow `:` on the same line. After an inline branch, `else` and `else if` can continue on the same line or start their own; inline and indented branches can be mixed:
+
+```go
+[i32]sign(i32: n)
+|   if n < 0: return -1
+|   else if n == 0: return 0
+|   else: return 1
+
+[i32]abs(i32: i)
+|   if i < 0: return i * (-1) else: return i
+```
+
+An inline branch contains exactly one statement. Nested control blocks use the indented form.
+
+### Labels
+
+Labels go after the function declaration:
+
+|Label|Effect|
+|---|---|
+|`@entry`|Marks the entry point instead of `main`|
+|`@strict`|No implicit casts and no type inference|
+|`@pure`|No side effects, checked by the compiler|
+|`@private`|Hidden from imports|
+|`@overwrite`|Replaces an imported function on purpose|
+|`@test`|A unit test, run only by `ms test`, see [Testing](#testing)|
+
+A `@pure` function can take `func` parameters; the caller must pass a `@pure` function or a lambda. Inside it, a lambda is `@pure` too, and a local `func` can hold only a lambda, a `func` parameter or a `@pure` function. A `func` from a struct field, array or map cannot be called there, since nothing says it has no side effects.
+
+### Generic Functions
+
+A function can work with any type. The types are worked out from the arguments, and the compiler checks and generates a separate copy for each set of types:
+
+```go
+[T]first<T>(array<T>: items)
+|   return items[0]
+
+[array<T>]pair<T>(T: a, T: b)
+|   return [a, b]
+
+[i32]main()
+|   echo(first(["a", "b"]))     // T is string
+|   echo("" + first([1, 2]))    // T is i32
+|   array<f64> p = pair(0.5, 1.5)
+|   return 0
+```
+
+### Passing Functions
+
+A function can be passed by name to a parameter of type `func`. Together with generic functions this is enough to write `filter`, `map` or `sort` in the language itself:
+
+```go
+[array<T>]filter<T>(array<T>: items, func: keep(T: x) -> i1)
+|   array<T> out = []
+|   for x in items
+|   |   if keep(x)
+|   |   |   push(out, x)
+|   return out
+
+[i1]isEven(i32: x)
+|   return x % 2 == 0
+
+[i32]main()
+|   array<i32> even = filter([1, 2, 3, 4], isEven)
+|   return len(even)
+```
+
+A named function can only be passed as an argument. `push(a, x)` and `pop(a)` grow and shrink an array.
+
+### Lambdas
+
+A lambda is written like a function header without a name, with `->` and an expression or `:` and a block:
+
+```go
+[i32]main()
+|   i32 k = 10
+|   array<i32> big = filter([1, 20, 30], [i1](i32: x) -> x > k)
+|   func<i32, i32> twice = [i32](i32: x) -> x * 2
+|   f ^= [i32](i32: x):
+|   |   echo("got " + x)
+|   |   return x + 1
+|   return twice(f(1))
+```
+
+A lambda captures the local variables it sees by value, at the moment it is created: changing `k` later does not change the lambda. A captured variable cannot be assigned inside the lambda, but the object it refers to can change, so `push(log, x)` on a captured array works. A lambda can be kept in a local variable declared as `func<...>` or with `^=`.
+
+A lambda with a block can be written inside a call: the block ends where the call continues, on a line that starts with `)` or `,` at the call's indentation.
+
+```go
+array<i32> tens = arrays.mapped(a, [i32](i32: v):
+|   i32 r = v * 10
+|   return r
+)
+```
+
+Functions and lambdas can also be stored in arrays, maps and struct fields, for example a table of handlers, and called right there: `table["k"](3)`, `list[0](x)`, `h.run(4)`. A global variable cannot hold a function.
+
+```go
+[struct]Button
+|   string label = "ok"
+|   func<i32, i32> onClick = [i32](i32: x) -> x + 1   // a field default captures nothing
+
+[i32]main()
+|   map<string, func<i32, i32>> commands = {}
+|   commands["double"] = [i32](i32: x) -> x * 2
+|   echo(cstr(commands["double"](21)))                // 42
+|   Button b = Button()
+|   echo(cstr(b.onClick(1)))                          // 2
+|   return 0
+```
+
+### Overloading
+
+Functions with the same name and different parameters are separate functions. A call picks the one whose parameters fit the arguments best: an exact type, then the nearest lossless widening, then an integer to a float. An integer literal fits `i32` best and a decimal literal fits `f64`. Two equally good candidates make the call ambiguous; add `->` to choose. An overloaded function cannot be passed by name; wrap the one you need in a lambda. Generic functions and `main` cannot be overloaded. Overloads work the same across modules: an imported `show` picks among all of the module's `show` functions, also under an alias.
+
+```go
+[string]show(i32: x)
+|   return "int " + x
+
+[string]show(string: s)
+|   return "str " + s
+
+[i32]main()
+|   echo(show(5))       // int 5
+|   echo(show("a"))     // str a
+|   return 0
+```
+
+### Errors Without Crashes
+
+Something that can fail returns `result<T>`. The caller checks it, and the program keeps running:
+
+```go
+[result<i32>]parseDigit(string: s)
+|   if len(s) != 1
+|   |   return err(1, "expected one digit")
+|   char c = s[0]
+|   if c < '0' or c > '9'
+|   |   return err(2, "not a digit: " + s)
+|   return ok(c->i32 - '0'->i32)
+
+[i32]main()
+|   result<i32> r = parseDigit("x")
+|   if ?r                        // the same as r.ok
+|   |   echo("digit " + r.value)
+|   else
+|   |   echo("error " + r.code + ": " + r.error)
+|   return 0
+```
+
+Postfix `r?` unwraps a successful result. Without a local handler, an error immediately returns the original error code and message from the enclosing function, which must return `result<U>`; `U` may differ from the unwrapped type. Prefix `?r` remains a boolean success check. The operand is evaluated once; postfix `?` binds before arithmetic and works with `result<void>` as a standalone statement.
+
+```go
+[result<i32>]sumNumbers(string: a, string: b)
+|   i32 x = toInt(a)?
+|   i32 y = toInt(b)?
+|   return ok(x + y)
+```
+
+Use `r?->i64` for a cast after unwrapping. A nested result can be unwrapped with `r??`. Mutable values borrowed from arguments remain subject to `@pure` checks.
+
+`toInt(s)` returns `result<i32>`: it accepts decimal digits with an optional leading `+` or `-`. Empty input, whitespace, trailing characters and values outside the `i32` range return errors (code 1 for syntax, 2 for range). Check `.ok` before reading `.value`.
+
+Reading `r.value` from an error raises a runtime panic with the original message; it exits with code 101 if no panic handler catches it. A result that is never read is a compile error, write `_ ^= save()` to ignore one on purpose. Use `result<void>` and `return ok()` when there is no value. A native function in D returns the same layout with `resultOk`, `resultErr`, `resultVoidOk` and `resultVoidErr` from `mono/std/core/abi.d`.
+
+Local handling also works in ordinary functions such as `[i32]main()`:
+
+```ms
+[i32]main()
+|   port ^= toInt("invalid")? else 8080
+|   n ^= toInt("42")? else: echo(error.error); return error.code
+|
+|   attempt
+|   |   value ^= toInt("7")?
+|   |   array<i32> rows = [value]
+|   |   echo("" + rows[9])
+|   else error
+|   |   echo(error.error)
+|   panic info
+|   |   echo(info.message + " at line " + info.line)
+|   return 0
+```
+
+`? else expression` evaluates the result once and evaluates the replacement only on error. The replacement must fit the unwrapped type; use parentheses to delimit it inside a larger expression. `result<void>` has no replacement value. `? else: statements` binds the original error as `error` (`result<void>`, read-only `.ok`, `.code`, `.error`) and must end in `return`, `break` or `continue`; semicolons separate statements in this inline handler. Its binding is scoped to the handler. The action form consumes the remainder of the line and should be used as the final expression of a statement.
+
+Within an `attempt`, bare `?` sends an error to the nearest enclosing `else name` handler in the **same function**. Called functions still propagate their results through their own return values. An attempt may have an error handler, a panic handler, or both; duplicate handlers are rejected. Body variables are not visible in its handlers or after the attempt. After a handler finishes, execution continues after the entire attempt. A failure inside a handler targets an outer handler, never another handler of the same attempt.
+
+`panic info` catches controlled runtime failures, including those in deeper calls: integer division by zero/overflow, invalid numeric casts, array/string bounds, empty `pop`, missing map keys, map mutation during iteration, stack overflow, erroneous `.value` access, and checked standard-library string operations. It binds an immutable `panic_info` snapshot with `.message` and `.line` (0 if unknown). `? else` handles returned result errors only: a panic while evaluating the operand or replacement still goes to a surrounding panic handler. Side effects are not rolled back. OOM and arbitrary native crashes remain fatal. There is no `defer` or automatic resource cleanup yet; catching a panic does not close files, release locks, or undo a partial response.
+
+The compiler passes an explicit hidden `MsPanicContext*` through language calls, including methods, constructors and `func<>` calls; ordinary values keep their existing layouts. After a failed call, the compiler checks the channel before using its return value. Each program invocation owns its context; there is no global error flag. Language function symbols are internal to the compiled module, so their private calling convention cannot override C runtime functions with the same name.
+
+Native functions opt in with `panic_context = true` in `mono.toml` and accept a final `MsPanicContext*` argument, in addition to their declared language arguments. They report a controlled failure with `ms_raise(message, line, context)` and **return immediately**. They must also propagate failures from their own helpers before using any placeholder return value. `ms_raise` copies the message into a language string. A native function without this contract remains an ordinary C call; calling `ms_panic` still exits. Rebuild executables and native libraries after this calling-convention change; an old binary is not compatible with the updated checked standard-library entry points.
+
+Native string returns must use `newString(length)`, `stringFromBytes(data, length)` or `stringFromCString(text)` from the same ABI module. Strings still pass a C-compatible data pointer, but now carry a `u64` byte length immediately before it. Do not return raw C/D literals or `malloc` buffers as language strings. `resultErr` copies native error messages into this format. Rebuild native extensions and executables against the updated runtime.
+
+### Tasks
+
+`spawn(f)` runs a function without parameters in a new OS thread and returns a `task<T>` right away. `wait(t)` blocks until the task ends and gives a `result<T>`: the value, or `err` with the panic message if the task panicked. A panic in a task never stops the program, and a task can be waited on any number of times.
+
+```go
+[i64]work(i64: n)
+|   i64 s = 0
+|   for i in range(n)
+|   |   s = s + i
+|   return s
+
+[i32]main()
+|   task<i64> a = spawn([i64]() -> work(1000))   // the lambda captures its arguments when spawn runs
+|   b ^= spawn([i64]() -> work(10))
+|   echo(cstr(wait(a)? else -1) + " " + cstr(wait(b)? else -1))
+|   return 0
+```
+
+A program that never calls `spawn` allocates exactly as before; the first `spawn` switches the allocator to Boehm's per-thread lists. When `main` returns, unfinished tasks are stopped with the process.
+
+A channel `chan<T>` passes values between tasks. `chan(n)` creates one with room for `n` values; like `ok()`, it takes its type from where it is stored, so declare the variable as `chan<T>`. `send(c, x)` waits while the channel is full, `recv(c)` waits for a value, and `close(c)` says no more values will come. `for x in c` reads until the channel is closed and empty:
+
+```go
+[void]worker(chan<string>: jobs, chan<i32>: done)
+|   i32 n = 0
+|   for job in jobs                 // ends after close(jobs) and the last value
+|   |   n = n + len(job)
+|   send(done, n)
+
+[i32]main()
+|   chan<string> jobs = chan(4)
+|   chan<i32> done = chan(1)
+|   w ^= spawn([void]() -> worker(jobs, done))
+|   send(jobs, "ab")
+|   close(jobs)
+|   echo(cstr(recv(done)))          // 2
+|   _ ^= wait(w)
+|   return 0
+```
+
+Values left in a closed channel can still be received. Sending to a closed channel, receiving from a closed empty one, closing twice and `chan(0)` are panics, which `attempt` can catch. If every task waits on a channel that nobody will use, the program hangs; there is no deadlock detection.
+
+Threads never share a mutable object, so there are no data races and no locks:
+
+- **Copies at the boundary.** Arrays, maps and structs captured by a `spawn` lambda or passed to `send` are copied with everything inside them. Strings are immutable and shared as they are; channels and tasks are shared on purpose.
+- **No globals in tasks.** Code a task runs, including every function it calls, cannot read or write a mutable global; constants and enum values are fine. The compiler names the global and the function that uses it.
+- **`spawn` takes a lambda or a function name**, not a `func` variable: what a `func` value captured cannot be copied.
+
+```go
+[i32]grow(array<i32>: a)
+|   push(a, 99)
+|   return len(a)
+
+[i32]main()
+|   array<i32> a = [1, 2]
+|   t ^= spawn([i32]() -> grow(a))         // the task works on its own copy of a
+|   echo(cstr(wait(t)? else -1))           // 3
+|   echo(cstr(len(a)))                     // 2
+|   return 0
+```
+
+A lambda captures every local it can see, so `spawn` copies all of them, used or not; keep big data out of the function that spawns, or pass it through a channel. Objects that reference themselves in a loop cannot be copied yet. `func` and `result` values are passed as they are, so objects inside them stay shared.
+
+### Structs
+
+```go
+[struct]User
+|   i32 age = 18
+|   string name = "anon"
+
+|   [void]birthday()
+|   |   self.age = self.age + 1
+|
+|   [string]describe() @pure
+|   |   return self.name + " is " + self.age
+
+[i32]main()
+|   User user = User()
+|   user.birthday()
+|   echo(user.describe())
+|   return 0
+```
+
+Inside a method, `self` is the object. A constant object can only call `@pure` methods, and a `@pure` method cannot change `self`.
+
+### Enums
+
+```go
+[enum]Color
+|   Red
+|   Green
+|   Blue = 10        // the next member is 11
+
+[i32]main()
+|   Color c = Color.Blue
+|   if c == Color.Blue
+|   |   echo(cstr(c))         // 10
+|   return (1->Color)->i32    // 1
+```
+
+An enum is its own type stored as `i32`. Its values only support `==` and `!=`, cannot be assigned or mixed with numbers implicitly, and convert with `->` to and from integers. `cstr` prints the number.
+
+An enum can also live inside a namespace; it is the only declaration allowed there. Inside the namespace it has its short name, outside only the full one:
+
+```go
+[namespace]json
+|   [enum]Kind
+|   |   Null
+|   |   Int
+|
+|   [i1]isNull(Kind: k) @pure
+|   |   return k == Kind.Null
+
+[i32]main()
+|   json.Kind k = 1->json.Kind
+|   echo(cstr(json.isNull(k)) + " " + cstr(k == json.Kind.Int))   // false true
+|   return 0
+```
+
+Inside the namespace the short name wins over a global enum with the same name.
+
+
+### Command-line Arguments
+
+`os.args()` from `mono.core.os` returns the arguments without the program name. Everything after the file in `ms run` belongs to the program, the same as for a built executable; compiler flags go before the file.
+
+```go
+use
+|> mono.core.os
+
+[i32]main()
+|   for a in os.args()          // ./ms run app.ms first second   or   ./app first second
+|   |   echo(a)
+|   return 0
+```
+
+### Modules
+
+Import a whole module, a single function or a function under an alias. Functions can stay `@private`, and replacing an imported function has to be intentional:
+
+```go
+use
+|> http_server
+|> math -> sqrt
+|> math -> pow : power
+
+[i32]helper() @overwrite    // without @overwrite, a name clash is a compile error
+|   return 100
+```
+
+### Testing
+
+A function marked `@test` is a unit test. It lives next to the code it checks and sees the module's `@private` functions. `ms run` and `ms --compile` leave tests out, and `ms test` runs them instead of `main`:
+
+```go
+use
+|> mono.tests
+
+[result<i32>]half(i32: n)
+|   if n % 2 != 0
+|   |   return err(1, "odd: " + n)
+|   return ok(n / 2)
+
+[void]half_of_ten() @test
+|   assert_eq(half(10).value, 5)
+
+[result<void>]odd_is_an_error() @test
+|   assert_err(half(3))
+|   n ^= half(8)?
+|   assert(n == 4, "half of 8")
+|   return ok()
+```
+
+```
+$ ms test half.ms
+  ok    half_of_ten
+  ok    odd_is_an_error
+
+2 passed, 0 failed
+```
+
+A test is a top-level function without parameters that returns `void` or `result<void>`. It cannot be generic, a method, a local function or `@entry`, and ordinary code cannot call it. A test fails on any panic, including a failed assertion, or when it returns an error, for example through `?`. Tests run in declaration order in one process, and the remaining tests still run after a failure. Global variables are initialized once before the first test. `ms test` exits with code 1 if any test failed; a program run with `ms test` does not need `main`. A larger example with a table-driven test and `assert_panics` is in [unit_tests.ms](tests/frontend/examples/unit_tests.ms).
+
+`mono.tests` provides the assertions, written in MONOSCRIPT on top of `panic`:
+
+|Function|Fails when|
+|---|---|
+|`assert(cond)`, `assert(cond, msg)`|`cond` is false|
+|`assert_eq(got, want)`|the values differ, the message shows both|
+|`assert_err(r)`|the result is not an error|
+|`assert_panics(f)`|calling `f` does not panic|
+|`fail(msg)`|always|
+
+The line in a failed assertion's message points into `mono.tests`, not at the test; runtime panics such as an out-of-bounds index report their own line. Tests share the global state of one process: a panic does not undo side effects, so a test that changes a global or a file can affect the tests after it. `ms test` runs every `@test` of the program, including tests in imported modules.
+
+### Files
+
+`readFile(path)` returns the whole file as `result<string>`; `writeFile(path, text)` replaces the file and `appendFile(path, text)` adds to its end, both return `result<void>`. They are built in, no `use` needed:
+
+```go
+[result<void>]saveTwice(string: path)
+|   writeFile(path, "first\n")?
+|   appendFile(path, "second\n")?
+|   string text = readFile(path)?
+|   echo(text)
+|   return ok()
+
+[i32]main()
+|   saveTwice("/tmp/notes.txt")? else: echo(error.error); return 1
+|   string config = readFile("missing.json")? else "{}"
+|   return 0
+```
+
+Error codes: 3 the file or folder does not exist, 4 permission denied, 6 any other input/output error (for example, reading a folder), 1 the file contains a NUL byte, which a string cannot hold. The message names the operation, the path and the reason: `readFile: cannot open 'missing.json': No such file or directory`.
+
+### JSON
+
+`mono.json` parses and writes JSON without a dynamic type: every value is a `json.Value` with a `kind` (`json.Kind.Null`, `Bool`, `Int`, `Float`, `String`, `Array`, `Object`). Accessors return `result`, so a missing key or a wrong type is an error you can handle or pass on with `?`:
+
+```go
+use
+|> mono.json
+
+[struct]User
+|   string name = ""
+|   i64 age = 0
+
+[result<User>]userFrom(json.Value: v)
+|   User u = User()
+|   json.Value name = v.get("name")?
+|   u.name = name.asString()?
+|   json.Value age = v.get("age")?
+|   u.age = age.asInt()?
+|   return ok(u)
+
+[i32]main()
+|   json.Value v = json.parse("{\"name\": \"Ann\", \"age\": 31}")? else: echo(error.error); return 1
+|   u ^= userFrom(v)? else: echo(error.error); return 1
+|   echo(u.name)                                   // Ann
+|   v.put("admin", json.boolValue(true))
+|   echo(json.stringify(v))                        // {"name":"Ann","age":31,"admin":true}
+|   return 0
+```
+
+|Function|Result|
+|---|---|
+|`json.parse(text)`, `json.parseWith(text, maxDepth)`|`result<json.Value>`; error 1 is syntax, 2 is nesting deeper than the limit (512 by default), 3 is a number outside `f64`. The message starts with `json: line L, column C:`|
+|`json.stringify(v)`, `json.pretty(v, indent)`|compact or indented text; NaN and infinity are written as `null`|
+|`json.nullValue()`, `boolValue`, `intValue`, `floatValue`, `stringValue`, `arrayValue()`, `objectValue()`|a new value|
+|`v.get(key)`, `v.at(i)`|`result<json.Value>`|
+|`v.asString()`, `asBool()`, `asInt()`, `asFloat()`|`result` of the value; `asInt` also takes a float without a fractional part|
+|`v.put(key, x)`, `v.add(x)`, `v.removeKey(key)`|change an object or an array; a wrong kind panics|
+|`v.len()`, `v.hasKey(key)`, `v.isNull()`, `v.typeName()`|information about the value|
+
+An integer without `.` or an exponent that fits `i64` is `Int`, any other number is `Float`. Object fields keep their order in `v.keys` and `v.items`; a repeated key keeps the last value. Strings are UTF-8, `\u` escapes and surrogate pairs are decoded, and `\u0000` is an error because strings cannot hold a NUL byte.

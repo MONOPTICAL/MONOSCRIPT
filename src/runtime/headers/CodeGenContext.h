@@ -10,6 +10,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Target/TargetMachine.h>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 #include <memory> 
@@ -26,6 +27,9 @@ struct StructLayout {
     std::vector<std::shared_ptr<VariableAssignNode>> fields;
     std::map<std::string, std::shared_ptr<FunctionNode>> methods;
     bool                                             hasReferences = false; // Иначе память без ссылок: сборщику просматривать незачем
+    // P(args) с init, который сам сразу присваивает поля: свой конструктор без их значений по умолчанию
+    std::map<std::string, llvm::Function*>           initConstructors;  // имя init -> конструктор
+    std::map<std::string, std::set<std::string>>    initSkippedFields; // имя init -> поля без значения по умолчанию
 };
 
 class CodeGenContext {
@@ -37,10 +41,16 @@ public:
     std::map<std::string, llvm::Value*> NamedValues; // Простая таблица символов для переменных/параметров
     std::unordered_map<std::string, llvm::Constant*> stringCache;
 
+    static inline bool                  TestMode = false; // ms test: старт зовёт @test функции вместо main, обычная сборка их выкидывает
     llvm::Function*                     StartFunction = nullptr; // Точка входа программы: инициализирует рантайм и глобальные переменные
     std::shared_ptr<TypeNode>           CurrentReturnType; // Что возвращает функция, которая генерируется сейчас
     std::map<std::string, StructLayout> Structs;
     int                                 CurrentLine = -1; // Строка инструкции, которая генерируется сейчас, для сообщений об ошибках
+    bool                                LibraryCode = false; // Генерируется не главный файл (модуль, stdlib): строку паники ставит место вызова в главном файле, в число файл не уместить
+    int                                 sourceLine(int line) const; // Номер строки для паники, 0 внутри библиотеки
+    // spawn: код задачи не должен трогать изменяемые глобальные, их проверяют по готовому IR (ASTGen, checkSpawnGlobals)
+    std::map<llvm::GlobalVariable*, std::string> MutableGlobals;
+    std::vector<std::pair<llvm::Function*, int>> SpawnSites; // функция задачи и строка spawn
 
     std::vector<llvm::BasicBlock*> loopEndBlocks;    // Стек для блоков выхода из цикла (для break)
     std::vector<llvm::BasicBlock*> loopCondBlocks;   // Стек для блоков условия цикла (для continue)
@@ -114,7 +124,9 @@ public:
     llvm::Value* emitCall(llvm::Function* function, std::vector<llvm::Value*> arguments = {}, const std::string& name = "");
     void checkPanic();
     void propagatePanic();
-    llvm::Function* functionAdapter(llvm::Function* function);
+    // Значение func<> это объект {адрес функции, захваченное...}, функция получает его перед контекстом паники
+    llvm::StructType* getClosureStruct(const std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>>& captures);
+    llvm::Value* functionClosure(llvm::Function* function);
 
     void LogError(const std::string& message);
     void LogWarning(const std::string& message);

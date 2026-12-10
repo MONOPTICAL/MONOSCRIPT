@@ -19,6 +19,8 @@ const char* const RED = "\033[31m";
 const char* const ACCENT = "\033[38;5;141m";
 const char* const WHITE = "\033[97m";
 const char* const DIM = "\033[2m";
+const char* const CYAN = "\033[36m";
+const char* const YELLOW = "\033[33m";
 const char* const BOLD = "\033[1m";
 const char* const RESET = "\033[0m";
 
@@ -33,8 +35,11 @@ bool isTerminal(FILE* stream) {
 #endif
 }
 
+bool forceColor = false;
+
 bool colorEnabled(FILE* stream) {
     if (std::getenv("NO_COLOR")) return false;
+    if (forceColor) return true;
     const char* term = std::getenv("TERM");
     if (term && std::strcmp(term, "dumb") == 0) return false;
     return isTerminal(stream);
@@ -216,10 +221,15 @@ void pipelineBegin(int totalStages, bool keepLines) {
     state.total = totalStages;
     state.keepLines = keepLines;
     state.animated = isTerminal(stderr);
+    // REPL запускает полосу на каждую строку
+    state.index = 0;
+    state.finished.clear();
     if (!state.animated) return;
 
     // Выход через exit() не должен застать работающий поток
-    std::atexit(pipelineStop);
+    static bool hooked = false;
+    if (!hooked) std::atexit(pipelineStop);
+    hooked = true;
 
     state.running = true;
     state.worker = std::thread([&state]() {

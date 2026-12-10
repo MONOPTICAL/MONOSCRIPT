@@ -13,7 +13,7 @@ namespace Maps
 
     static llvm::Value* sourceLine(CodeGenContext& context, int line)
     {
-        return context.Builder.getInt32(ErrorEngine::getInstance().displayLine(line));
+        return context.Builder.getInt32(context.sourceLine(line));
     }
 
     static std::shared_ptr<GenericTypeNode> mapType(const std::shared_ptr<TypeNode>& type)

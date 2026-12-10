@@ -2,6 +2,7 @@
 #include "headers/CodeGenHandlers.h"
 #include "../CLI/headers/ui.h"
 #include "../loader/headers/loader.h"
+#include "../errors/headers/ErrorEngine.h"
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/BasicBlock.h>
@@ -64,6 +65,7 @@ llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node)
         returnLLVMType = llvm::Type::getInt32Ty(context.TheContext);
     }
 
+    if (node.isLambda) paramTypes.push_back(context.Builder.getPtrTy()); // Объект замыкания
     paramTypes.push_back(context.Builder.getPtrTy());
     llvm::FunctionType* funcType = llvm::FunctionType::get(returnLLVMType, paramTypes, false);
     auto function = llvm::Function::Create(funcType, llvm::Function::InternalLinkage, symbol, context.TheModule.get());
@@ -71,11 +73,70 @@ llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node)
     return function;
 }
 
+static bool isTest(const std::shared_ptr<ASTNode>& n) {
+    auto function = std::dynamic_pointer_cast<FunctionNode>(n);
+    return function && std::find(function->labels.begin(), function->labels.end(), "@test") != function->labels.end();
+}
+
+static void finishTestStart(CodeGenContext& context, ProgramNode& node, llvm::BasicBlock* startBlock) {
+    auto& B = context.Builder;
+    B.SetInsertPoint(startBlock);
+    auto report = context.getOrDeclareFunction("ms_test_report",
+        llvm::FunctionType::get(B.getVoidTy(), {B.getPtrTy(), B.getPtrTy(), B.getPtrTy()}, false));
+    for (auto& n : node.body) {
+        if (!isTest(n)) continue;
+        auto& test = static_cast<FunctionNode&>(*n);
+        llvm::Function* function = context.TheModule->getFunction(test.name);
+        llvm::Value* returned = B.CreateCall(function, {context.PanicContext});
+        
+        llvm::Value* result = function->getReturnType()->isVoidTy() ? llvm::ConstantPointerNull::get(B.getPtrTy()) : returned;
+        B.CreateCall(report, {B.CreateGlobalString(test.name), context.PanicContext, result});
+    }
+    auto summary = context.getOrDeclareFunction("ms_test_summary", llvm::FunctionType::get(B.getInt32Ty(), false));
+    B.CreateRet(B.CreateCall(summary));
+    B.ClearInsertionPoint();
+}
+
+// Код задачи (функция spawn и всё, что она зовёт или берёт как значение) не трогает изменяемые глобальные:
+// их делили бы потоки. Проверяем по готовому IR, так видны и методы, и операторы, и лямбды.
+// shortcut: вызов func-значения, созданного вне задачи (захваченная переменная func), не отслеживается
+static void checkSpawnGlobals(CodeGenContext& context) {
+    for (const auto& [start, line] : context.SpawnSites) {
+        std::set<llvm::Function*> seen{start};
+        std::vector<llvm::Function*> work{start};
+        while (!work.empty()) {
+            llvm::Function* function = work.back();
+            work.pop_back();
+            for (auto& block : *function)
+                for (auto& instruction : block)
+                    for (auto& operand : instruction.operands()) {
+                        if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(operand.get())) {
+                            if (auto it = context.MutableGlobals.find(global); it != context.MutableGlobals.end()) {
+                                ErrorEngine::getInstance().report(line, 0, "", "spawn: the task uses global variable '" + it->second + "'"
+                                    + (function != start ? " in " + function->getName().str() : "")
+                                    + ", which other threads can change at the same time. Pass the value into the lambda or send it through a channel");
+                                exit(1);
+                            }
+                        }
+                        if (auto callee = llvm::dyn_cast<llvm::Function>(operand.get()); callee && !callee->isDeclaration() && seen.insert(callee).second)
+                            work.push_back(callee);
+                    }
+        }
+    }
+}
+
 // Завершает стартовую функцию: вызывает функцию пользователя и возвращает её код.
 // Стартовая функция становится настоящим main, поэтому JIT и собранный файл запускаются одинаково
 static void finishStartFunction(CodeGenContext& context, ProgramNode& node, llvm::BasicBlock* startBlock) {
     llvm::Function* start = context.StartFunction; // Получаем указатель на стартовую функцию
     context.StartFunction = nullptr; // Сбрасываем наху указатель чтобы случайно ещё один раз не использовать
+
+    if (CodeGenContext::TestMode) {
+        finishTestStart(context, node, startBlock);
+        if (llvm::Function* userMain = context.TheModule->getFunction("main")) userMain->setName("__ms_user_main");
+        start->setName("main");
+        return;
+    }
 
     // Получаем главную функцию программы, или main или любая другая у которой есть label "@entry"
     llvm::Function* entry = context.TheModule->getFunction(CodeGenContext::findEntryName(node));
@@ -108,7 +169,7 @@ void ASTGen::visit(ProgramNode& node) {
     // Раскладка структур нужна раньше всего: P() можно вызвать до объявления структуры
     // TODO: Локальных структур нет, они все переносятся в глобалку
     for (auto& n : node.body) {
-        if (auto structure = std::dynamic_pointer_cast<StructNode>(n)) {
+        if (auto structure = std::dynamic_pointer_cast<StructNode>(n); structure && structure->typeParameters.empty()) {
             Objects::registerStruct(context, *structure);
         }
     }
@@ -121,14 +182,23 @@ void ASTGen::visit(ProgramNode& node) {
     }
 
     // И так же с функциями объявляем сигнатуры заранее, чтобы их можно было вызывать до определения
-    for (auto& n : node.body) {
+    auto declare = [&](const std::shared_ptr<ASTNode>& n) {
+        if (isTest(n) && !CodeGenContext::TestMode) return; // Тесты не попадают ни в run, ни в бинарник
         if (auto function = std::dynamic_pointer_cast<FunctionNode>(n); function && function->associated.empty() && function->typeParameters.empty()) {
             declareUserFunction(context, *function);
         }
+    };
+    for (auto& n : node.body) {
+        declare(n);
+        // Функции namespace уже названы ns.f семантикой, объявляем их наравне с глобальными
+        if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(n))
+            if (auto block = std::dynamic_pointer_cast<BlockNode>(ns->body))
+                for (auto& statement : block->statements) declare(statement);
     }
 
+    // Старт принимает argc и argv как C main: собранный файл получает их от ОС, JIT от ms run
     context.StartFunction = llvm::Function::Create(
-        llvm::FunctionType::get(llvm::Type::getInt32Ty(context.TheContext), false),
+        llvm::FunctionType::get(llvm::Type::getInt32Ty(context.TheContext), {context.Builder.getInt32Ty(), context.Builder.getPtrTy()}, false),
         llvm::Function::ExternalLinkage, "__ms_start", context.TheModule.get()
     ); // Создаём стартовую функцию программы, которая будет вызываться первой
     llvm::BasicBlock* startBlock = llvm::BasicBlock::Create(context.TheContext, "entry", context.StartFunction);
@@ -140,14 +210,30 @@ void ASTGen::visit(ProgramNode& node) {
     context.Builder.CreateStore(llvm::Constant::getNullValue(context.getPanicStruct()), context.PanicContext);
     context.Builder.CreateCall(context.getOrDeclareFunction("ms_rt_init",
         llvm::FunctionType::get(llvm::Type::getVoidTy(context.TheContext), false)));
+    context.Builder.CreateCall(context.getOrDeclareFunction("ms_rt_set_args",
+        llvm::FunctionType::get(llvm::Type::getVoidTy(context.TheContext), {context.Builder.getInt32Ty(), context.Builder.getPtrTy()}, false)),
+        {context.StartFunction->getArg(0), context.StartFunction->getArg(1)});
     context.Builder.CreateCall(context.getOrDeclareFunction("ms_stack_init",
         llvm::FunctionType::get(llvm::Type::getVoidTy(context.TheContext), {context.Builder.getPtrTy()}, false)), {context.PanicContext});
 
     // После инициализации контекста паники и стека можно продолжать генерацию кода программы
     context.Builder.ClearInsertionPoint();
 
-    for (auto& n : node.body) {
-        if (!n) continue;
+    // Структуры из namespace и копии шаблонов семантика ставит в начало программы, раньше глобальных
+    // переменных, которые читают значения полей (Kind.Null). Конструкторы уже объявлены в registerStruct,
+    // поэтому тела структур генерируются после всех глобальных объявлений
+    std::vector<std::shared_ptr<ASTNode>> structs;
+    std::function<void(const std::shared_ptr<ASTNode>&)> emit = [&](const std::shared_ptr<ASTNode>& n) {
+        if (!n) return;
+        if (isTest(n) && !CodeGenContext::TestMode) return;
+        if (std::dynamic_pointer_cast<StructNode>(n)) { structs.push_back(n); return; }
+
+        // Тело namespace это те же глобальные объявления: переменные тоже идут в стартовую функцию
+        if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(n)) {
+            if (auto block = std::dynamic_pointer_cast<BlockNode>(ns->body))
+                for (auto& statement : block->statements) emit(statement);
+            return;
+        }
 
         // Глобальные переменные инициализируются в стартовой функции в порядке объявления
         if (std::dynamic_pointer_cast<VariableAssignNode>(n)) {
@@ -156,13 +242,16 @@ void ASTGen::visit(ProgramNode& node) {
             n->accept(*this);
             startBlock = context.Builder.GetInsertBlock(); // Выражение могло создать новые блоки
             context.Builder.ClearInsertionPoint(); // Очищаем точку вставки после обработки глобальной переменной
-            continue;
+            return;
         }
 
         n->accept(*this);
         // Результат последнего узла становится результатом программы
-    }
+    };
+    for (auto& n : node.body) emit(n);
+    for (auto& n : structs) n->accept(*this);
 
+    checkSpawnGlobals(context);
     finishStartFunction(context, node, startBlock);
 #if DEBUG
     context.TheModule->print(llvm::outs(), nullptr);
@@ -193,6 +282,8 @@ void ASTGen::visit(FunctionNode& node) {
     // Сохраняем текущий контекст возврата и контекст паники, чтобы можно было восстановить их после генерации кода функции
     auto outerReturnType = context.CurrentReturnType;
     context.CurrentReturnType = node.returnType;
+    const bool outerLibrary = context.LibraryCode;
+    context.LibraryCode = node.library; // Копия шаблона из mono.* генерируется в месте вызова, но строки паники всё равно прячет
     auto outerPanicContext = context.PanicContext;
     auto outerResultHandlers = std::move(context.ResultHandlers);
     auto outerPanicHandlers = std::move(context.PanicHandlers);
@@ -221,6 +312,19 @@ void ASTGen::visit(FunctionNode& node) {
         llvm::AllocaInst* paramSlot = context.createEntryAlloca(arg.getType(), arg.getName().str()); // Создаём alloca для параметра функции в начале блока
         context.Builder.CreateStore(&arg, paramSlot); // Сохраняем значение параметра в выделенной памяти
         context.NamedValues[arg.getName().str()] = paramSlot;
+    }
+
+    // Лямбда: захваченные значения лежат в объекте замыкания {функция, захваченное...} и становятся локальными
+    if (node.isLambda) {
+        llvm::Value* closure = func->getArg(node.parameters.size());
+        closure->setName("closure");
+        auto layout = context.getClosureStruct(node.captures);
+        for (size_t i = 0; i < node.captures.size(); i++) {
+            auto type = layout->getElementType(i + 1);
+            auto slot = context.createEntryAlloca(type, node.captures[i].second);
+            context.Builder.CreateStore(context.Builder.CreateLoad(type, context.Builder.CreateStructGEP(layout, closure, i + 1)), slot);
+            context.NamedValues[node.captures[i].second] = slot;
+        }
     }
 
     // Переполнение стека это обычная паника: указатель стека ниже предела из ms_stack_init
@@ -273,6 +377,7 @@ void ASTGen::visit(FunctionNode& node) {
     // Восстанавливаем старую таблицу символов
     context.NamedValues = oldNamedValues;
     context.CurrentReturnType = outerReturnType;
+    context.LibraryCode = outerLibrary;
     context.PanicContext = outerPanicContext;
     context.ResultHandlers = std::move(outerResultHandlers);
     context.PanicHandlers = std::move(outerPanicHandlers);
@@ -283,6 +388,7 @@ void ASTGen::visit(FunctionNode& node) {
 }
 
 void ASTGen::visit(StructNode& node) {
+    if (!node.typeParameters.empty()) return; // Шаблон: генерируются только копии
     Objects::emitConstructor(context, node);
     for (auto& [name, method] : context.Structs.at(node.name).methods) {
         method->accept(*this);
@@ -393,9 +499,17 @@ void ASTGen::visit(ReassignMemberNode& node) {
         value = TypeConversions::loadValueIfPointer(context, getResult());
     }
 
+    // m.x = 6: семантика свернула namespace, цель это сама глобальная переменная
+    if (auto target = std::dynamic_pointer_cast<IdentifierNode>(access->expression); target && !access->nextAccess) {
+        llvm::Type* type = context.getLLVMType(access->inferredType, context.TheContext);
+        context.Builder.CreateStore(TypeConversions::convertNodeValue(context, value, type, node.expression, access->inferredType), context.NamedValues.at(target->name));
+        result = nullptr;
+        return;
+    }
+
     llvm::Type* elementType = nullptr;
     llvm::Value* elementPtr = Arrays::emitElementPtr(context, *access, elementType, true);
-    context.Builder.CreateStore(TypeConversions::convertValueToType(context, value, elementType), elementPtr);
+    context.Builder.CreateStore(TypeConversions::convertNodeValue(context, value, elementType, node.expression, node.accessExpression->inferredType), elementPtr);
     result = nullptr;
 }
 
@@ -577,10 +691,51 @@ static void emitStringFor(CodeGenContext& context, ASTGen& codeGen, ForNode& nod
     context.popLoopContext();
 }
 
+// for x in ch: берём значения, пока канал не закрыт и не пуст
+static void emitChanFor(CodeGenContext& context, ASTGen& codeGen, ForNode& node) {
+    auto& b = context.Builder;
+    llvm::Type* elementType = context.getLLVMType(node.varType, context.TheContext);
+
+    node.iterable->accept(codeGen);
+    llvm::Value* channel = TypeConversions::loadValueIfPointer(context, codeGen.getResult(), "for.chan");
+    llvm::AllocaInst* slot = context.createEntryAlloca(b.getInt64Ty(), "for.slot");
+    llvm::AllocaInst* element = context.createEntryAlloca(elementType, node.varName);
+
+    llvm::Function* function = b.GetInsertBlock()->getParent();
+    llvm::BasicBlock* condBlock = llvm::BasicBlock::Create(context.TheContext, "for.cond", function);
+    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(context.TheContext, "for.body", function);
+    llvm::BasicBlock* endBlock = llvm::BasicBlock::Create(context.TheContext, "for.end", function);
+
+    context.pushLoopContext(condBlock, endBlock);
+    b.CreateBr(condBlock);
+
+    b.SetInsertPoint(condBlock);
+    llvm::Value* hasNext = b.CreateCall(context.getOrDeclareFunction("ms_chan_next",
+        llvm::FunctionType::get(b.getInt32Ty(), {b.getPtrTy(), b.getPtrTy()}, false)), {channel, slot}, "for.next");
+    b.CreateCondBr(b.CreateICmpNE(hasNext, b.getInt32(0)), bodyBlock, endBlock);
+
+    auto outerNamedValues = context.NamedValues;
+    context.NamedValues[node.varName] = element;
+
+    b.SetInsertPoint(bodyBlock);
+    b.CreateStore(b.CreateLoad(elementType, slot, "for.value"), element);
+    node.body->accept(codeGen);
+    if (!b.GetInsertBlock()->getTerminator())
+        b.CreateBr(condBlock);
+
+    context.NamedValues = outerNamedValues;
+
+    b.SetInsertPoint(endBlock);
+    context.popLoopContext();
+}
+
 void ASTGen::visit(ForNode& node) {
     auto range = std::dynamic_pointer_cast<CallNode>(node.iterable);
     if (!range || range->callee != "range") {
-        if (node.iterable->inferredType && node.iterable->inferredType->toString() == "string")
+        auto generic = std::dynamic_pointer_cast<GenericTypeNode>(node.iterable->inferredType);
+        if (generic && generic->baseName == "chan")
+            emitChanFor(context, *this, node);
+        else if (node.iterable->inferredType && node.iterable->inferredType->toString() == "string")
             emitStringFor(context, *this, node);
         else if (Maps::isMap(node.iterable->inferredType))
             Maps::emitFor(context, *this, node);
@@ -710,20 +865,15 @@ void ASTGen::visit(CallNode& node) {
 
     // keep(x), где keep это параметр типа func: вызов по адресу
     if (node.functionValueType) {
-        auto type = std::dynamic_pointer_cast<GenericTypeNode>(node.functionValueType);
-        std::vector<llvm::Type*> parameterTypes;
-        std::vector<llvm::Value*> arguments;
-        for (size_t i = 0; i + 1 < type->typeParameters.size(); i++) {
-            parameterTypes.push_back(context.getLLVMType(type->typeParameters[i], context.TheContext));
-            arguments.push_back(Arrays::emitValue(context, node.arguments[i], type->typeParameters[i]));
+        llvm::Value* closure;
+        if (node.calleeValue) { // table["k"](3)
+            node.calleeValue->accept(*this);
+            closure = TypeConversions::loadValueIfPointer(context, getResult());
+        } else {
+            closure = context.Builder.CreateLoad(context.Builder.getPtrTy(), context.NamedValues.at(node.callee), "closure");
         }
-        llvm::Type* returnType = context.getLLVMType(type->typeParameters.back(), context.TheContext);
-        llvm::Value* target = context.Builder.CreateLoad(context.Builder.getPtrTy(), context.NamedValues.at(node.callee), "function");
-        parameterTypes.push_back(context.Builder.getPtrTy());
-        arguments.push_back(context.PanicContext);
-        llvm::Value* call = context.Builder.CreateCall(llvm::FunctionType::get(returnType, parameterTypes, false), target, arguments);
-        context.checkPanic();
-        result = returnType->isVoidTy() ? nullptr : TypeConversions::applyCharCast(context, node, call);
+        llvm::Value* call = Arrays::emitClosureCall(context, closure, node.functionValueType, node.arguments);
+        result = call ? TypeConversions::applyCharCast(context, node, call) : nullptr;
         return;
     }
 
@@ -832,6 +982,98 @@ void ASTGen::visit(CallNode& node) {
         return;
     }
 
+    // spawn(f) и wait(t), рантайм в tasks.d. Задача в памяти начинается как result<T>, поэтому wait отдаёт её саму
+    if (!calleeFunc && (node.callee == "spawn" || node.callee == "wait")) {
+        auto& b = context.Builder;
+        auto type = std::dynamic_pointer_cast<GenericTypeNode>(node.inferredType);
+        llvm::Value* argument = Arrays::emitValue(context, node.arguments[0], node.arguments[0]->inferredType);
+        if (node.callee == "wait") {
+            result = b.CreateCall(context.getOrDeclareFunction("ms_wait",
+                llvm::FunctionType::get(b.getPtrTy(), {b.getPtrTy()}, false)), {argument}, "task.result");
+            return;
+        }
+        // Захваченные массивы, map и структуры задача получает копией: замыкание только что создано, его поля можно заменить
+        if (auto lambda = std::dynamic_pointer_cast<LambdaNode>(node.arguments[0])) {
+            auto layout = context.getClosureStruct(lambda->lifted->captures);
+            for (size_t i = 0; i < lambda->lifted->captures.size(); i++)
+                if (llvm::Function* deepCopy = Objects::deepCopyFunction(context, lambda->lifted->captures[i].first)) {
+                    llvm::Value* slot = b.CreateStructGEP(layout, argument, i + 1);
+                    b.CreateStore(b.CreateCall(deepCopy, {b.CreateLoad(b.getPtrTy(), slot)}), slot);
+                }
+            context.SpawnSites.push_back({declareUserFunction(context, *lambda->lifted), node.line});
+        } else {
+            // Имя функции: замыкание без захвата, адрес переходника к ней лежит в первом поле
+            for (llvm::User* user : argument->users())
+                if (auto store = llvm::dyn_cast<llvm::StoreInst>(user); store && store->getPointerOperand() == argument)
+                    if (auto target = llvm::dyn_cast<llvm::Function>(store->getValueOperand()))
+                        context.SpawnSites.push_back({target, node.line});
+        }
+
+        // Переходник на каждый тип T: зовёт замыкание (closure, panic) и кладёт значение в поле value задачи
+        const auto valueType = type->typeParameters[0];
+        const std::string thunkName = "__ms_task_thunk." + valueType->toString();
+        llvm::Function* thunk = context.TheModule->getFunction(thunkName);
+        if (!thunk) {
+            thunk = llvm::Function::Create(llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy(), b.getPtrTy(), b.getPtrTy()}, false),
+                llvm::Function::InternalLinkage, thunkName, context.TheModule.get());
+            auto savedBlock = b.GetInsertBlock();
+            auto savedPoint = b.GetInsertPoint();
+            b.SetInsertPoint(llvm::BasicBlock::Create(context.TheContext, "entry", thunk));
+            llvm::Value* closure = thunk->getArg(0);
+            llvm::Type* returnType = context.getLLVMType(valueType, context.TheContext);
+            llvm::Value* target = b.CreateLoad(b.getPtrTy(), closure, "function");
+            llvm::Value* value = b.CreateCall(llvm::FunctionType::get(returnType, {b.getPtrTy(), b.getPtrTy()}, false),
+                target, {closure, thunk->getArg(2)});
+            if (!returnType->isVoidTy()) {
+                auto resultType = std::make_shared<GenericTypeNode>("result");
+                resultType->typeParameters = {valueType};
+                b.CreateStore(value, b.CreateStructGEP(context.getResultStruct(resultType), thunk->getArg(1), 3));
+            }
+            b.CreateRetVoid();
+            b.SetInsertPoint(savedBlock, savedPoint);
+        }
+        result = b.CreateCall(context.getOrDeclareFunction("ms_spawn",
+            llvm::FunctionType::get(b.getPtrTy(), {b.getPtrTy(), b.getPtrTy()}, false)), {thunk, argument}, "task");
+        return;
+    }
+
+    // chan(n), send, recv, close: рантайм в channels.d. Значение едет в 8-байтовой ячейке, как ключ map
+    if (!calleeFunc && (node.callee == "chan" || node.callee == "send" || node.callee == "recv" || node.callee == "close")) {
+        auto& b = context.Builder;
+        llvm::Value* line = b.getInt32(context.sourceLine(node.line));
+        auto declare = [&](const char* name, llvm::Type* ret, std::vector<llvm::Type*> args) {
+            return context.getOrDeclareFunction(name, llvm::FunctionType::get(ret, args, false));
+        };
+        if (node.callee == "chan") {
+            llvm::Value* capacity = Arrays::emitValue(context, node.arguments[0], std::make_shared<SimpleTypeNode>("i32"));
+            result = context.emitCall(declare("ms_chan_new", b.getPtrTy(), {b.getInt32Ty(), b.getInt32Ty()}), {capacity, line}, "chan");
+            return;
+        }
+        llvm::Value* channel = Arrays::emitValue(context, node.arguments[0], node.arguments[0]->inferredType);
+        if (node.callee == "close") {
+            context.emitCall(declare("ms_chan_close", b.getVoidTy(), {b.getPtrTy(), b.getInt32Ty()}), {channel, line});
+            result = nullptr;
+            return;
+        }
+        auto valueType = std::dynamic_pointer_cast<GenericTypeNode>(node.arguments[0]->inferredType)->typeParameters[0];
+        llvm::Type* llvmValueType = context.getLLVMType(valueType, context.TheContext);
+        llvm::Value* slot = context.createEntryAlloca(b.getInt64Ty(), "chan.slot");
+        if (node.callee == "send") {
+            llvm::Value* value = Arrays::emitValue(context, node.arguments[1], valueType);
+            // Получатель живёт в другом потоке: массив, map и структура уходят копией
+            if (llvm::Function* deepCopy = Objects::deepCopyFunction(context, valueType))
+                value = b.CreateCall(deepCopy, {value}, "sent");
+            b.CreateStore(b.getInt64(0), slot);
+            b.CreateStore(value, slot);
+            context.emitCall(declare("ms_chan_send", b.getVoidTy(), {b.getPtrTy(), b.getPtrTy(), b.getInt32Ty()}), {channel, slot, line});
+            result = nullptr;
+            return;
+        }
+        context.emitCall(declare("ms_chan_recv", b.getVoidTy(), {b.getPtrTy(), b.getPtrTy(), b.getInt32Ty()}), {channel, slot, line});
+        result = TypeConversions::applyCharCast(context, node, b.CreateLoad(llvmValueType, slot, "received"));
+        return;
+    }
+
     // copy(x) и P(). Функция с таким же именем важнее, семантика решила так же
     if (!calleeFunc && node.callee == "copy") {
         node.arguments[0]->accept(*this);
@@ -839,7 +1081,15 @@ void ASTGen::visit(CallNode& node) {
         return;
     }
     if (!calleeFunc && context.Structs.count(node.callee)) {
-        result = Objects::emitNew(context, node.callee);
+        result = Objects::emitNew(context, node.callee, node.init);
+        // init выбрала семантика
+        if (!node.init.empty()) {
+            auto init = context.Structs.at(node.callee).methods.find(node.init);
+            std::vector<llvm::Value*> arguments{result};
+            for (size_t i = 0; i < node.arguments.size(); i++)
+                arguments.push_back(Arrays::emitValue(context, node.arguments[i], init->second->parameters[i + 1].first));
+            context.emitCall(declareUserFunction(context, *init->second), arguments);
+        }
         return;
     }
 
@@ -887,8 +1137,12 @@ void ASTGen::visit(CallNode& node) {
 
         // Сначала значение переменной, потом приведение: и то, что выбрала семантика, и к типу параметра
         argVal = TypeConversions::loadValueIfPointer(context, argVal, "arg");
-        argVal = TypeConversions::applyImplicitCast(context, argVal, node.arguments[i]->implicitCastTo);
-        argVal = TypeConversions::convertValueToType(context, argVal, calleeFunc->getFunctionType()->getParamType(i));
+        argVal = TypeConversions::applyImplicitCast(context, argVal, node.arguments[i]->implicitCastTo, "", TypeConversions::isUnsignedNode(node.arguments[i]));
+        // Расширение до параметра по знаку значения после каста: u8 200 в u64 это 200, а не -56
+        const auto& argument = node.arguments[i];
+        const auto finalType = argument->implicitCastTo ? argument->implicitCastTo : argument->inferredType;
+        argVal = TypeConversions::convertValueToType(context, argVal, calleeFunc->getFunctionType()->getParamType(i), "",
+                                                     finalType && isUnsignedTypeName(finalType->toString()));
 
         argsV.push_back(argVal);
     }
@@ -901,10 +1155,12 @@ void ASTGen::visit(CallNode& node) {
     }
 }
 
+
 void ASTGen::visit(ModuleMark &node)
 {
     LogWarning("visit для ModuleMark: " + node.moduleName);
     this->currentModuleName = node.moduleName;
+    context.LibraryCode = node.foreign;
 }
 
 void ASTGen::visit(BinaryOpNode& node) {
@@ -914,6 +1170,78 @@ void ASTGen::visit(BinaryOpNode& node) {
         LogWarning("Ошибка: левый операнд равен nullptr");
         result = nullptr;
         return;
+    }
+    if (node.overload) { // a + b у структуры: вызов a.op_add(b), его выбрала семантика
+        const auto& parameters = node.overload->parameters;
+        result = context.emitCall(declareUserFunction(context, *node.overload),
+            {Arrays::emitValue(context, node.left, parameters[0].first), Arrays::emitValue(context, node.right, parameters[1].first)});
+        return;
+    }
+    // a + b + c + ...: одна склейка scat_n вместо цепочки scat с промежуточными строками
+    if (node.op == "scat") {
+        std::vector<ASTNode*> parts;
+        std::function<void(const std::shared_ptr<ASTNode>&)> collect = [&](const std::shared_ptr<ASTNode>& part) {
+            auto inner = std::dynamic_pointer_cast<BinaryOpNode>(part);
+            if (inner && inner->op == "scat" && !inner->overload && !inner->implicitCastTo) {
+                collect(inner->left);
+                collect(inner->right);
+            } else parts.push_back(part.get());
+        };
+        collect(node.left);
+        collect(node.right);
+
+        if (parts.size() >= 3) {
+            auto* ptrType = context.Builder.getPtrTy();
+            auto* arrayType = llvm::ArrayType::get(ptrType, parts.size());
+            // В entry-блоке: внутри цикла alloca растил бы стек на каждой итерации
+            llvm::AllocaInst* slots = context.createEntryAlloca(arrayType, "scat.parts");
+
+            // Целое число в склейке печатается в свою ячейку на стеке, а не в строку из GC:
+            // scat_n только копирует байты, ячейку освобождает выход из функции. Иначе nullptr
+            auto emitScatNumberPart = [&](ASTNode* part) -> llvm::Value* {
+                auto* call = dynamic_cast<CallNode*>(part);
+                if (!call || call->arguments.size() != 1) return nullptr;
+                const bool isUnsigned = call->callee == "toString_ulong";
+                if (!isUnsigned && call->callee != "toString_int" && call->callee != "toString_long") return nullptr;
+
+                const auto& argument = call->arguments[0];
+                llvm::Value* value = nullptr;
+                if (Arrays::isLiteral(argument)) value = Arrays::emitLiteral(context, argument, argument->inferredType);
+                else { argument->accept(*this); value = getResult(); }
+                if (!value) return nullptr;
+                // Как аргумент toString_*: сначала каст семантики, потом тип параметра, потом i64 для ms_fmt_*
+                value = TypeConversions::loadValueIfPointer(context, value, "arg");
+                value = TypeConversions::applyImplicitCast(context, value, argument->implicitCastTo, "", TypeConversions::isUnsignedNode(argument));
+                const auto finalType = argument->implicitCastTo ? argument->implicitCastTo : argument->inferredType;
+                const bool unsignedValue = finalType && isUnsignedTypeName(finalType->toString());
+                auto* i64 = context.Builder.getInt64Ty();
+                if (call->callee == "toString_int")
+                    value = TypeConversions::convertValueToType(context, value, context.Builder.getInt32Ty(), "", unsignedValue);
+                value = TypeConversions::convertValueToType(context, value, i64, "", isUnsigned || (unsignedValue && call->callee != "toString_int"));
+
+                // {u64 длина, до 20 цифр со знаком, \0} помещается в 32 байта, выравнивание 8 под длину
+                llvm::AllocaInst* slot = context.createEntryAlloca(llvm::ArrayType::get(i64, 4), "scat.num");
+                llvm::Function* format = context.getOrDeclareFunction(isUnsigned ? "ms_fmt_ulong" : "ms_fmt_long",
+                    llvm::FunctionType::get(ptrType, {ptrType, i64}, false));
+                return context.Builder.CreateCall(format, {slot, value}, "scat.digits");
+            };
+            for (size_t i = 0; i < parts.size(); ++i) { // слева направо: порядок побочных эффектов как у цепочки scat
+                llvm::Value* value = emitScatNumberPart(parts[i]);
+                if (!value) {
+                    parts[i]->accept(*this);
+                    value = getResult();
+                    if (!value) { result = nullptr; return; }
+                    value = TypeConversions::loadValueIfPointer(context, value, "scat.part");
+                    if (parts[i]->implicitCastTo)
+                        value = TypeConversions::applyImplicitCast(context, value, parts[i]->implicitCastTo, "scat.part");
+                }
+                context.Builder.CreateStore(value, context.Builder.CreateConstInBoundsGEP2_32(arrayType, slots, 0, i));
+            }
+            llvm::Function* scatN = context.getOrDeclareFunction("scat_n",
+                llvm::FunctionType::get(ptrType, {ptrType, context.Builder.getInt32Ty()}, false));
+            result = context.emitCall(scatN, {slots, context.Builder.getInt32(parts.size())}, "concat_result");
+            return;
+        }
     }
     node.left->accept(*this);
     llvm::Value* left = getResult();
@@ -1011,7 +1339,7 @@ void ASTGen::visit(IdentifierNode& node) {
         llvm::Function* function = context.TheModule->getFunction(node.name);
         if (!function) function = declareFunctionFromTOML(node.name, context.TheModule.get(), context.TheContext, loader::findTomlPath());
         if (!function) throw std::runtime_error("Codegen Error: unknown function: " + node.name);
-        result = context.functionAdapter(function);
+        result = context.functionClosure(function);
         return;
     }
 
@@ -1109,6 +1437,11 @@ void ASTGen::visit(ContinueNode& node) {
 }
 
 void ASTGen::visit(AccessExpression& node) {
+    // Семантика свернула math.f(1) или Xyi.x в голый вызов или переменную без звеньев
+    if (!node.nextAccess && node.expression) {
+        node.expression->accept(*this);
+        return;
+    }
     llvm::Type* elementType = nullptr;
     llvm::Value* elementPtr = Arrays::emitElementPtr(context, node, elementType);
     // Метод без результата: p.birthday()
@@ -1127,10 +1460,23 @@ void ASTGen::visit(ImportNode &node)
     */
 }
 
+void ASTGen::visit(NamespaceNode &node)
+{
+    node.body->accept(*this);
+}
+
 void ASTGen::visit(LambdaNode &node)
 {
-    LogWarning("visit не реализован для LambdaNode");
-    result = nullptr;
+    // Объект замыкания в куче: адрес вынесенной функции и копии захваченных значений на этот момент
+    llvm::Function* function = declareUserFunction(context, *node.lifted);
+    auto layout = context.getClosureStruct(node.lifted->captures);
+    llvm::Value* closure = context.allocateObject(llvm::ConstantExpr::getSizeOf(layout), true, "closure");
+    context.Builder.CreateStore(function, context.Builder.CreateStructGEP(layout, closure, 0));
+    for (size_t i = 0; i < node.lifted->captures.size(); i++) {
+        llvm::Value* value = TypeConversions::loadValueIfPointer(context, context.NamedValues.at(node.lifted->captures[i].second));
+        context.Builder.CreateStore(value, context.Builder.CreateStructGEP(layout, closure, i + 1));
+    }
+    result = closure;
 }
 
 void ASTGen::visit(AttemptNode& node) {

@@ -10,17 +10,21 @@
 #include "Register.h"
 #include "BuiltIn.h"
 #include <fstream>
+#include <string>
 
 struct Context {
     std::vector<std::string> labels;
     std::unordered_map<std::string, std::shared_ptr<ASTNode>> variables;
     std::unordered_map<std::string, std::shared_ptr<ASTNode>> functions;
+    std::unordered_map<std::string, std::shared_ptr<ASTNode>> namespaces; // Пространства имён в текущем контексте
     std::unordered_map<std::string, std::string> structsFullName; // Полное имя структуры по её локальному имени
     std::string scopePath; // Путь области видимости, например "h" для h::local1
     std::string currentFunctionName;
+    std::string currentNamespace;
     std::shared_ptr<TypeNode> returnType;
     int resultHandlerDepth = 0;
     bool returnedValue = false;
+    bool isStruct = false; // Контекст полей структуры
 };
 
 // Локальная функция видна под своим именем, а её настоящее имя другое (h::local1)
@@ -42,12 +46,24 @@ private:
 
     std::vector<Context>                                            contexts;
     std::vector<std::shared_ptr<ASTNode>>                           hoistedStructs;
+    // Полное имя структуры (Xyi.x) по короткому: лежит в контексте, где её объявили, а не в текущем
+    const std::string*                                              findStructFullName(const std::string& name) const;
+    // Внутри namespace Xyi короткое x это переменная Xyi.x: переписывает имя на полное
+    void                                                            resolveNamespaceVariable(std::string& name) const;
+    void                                                            qualifyStructNames(const std::shared_ptr<TypeNode>& type) const;
 
     bool                                                            lastAccessResultField = false; // r.value и прочие поля result только для чтения
     bool                                                            checkResultLiteral(const std::shared_ptr<ASTNode>& node, const std::string& targetType);
     // Копии шаблонов: добавляются в программу после обхода, из какого модуля шаблон
     std::vector<std::shared_ptr<ASTNode>>                           genericInstances;
     std::map<std::string, std::string>                              genericModules;
+    std::map<std::string, std::string>                              genericNamespaces; // m.sort -> m: копия шаблона проверяется внутри своего namespace
+    std::map<std::string, std::shared_ptr<StructNode>>              genericStructs; // Stack -> шаблон [struct]Stack<T>
+    std::map<std::string, std::vector<std::shared_ptr<FunctionNode>>> overloads; // f -> f(i32), f(string)
+    std::string                                                     resolveOverload(const std::string& name, const std::vector<std::shared_ptr<FunctionNode>>& candidates,
+                                                                        CallNode& call, const std::vector<std::shared_ptr<TypeNode>>& argTypes, size_t skip = 0); // skip: self у метода
+    std::vector<std::shared_ptr<FunctionNode>>                      findMethods(const std::shared_ptr<StructNode>& structure, const std::string& name); // push и push(i32), push(string)
+    void                                                            instantiateStruct(const std::string& name); // Stack<i32> -> копия шаблона
     std::string                                                     instantiateGeneric(const std::shared_ptr<FunctionNode>& generic, CallNode& call,
                                                                         const std::vector<std::shared_ptr<TypeNode>>& argTypes);
     bool                                                            lastAccessIndexedString = false; // Последнее звено цепочки это s[i]: писать туда нельзя
@@ -84,6 +100,8 @@ private:
 
     // В @pure нельзя завести новую ссылку на объект, который передали снаружи
     void                                                            checkPureAlias(const std::shared_ptr<ASTNode>& expr);
+    // В @pure локальная func получает только лямбду (она тоже @pure), func-параметр или @pure функцию: тогда её вызов чистый
+    void                                                            checkPureFuncSource(const std::shared_ptr<ASTNode>& expr, const std::string& name);
 
     /*
     Проверяет, существует ли переменная в реестре(если переданный node является идентификатором)
@@ -127,6 +145,16 @@ private:
                                                                             std::shared_ptr<TypeNode> rightType);
 
     void                                                            handleModOperator(
+                                                                            std::shared_ptr<BinaryOpNode>& node, 
+                                                                            std::shared_ptr<TypeNode> leftType, 
+                                                                            std::shared_ptr<TypeNode> rightType);
+
+    void                                                            handleBitwiseOperator(
+                                                                            std::shared_ptr<BinaryOpNode>& node, 
+                                                                            std::shared_ptr<TypeNode> leftType, 
+                                                                            std::shared_ptr<TypeNode> rightType);
+
+    void                                                            handlePowOperator(
                                                                             std::shared_ptr<BinaryOpNode>& node, 
                                                                             std::shared_ptr<TypeNode> leftType, 
                                                                             std::shared_ptr<TypeNode> rightType);
@@ -207,11 +235,20 @@ public:
 
     void                                                            debugContexts();
     
-    void                                                            LogError(const std::string& message, std::shared_ptr<ASTNode> node = nullptr);
+    // node - где ошибка; без него берётся проверяемый сейчас оператор. hint - строка "= hint:" под кодом
+    [[noreturn]] void                                               LogError(const std::string& message, std::shared_ptr<ASTNode> node = nullptr, const std::string& hint = "");
+    std::shared_ptr<ASTNode>                                        currentStatement; // Оператор, который проверяется сейчас
+    // Подсказки для "не найдено": похожее имя переменной, функции, поля или типа. Пусто, если похожего нет
+    std::string                                                     hintVariable(const std::string& name);
+    std::string                                                     autoHint(const std::string& message); // Подсказка к частым ошибкам по их тексту
+    std::string                                                     hintFunction(const std::string& name);
+    std::string                                                     hintType(const std::string& name);
+    std::string                                                     hintField(const std::string& name, const std::shared_ptr<StructNode>& structure);
 
     void                                                            visit(SimpleTypeNode& node) override;
     void                                                            visit(GenericTypeNode& node) override;
     void                                                            visit(ProgramNode& node) override;
+    void                                                            visit(NamespaceNode& node) override;
     void                                                            visit(FunctionNode& node) override;
     void                                                            visit(StructNode& node) override;
     void                                                            visit(BlockNode& node) override;

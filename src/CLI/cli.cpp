@@ -18,6 +18,7 @@ void printHelp(const char* programName) {
               << bold << "RUN" << reset << "\n";
     option("run FILE", "Run a program through the JIT");
     option("--compile OUT FILE", "Build a native executable");
+    option("test FILE", "Run the @test functions of a program");
     option("--offOptimization", "Run or build without LLVM optimization");
     option("--timings", "Show how long each compiler stage took");
     std::cout << "\n" << bold << "INSPECT" << reset << "\n";
@@ -27,7 +28,9 @@ void printHelp(const char* programName) {
     std::cout << "\n" << bold << "TEST" << reset << "\n";
     option("--run_tests [FILTER]", "Run the test suite, FILTER selects tests by path");
     option("--verbose", "Show every test");
-    std::cout << "\n" << dim << "  Without FILE the source is read from standard input." << reset << "\n" << std::endl;
+    std::cout << "\n" << bold << "OTHER" << reset << "\n";
+    option("--version", "Show the version");
+    std::cout << "\n" << dim << "  Without FILE: an interactive session in a terminal, otherwise the source is read from standard input." << reset << "\n" << std::endl;
 }
 
 CLIOptions parseArgs(int argc, char* argv[]) {
@@ -35,8 +38,16 @@ CLIOptions parseArgs(int argc, char* argv[]) {
     
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
+        // После файла программы всё принадлежит ей, как у go run и python: флаги компилятора пишут до файла
+        if (!options.inputFile.empty() && options.runJIT && !options.testMode) {
+            options.programArgs.push_back(arg);
+            continue;
+        }
         if (arg == "--help") {
             printHelp(argv[0]);
+            exit(0);
+        } else if (arg == "--version") {
+            std::cout << "monoscript " << MS_VERSION << std::endl;
             exit(0);
         } else if (arg == "--tokens") {
             options.showTokens = true;
@@ -46,6 +57,8 @@ CLIOptions parseArgs(int argc, char* argv[]) {
             options.showSymantic = true;
         } else if (arg == "--run" || arg == "run") {
             options.runJIT = true;
+        } else if (arg == "test") {
+            options.testMode = options.runJIT = true;
         } else if (arg == "--compile") {
             options.compileExecutable = true;
             if (i + 1 < argc) {
@@ -92,10 +105,6 @@ std::string readSourceCode(const std::string& inputFile) {
             sourceCode += line + "\n";
         }
     } else {
-        if (ui::isTerminal(stdin)) {
-            ui::printBanner(stderr);
-            std::cerr << "\n" << ui::style(stderr, ui::DIM) << "  Enter source code, Ctrl+D to finish" << ui::style(stderr, ui::RESET) << "\n\n";
-        }
         std::string line;
         while (std::getline(std::cin, line)) {
             sourceCode += line + "\n";

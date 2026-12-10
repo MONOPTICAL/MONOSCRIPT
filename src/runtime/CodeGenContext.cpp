@@ -32,7 +32,8 @@ llvm::Function* CodeGenContext::getOrDeclareFunction(const std::string& name, ll
     if (!func) // Проверяем существует ли уже эта самая функция
     { // Если функция не найдена в модуле, создаём её 
         const bool checked = name == "ms_panic_index" || name == "ms_panic_result" ||
-            name == "ms_str_at" || name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next";
+            name == "ms_str_at" || name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next" || name == "scat_n" ||
+            name == "ms_chan_new" || name == "ms_chan_send" || name == "ms_chan_recv" || name == "ms_chan_close";
             
         // Если функция является одной из проверяемых, добавляем дополнительный аргумент для контекста паники
         if (checked) {
@@ -60,6 +61,12 @@ llvm::Type* CodeGenContext::getLLVMType(std::shared_ptr<TypeNode> typeNode, llvm
         if (simpleType->name == "i16") return llvm::Type::getInt16Ty(ctx); // 16-битное целое
         if (simpleType->name == "i32") return llvm::Type::getInt32Ty(ctx); // 32-битное целое
         if (simpleType->name == "i64") return llvm::Type::getInt64Ty(ctx); // 64-битное целое
+        if (enumTypeNames().count(simpleType->name)) return llvm::Type::getInt32Ty(ctx); // enum это i32
+        // Без знака те же биты: знак выбирают инструкции (udiv, icmp ult, lshr, zext)
+        if (simpleType->name == "u8") return llvm::Type::getInt8Ty(ctx);
+        if (simpleType->name == "u16") return llvm::Type::getInt16Ty(ctx);
+        if (simpleType->name == "u32") return llvm::Type::getInt32Ty(ctx);
+        if (simpleType->name == "u64") return llvm::Type::getInt64Ty(ctx);
         if (simpleType->name == "float") return llvm::Type::getFloatTy(ctx); // 32-битное число с плавающей точкой
         if (simpleType->name == "f64") return llvm::Type::getDoubleTy(ctx); // 64-битное число с плавающей точкой
         if (simpleType->name == "char") return llvm::Type::getInt8Ty(ctx); // символ
@@ -122,7 +129,8 @@ llvm::StructType* CodeGenContext::getResultStruct(const std::shared_ptr<TypeNode
 llvm::Value* CodeGenContext::allocateObject(llvm::Value* bytes, bool hasReferences, const std::string& name) {
     llvm::FunctionType* allocType = llvm::FunctionType::get(
         llvm::PointerType::get(TheContext, 0), {llvm::Type::getInt64Ty(TheContext)}, false);
-    return Builder.CreateCall(getOrDeclareFunction(hasReferences ? "GC_malloc" : "GC_malloc_atomic", allocType), {bytes}, name);
+    // ms_alloc: мелкие объекты из своих списков свободных блоков (abi.d), крупные через GC_malloc
+    return Builder.CreateCall(getOrDeclareFunction(hasReferences ? "ms_alloc" : "ms_alloc_atomic", allocType), {bytes}, name);
 }
 
 llvm::Value* CodeGenContext::createArray(llvm::Type* elementType, llvm::Value* size) {
@@ -132,11 +140,34 @@ llvm::Value* CodeGenContext::createArray(llvm::Type* elementType, llvm::Value* s
     // Это справочник для llvm как ложаться типы в памяти, о их размерах и выравнивании
     // Сам он не подбирается: его ставит конструктор CodeGenContext из targetMachine()
 
+    const uint64_t headerBytes = layout.getTypeAllocSize(arrayStruct);
+    const uint64_t elementBytes = layout.getTypeAllocSize(elementType);
+    auto* constSize = llvm::dyn_cast<llvm::ConstantInt>(size);
+
+    // Маленький массив одним блоком: данные сразу за заголовком, data указывает внутрь блока.
+    // Пустой [] получает место под первые элементы (до 16 байт), литерал — ровно под свои.
+    // Вырастет — ms_array_reserve переселит данные в отдельный блок, как раньше.
+    // Большие литералы без ссылок остаются отдельным atomic-блоком: сборщику незачем их просматривать
+    constexpr uint64_t INLINE_EMPTY_BYTES = 16;
+    constexpr uint64_t INLINE_LITERAL_BYTES = 64;
+    if (constSize && elementBytes > 0) {
+        const uint64_t count = constSize->getZExtValue();
+        const uint64_t capacity = count == 0 ? INLINE_EMPTY_BYTES / elementBytes : count;
+        const uint64_t dataBytes = capacity * elementBytes;
+        if (capacity > 0 && (count == 0 || elementType->isPointerTy() || dataBytes <= INLINE_LITERAL_BYTES)) {
+            llvm::Value* block = allocateObject(Builder.getInt64(headerBytes + dataBytes), true, "array");
+            llvm::Value* inlineData = Builder.CreateConstInBoundsGEP1_64(Builder.getInt8Ty(), block, headerBytes, "array_inline");
+            Builder.CreateStore(inlineData, Builder.CreateStructGEP(arrayStruct, block, 0));
+            Builder.CreateStore(size, Builder.CreateStructGEP(arrayStruct, block, 1));
+            Builder.CreateStore(Builder.getInt32(capacity), Builder.CreateStructGEP(arrayStruct, block, 2));
+            return block;
+        }
+    }
+
     // В заголовке лежит ссылка на {ptr, i32, i32} - data, length, capacity
-    llvm::Value* header = allocateObject(Builder.getInt64(layout.getTypeAllocSize(arrayStruct)), true, "array");
+    llvm::Value* header = allocateObject(Builder.getInt64(headerBytes), true, "array");
 
     llvm::Value* data;
-    auto* constSize = llvm::dyn_cast<llvm::ConstantInt>(size);
     if (constSize && constSize->isZero()) {
         // Если размер массива равен нулю, то и нехуй выделять память для data
         data = llvm::ConstantPointerNull::get(llvm::PointerType::get(TheContext, 0));
@@ -199,7 +230,7 @@ llvm::Value* CodeGenContext::getArrayElementPtr(llvm::Value* array, llvm::Type* 
         llvm::FunctionType::get(llvm::Type::getVoidTy(TheContext), {i64Type, i32Type, i32Type}, false));
 
     // Вызываем чисто эту самую функцию 
-    Builder.CreateCall(panic, {wideIndex, length, Builder.getInt32(ErrorEngine::getInstance().displayLine(line)), PanicContext});
+    Builder.CreateCall(panic, {wideIndex, length, Builder.getInt32(sourceLine(line)), PanicContext});
     propagatePanic(); // И также как и для любого другого call'а, мы должны обработать панику после вызова функции
     
     // Потом переходим в okBlock
@@ -221,11 +252,15 @@ void CodeGenContext::emitPanic(const std::string& message, int line) {
 
     // Вызываем функцию ms_raise с переданными аргументами
     Builder.CreateCall(raise, {createString(message),
-        Builder.getInt32(ErrorEngine::getInstance().displayLine(line)), PanicContext});
+        Builder.getInt32(sourceLine(line)), PanicContext});
     propagatePanic();
 }
 
 // Возвращает тип структуры паники
+int CodeGenContext::sourceLine(int line) const {
+    return LibraryCode ? 0 : ErrorEngine::getInstance().displayLine(line);
+}
+
 llvm::StructType* CodeGenContext::getPanicStruct() {
     return llvm::StructType::get(TheContext, {Builder.getInt8Ty(), Builder.getInt32Ty(), Builder.getPtrTy(), Builder.getPtrTy()});
 }
@@ -268,7 +303,7 @@ void CodeGenContext::checkPanic() {
     auto lineSlot = Builder.CreateStructGEP(getPanicStruct(), PanicContext, 1); // Получаем указатель на поле с номером строки
     auto line = Builder.CreateLoad(Builder.getInt32Ty(), lineSlot); // Загружаем номер строки
     Builder.CreateStore(Builder.CreateSelect(Builder.CreateICmpEQ(line, Builder.getInt32(0)),
-        Builder.getInt32(ErrorEngine::getInstance().displayLine(CurrentLine)), line), lineSlot); // Если номер строки равен 0, подставляем текущую строку, иначе оставляем как есть
+        Builder.getInt32(sourceLine(CurrentLine)), line), lineSlot); // Если номер строки равен 0, подставляем текущую строку, иначе оставляем как есть
     propagatePanic();
     Builder.SetInsertPoint(ok); // Продолажаем читать программу в блоке ok, если паники нетx`
 }
@@ -282,22 +317,40 @@ llvm::Value* CodeGenContext::emitCall(llvm::Function* function, std::vector<llvm
     return value;
 }
 
-// Every func<> value uses the language calling convention, including native functions.
-llvm::Function* CodeGenContext::functionAdapter(llvm::Function* function) {
-    if (function->hasFnAttribute("ms.panic_context")) return function;
-    const std::string name = "__ms_adapter_" + function->getName().str();
-    if (auto existing = TheModule->getFunction(name)) return existing;
+llvm::StructType* CodeGenContext::getClosureStruct(const std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>>& captures) {
+    std::vector<llvm::Type*> fields = {Builder.getPtrTy()};
+    for (const auto& capture : captures) fields.push_back(getLLVMType(capture.first, TheContext));
+    return llvm::StructType::get(TheContext, fields);
+}
+
+// Функция по имени как значение func<>: объект замыкания без захваченного.
+// Адаптер принимает объект и контекст паники, как лямбда, и зовёт функцию в её собственном соглашении
+llvm::Value* CodeGenContext::functionClosure(llvm::Function* function) {
+    auto layout = getClosureStruct({});
+    // shortcut: объект создаётся в куче при каждом упоминании, глобальную константу loadValueIfPointer загрузил бы как переменную
+    auto closureOf = [&](llvm::Function* adapter) {
+        llvm::Value* closure = allocateObject(llvm::ConstantExpr::getSizeOf(layout), true, "closure");
+        Builder.CreateStore(adapter, closure);
+        return closure;
+    };
+    if (auto existing = TheModule->getFunction("__ms_adapter_" + function->getName().str())) return closureOf(existing);
+    const bool checked = function->hasFnAttribute("ms.panic_context");
     std::vector<llvm::Type*> types(function->getFunctionType()->params().begin(), function->getFunctionType()->params().end());
-    types.push_back(Builder.getPtrTy());
+    if (checked) types.pop_back(); // контекст паники добавим сами в конец
+    const size_t userArguments = types.size();
+    types.push_back(Builder.getPtrTy()); // объект замыкания
+    types.push_back(Builder.getPtrTy()); // контекст паники
     auto adapter = llvm::Function::Create(llvm::FunctionType::get(function->getReturnType(), types, false),
-        llvm::Function::PrivateLinkage, name, TheModule.get());
+        llvm::Function::PrivateLinkage, "__ms_adapter_" + function->getName().str(), TheModule.get());
     adapter->addFnAttr("ms.panic_context");
     llvm::IRBuilder<> builder(llvm::BasicBlock::Create(TheContext, "entry", adapter));
     std::vector<llvm::Value*> args;
-    for (unsigned i = 0; i < function->arg_size(); ++i) args.push_back(adapter->getArg(i));
+    for (size_t i = 0; i < userArguments; ++i) args.push_back(adapter->getArg(i));
+    if (checked) args.push_back(adapter->getArg(userArguments + 1));
     auto value = builder.CreateCall(function, args);
     if (function->getReturnType()->isVoidTy()) builder.CreateRetVoid(); else builder.CreateRet(value);
-    return adapter;
+
+    return closureOf(adapter);
 }
 
 std::string CodeGenContext::findEntryName(const ProgramNode& program) {

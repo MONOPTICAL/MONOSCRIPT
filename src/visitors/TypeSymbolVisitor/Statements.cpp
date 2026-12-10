@@ -3,6 +3,7 @@
 #include "../../CLI/headers/ui.h"
 #include "../../errors/headers/ErrorEngine.h"
 #include <iostream>
+#include <memory>
 
 std::shared_ptr<ASTNode> toStringHandler(std::shared_ptr<ASTNode>& node, TypeSymbolVisitor& visitor);
 std::shared_ptr<TypeNode> functionTypeOf(const FunctionNode& function);
@@ -32,10 +33,10 @@ static std::shared_ptr<TypeNode> widenLiteralType(const std::shared_ptr<TypeNode
 }
 
 // Тип литерала коллекции для вывода T. Ничего не меняет в узлах: приведёт уже проверка вызова с готовым типом
-static std::shared_ptr<TypeNode> literalCollectionType(const std::shared_ptr<BlockNode>& block);
+static std::shared_ptr<TypeNode> literalCollectionType(const std::shared_ptr<BlockNode>& block, TypeSymbolVisitor& visitor);
 
 static std::shared_ptr<TypeNode> literalValueType(const std::shared_ptr<ASTNode>& value, TypeSymbolVisitor& visitor) {
-    if (auto block = std::dynamic_pointer_cast<BlockNode>(value)) return literalCollectionType(block);
+    if (auto block = std::dynamic_pointer_cast<BlockNode>(value)) return literalCollectionType(block, visitor);
     value->accept(visitor);
     return value->implicitCastTo ? value->implicitCastTo : value->inferredType;
 }
@@ -80,9 +81,7 @@ static void unifyTypes(const std::shared_ptr<TypeNode>& parameter, const std::sh
             unifyTypes(generic->typeParameters[i], other->typeParameters[i], names, bindings, fromLiteral, conflict);
 }
 
-static TypeSymbolVisitor* literalVisitor = nullptr;
-
-static std::shared_ptr<TypeNode> literalCollectionType(const std::shared_ptr<BlockNode>& block) {
+static std::shared_ptr<TypeNode> literalCollectionType(const std::shared_ptr<BlockNode>& block, TypeSymbolVisitor& visitor) {
     if (!block || block->statements.empty()) return nullptr;
 
     if (std::dynamic_pointer_cast<KeyValueNode>(block->statements[0])) {
@@ -91,8 +90,8 @@ static std::shared_ptr<TypeNode> literalCollectionType(const std::shared_ptr<Blo
         for (const auto& statement : block->statements) {
             auto pair = std::dynamic_pointer_cast<KeyValueNode>(statement);
             if (!pair) return nullptr;
-            key = mergeElementType(key, literalValueType(pair->key, *literalVisitor), isLiteralExpression(pair->key), haveKey);
-            value = mergeElementType(value, literalValueType(pair->value, *literalVisitor), isLiteralExpression(pair->value), haveValue);
+            key = mergeElementType(key, literalValueType(pair->key, visitor), isLiteralExpression(pair->key), haveKey);
+            value = mergeElementType(value, literalValueType(pair->value, visitor), isLiteralExpression(pair->value), haveValue);
         }
         if (!key || !value) return nullptr;
         auto map = std::make_shared<GenericTypeNode>("map");
@@ -103,12 +102,72 @@ static std::shared_ptr<TypeNode> literalCollectionType(const std::shared_ptr<Blo
     std::shared_ptr<TypeNode> element;
     bool haveValue = false;
     for (const auto& statement : block->statements) {
-        element = mergeElementType(element, literalValueType(statement, *literalVisitor), isLiteralExpression(statement), haveValue);
+        element = mergeElementType(element, literalValueType(statement, visitor), isLiteralExpression(statement), haveValue);
     }
     if (!element) return nullptr;
     auto array = std::make_shared<GenericTypeNode>("array");
     array->typeParameters = {element};
     return array;
+}
+
+// Выбор перегрузки по стоимости приведения аргументов: точное совпадение 0, расширение тем дороже, чем дальше тип,
+// целое в float дороже любого целого. Целый литерал дешевле всего идёт в i32, дробный в f64: f(5) при f(i32) и f(i64) это f(i32)
+std::string TypeSymbolVisitor::resolveOverload(const std::string& name, const std::vector<std::shared_ptr<FunctionNode>>& candidates,
+                                               CallNode& call, const std::vector<std::shared_ptr<TypeNode>>& argTypes, size_t skip)
+{
+    auto literalOf = [](const std::shared_ptr<ASTNode>& argument) -> std::shared_ptr<ASTNode> {
+        if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(argument); unary && unary->op == "-") return unary->operand;
+        return argument;
+    };
+    constexpr int impossible = -1, toFloat = 10;
+    auto cost = [&](const std::shared_ptr<ASTNode>& argument, const std::shared_ptr<TypeNode>& argumentType, const std::string& parameter) {
+        auto literal = literalOf(argument);
+        if (auto number = std::dynamic_pointer_cast<NumberNode>(literal); number && !number->isCharLiteral && !number->isBoolLiteral) {
+            if (isIntegerTypeName(parameter)) return std::abs(getTypeRank(parameter) - getTypeRank("i32"));
+            return isFloatType(parameter) ? toFloat : impossible;
+        }
+        if (std::dynamic_pointer_cast<FloatNumberNode>(literal)) return parameter == "f64" ? 0 : parameter == "float" ? 1 : impossible;
+        if (!argumentType) return (parameter.starts_with("array<") || parameter.starts_with("map<")) ? 0 : impossible; // [] или {}
+        const std::string type = argumentType->toString();
+        if (type == parameter) return 0;
+        if (isIntegerTypeName(type) && isIntegerTypeName(parameter))
+            return isLosslessInt(type, parameter) ? getTypeRank(parameter) - getTypeRank(type) + 1 : impossible;
+        if (isIntegerTypeName(type) && isFloatType(parameter)) return toFloat;
+        if (type == "float" && parameter == "f64") return 1;
+        return impossible;
+    };
+
+    std::vector<std::shared_ptr<FunctionNode>> best;
+    int bestCost = 0;
+    for (const auto& candidate : candidates) {
+        if (candidate->parameters.size() != call.arguments.size() + skip) continue;
+        int total = 0;
+        for (size_t i = 0; i < call.arguments.size() && total != impossible; i++) {
+            const int c = cost(call.arguments[i], argTypes[i], candidate->parameters[i + skip].first->toString());
+            total = c == impossible ? impossible : total + c;
+        }
+        if (total == impossible) continue;
+        if (best.empty() || total < bestCost) { bestCost = total; best = {candidate}; }
+        else if (total == bestCost) best.push_back(candidate);
+    }
+
+    std::string given;
+    for (const auto& type : argTypes) given += (given.empty() ? "" : ", ") + (type ? type->toString() : std::string("[]"));
+    if (best.empty())
+        LogError("No overload of " + name + " accepts (" + given + ")", call.shared_from_this());
+    if (best.size() > 1)
+        LogError("Call of overloaded " + name + "(" + given + ") is ambiguous: " + best[0]->name + " and " + best[1]->name + " fit equally, use ->", call.shared_from_this());
+    return best[0]->name;
+}
+
+std::vector<std::shared_ptr<FunctionNode>> TypeSymbolVisitor::findMethods(const std::shared_ptr<StructNode>& structure, const std::string& name)
+{
+    std::vector<std::shared_ptr<FunctionNode>> methods;
+    if (auto body = std::dynamic_pointer_cast<BlockNode>(structure->body))
+        for (const auto& statement : body->statements)
+            if (auto method = std::dynamic_pointer_cast<FunctionNode>(statement); method && (method->name == name || method->name.starts_with(name + "(")))
+                methods.push_back(method);
+    return methods;
 }
 
 std::string TypeSymbolVisitor::instantiateGeneric(const std::shared_ptr<FunctionNode>& generic, CallNode& call,
@@ -131,8 +190,7 @@ std::string TypeSymbolVisitor::instantiateGeneric(const std::shared_ptr<Function
     for (size_t i = 0; i < call.arguments.size(); i++) {
         std::shared_ptr<TypeNode> literalType;
         if (auto block = std::dynamic_pointer_cast<BlockNode>(call.arguments[i])) {
-            literalVisitor = this;
-            literalType = literalCollectionType(block);
+            literalType = literalCollectionType(block, *this);
         } else if (isLiteralExpression(call.arguments[i])) {
             literalType = argTypes[i];
         }
@@ -174,6 +232,11 @@ std::string TypeSymbolVisitor::instantiateGeneric(const std::shared_ptr<Function
     insideMethod = false;
     if (auto module = genericModules.find(generic->name); module != genericModules.end())
         currentModuleName = module->second;
+    // Копия видит соседей по своему namespace, а не по namespace того, кто её вызвал
+    const std::string outerNamespace = contexts[0].currentNamespace;
+    const std::string outerScopePath = contexts[0].scopePath;
+    const auto ownNamespace = genericNamespaces.find(generic->name);
+    contexts[0].currentNamespace = contexts[0].scopePath = ownNamespace != genericNamespaces.end() ? ownNamespace->second : "";
 
     try {
         instance->accept(*this);
@@ -187,6 +250,8 @@ std::string TypeSymbolVisitor::instantiateGeneric(const std::shared_ptr<Function
         throw;
     }
 
+    contexts[0].currentNamespace = outerNamespace;
+    contexts[0].scopePath = outerScopePath;
     contexts.insert(contexts.end(), callerContexts.begin(), callerContexts.end());
     loopDepth = outerLoopDepth;
     insideMethod = outerInMethod;
@@ -203,7 +268,7 @@ std::string TypeSymbolVisitor::instantiateGeneric(const std::shared_ptr<Function
 std::string moduleNameOf(const std::string& path) {
     if (!path.ends_with(".ms") && path.find('/') == std::string::npos) return path;
     const auto file = std::filesystem::weakly_canonical(path);
-    const auto std = std::filesystem::weakly_canonical(STDLIB_MS_PATH);
+    const auto std = std::filesystem::weakly_canonical(loader::findStdDir());
     auto relative = file.lexically_relative(std);
     if (!relative.empty() && *relative.begin() != "..") {
         std::string name = relative.replace_extension().generic_string();
@@ -226,39 +291,104 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
     std::unordered_map<std::string, Scope> ownFunctions;
     std::vector<std::pair<std::string, std::shared_ptr<ImportNode>>> imports;
 
+    // У шаблона каждый тип должен выводиться из аргументов: при вызове тип не пишется
+    const auto checkGenericParameters = [&](const std::shared_ptr<FunctionNode>& function) {
+        if (function->typeParameters.empty()) return;
+        if (hasLabel(function, "@entry") || function->name == "main")
+            LogError("Entry function " + function->name + " cannot be generic", function);
+        for (const auto& name : function->typeParameters) {
+            bool mentioned = false;
+            for (const auto& parameter : function->parameters)
+                mentioned = mentioned || typeMentions(parameter.first, name);
+            if (!mentioned)
+                LogError("Type " + name + " of generic function " + function->name + " must appear in its parameters", function);
+        }
+    };
+
+    std::map<std::string, std::vector<std::shared_ptr<FunctionNode>>> sameName; // перегрузки: f с разными параметрами
+
     for (const auto& statement : node.body) {
         if (auto mark = std::dynamic_pointer_cast<ModuleMark>(statement))
             module = moduleNameOf(mark->moduleName);
         else if (auto import = std::dynamic_pointer_cast<ImportNode>(statement))
             imports.push_back({module, import});
         else if (auto structure = std::dynamic_pointer_cast<StructNode>(statement)) {
+            // Шаблон сам не структура: копии Stack<i32> появятся при первом упоминании типа
+            if (!structure->typeParameters.empty()) {
+                if (genericStructs.count(structure->name)) LogError("Struct already defined: " + structure->name, structure);
+                genericStructs[structure->name] = structure;
+            }
             // Структуру можно использовать выше её определения
-            if (!registry.findStruct(structure->name))
+            else if (!registry.findStruct(structure->name))
                 registry.addStruct(structure->name, std::make_shared<StructNode>(structure->name, structure->body));
         }
+        else if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(statement)) {
+            // namespace и его функции видны выше объявления, как обычные функции
+            if (registry.findNamespace(ns->name))
+                LogError("Namespace already defined: " + ns->name, ns);
+            registry.addNamespace(ns->name, ns);
+            if (ns->isEnum) registry.addBuiltinType(ns->name, std::make_shared<SimpleTypeNode>(ns->name)); // Color это тип
+            if (auto block = std::dynamic_pointer_cast<BlockNode>(ns->body))
+                for (const auto& inner : block->statements)
+                    // [enum]Kind внутри [namespace]json: парсер уже назвал его json.Kind
+                    if (auto nested = std::dynamic_pointer_cast<NamespaceNode>(inner); nested && nested->isEnum) {
+                        if (registry.findNamespace(nested->name))
+                            LogError("Namespace already defined: " + nested->name, nested);
+                        registry.addNamespace(nested->name, nested);
+                        registry.addBuiltinType(nested->name, std::make_shared<SimpleTypeNode>(nested->name));
+                    }
+                    else if (auto function = std::dynamic_pointer_cast<FunctionNode>(inner); function && function->associated.empty()) {
+                        checkGenericParameters(function);
+                        function->name = ns->name + "." + function->name;
+                        sameName[function->name].push_back(function);
+                        declaredFunctions.emplace(function->name, function);
+                        if (!function->typeParameters.empty()) {
+                            genericModules[function->name] = module;
+                            genericNamespaces[function->name] = ns->name;
+                        }
+                    }
+        }
         else if (auto function = std::dynamic_pointer_cast<FunctionNode>(statement); function && function->associated.empty()) {
-            // У шаблона каждый тип должен выводиться из аргументов: при вызове тип не пишется
-            if (!function->typeParameters.empty()) {
-                if (hasLabel(function, "@entry") || function->name == "main")
-                    LogError("Entry function " + function->name + " cannot be generic", function);
-                for (const auto& name : function->typeParameters) {
-                    bool mentioned = false;
-                    for (const auto& parameter : function->parameters)
-                        mentioned = mentioned || typeMentions(parameter.first, name);
-                    if (!mentioned)
-                        LogError("Type " + name + " of generic function " + function->name + " must appear in its parameters", function);
-                }
-            }
+            checkGenericParameters(function);
 
             ownFunctions[module].emplace(function->name, function);
 
             // Внутреннее имя, чтобы одинаковые функции разных модулей не мешали друг другу
             if (module != mainModule)
                 function->name = module + "::" + function->name;
+            sameName[function->name].push_back(function);
             declaredFunctions.emplace(function->name, function);
             if (!function->typeParameters.empty()) genericModules[function->name] = module;
         }
     }
+
+    // Перегрузка: у каждой своё внутреннее имя f(i32,string), а вызов выбирает по типам аргументов
+    for (auto& [name, functions] : sameName) {
+        if (functions.size() < 2) continue;
+        std::set<std::string> signatures;
+        for (const auto& function : functions) {
+            if (!function->typeParameters.empty())
+                LogError("Generic function " + name + " cannot be overloaded", function);
+            if (hasLabel(function, "@entry") || name == "main")
+                LogError("Entry function " + name + " cannot be overloaded", function);
+            std::string signature;
+            for (const auto& parameter : function->parameters)
+                signature += (signature.empty() ? "" : ",") + parameter.first->toString();
+            if (!signatures.insert(signature).second)
+                LogError("Function " + name + "(" + signature + ") is already defined", function);
+            function->name = name + "(" + signature + ")";
+            declaredFunctions[function->name] = function;
+        }
+        declaredFunctions.erase(name);
+        overloads[name] = functions;
+    }
+
+    // Сигнатуры видны выше определения функции: Box<i32> из них нужен до её обхода. Шаблоны уже собраны
+    for (const auto& [name, declared] : declaredFunctions)
+        if (auto function = std::dynamic_pointer_cast<FunctionNode>(declared); function && function->typeParameters.empty()) {
+            instantiateStruct(function->returnType->toString());
+            for (const auto& parameter : function->parameters) instantiateStruct(parameter.first->toString());
+        }
 
     moduleScopes = ownFunctions;
 
@@ -311,6 +441,7 @@ void TypeSymbolVisitor::visit(ProgramNode &node)
     collectDeclarations(node);
 
     for (const auto& statement : node.body) {
+        currentStatement = statement;
         statement->accept(*this);
     }
 
@@ -319,10 +450,37 @@ void TypeSymbolVisitor::visit(ProgramNode &node)
     node.body.insert(node.body.begin(), hoistedStructs.begin(), hoistedStructs.end());
 }
 
+void TypeSymbolVisitor::visit(NamespaceNode &node)
+{
+    // Добавляем пространство имён в текущий контекст
+    contexts.back().namespaces[node.name] = node.shared_from_this();
+
+    // Внутри namespace можно объявить только enum: его значения это константы, у них нет своей области видимости
+    const bool nestedEnum = node.isEnum && contexts.size() == 1 && !contexts.back().currentNamespace.empty();
+    if(!contexts.back().scopePath.empty() && !nestedEnum)
+        LogError("Only an enum can be declared inside a namespace");
+
+    // Уже зарегистрирован в collectDeclarations
+    const std::string outerScopePath = contexts.back().scopePath, outerNamespace = contexts.back().currentNamespace;
+    contexts.back().scopePath = node.name;
+    contexts.back().currentNamespace = node.name;
+    // Проходим по телу пространства имён
+    node.body->accept(*this);
+    contexts.back().scopePath = outerScopePath; // Возвращаем внешний namespace после обработки тела
+    contexts.back().currentNamespace = outerNamespace;
+}
+
 void TypeSymbolVisitor::visit(FunctionNode &node)
 {
     if (!node.typeParameters.empty()) return; // Проверяются только копии шаблона
     ui::stageDetail(node.name);
+    std::string visibleName = node.name;
+    const std::string parent = contexts.back().scopePath;
+    // Функция namespace получает полное имя ns.f, как структура в StructClass.cpp. Обычно его уже дал collectDeclarations
+    if (contexts.size() == 1 && node.associated.empty() && !parent.empty()) {
+        if (node.name.starts_with(parent + ".")) visibleName = node.name.substr(parent.size() + 1);
+        else node.name = parent + "." + node.name;
+    }
     // Проверяем, существует ли функция в реестре(в текущем контексте или глобальном)
     // Если вызов выше определения уже положил сюда эту же функцию, это не повтор
     auto existingFunction = contexts.back().functions.find(node.name);
@@ -335,7 +493,6 @@ void TypeSymbolVisitor::visit(FunctionNode &node)
 
     // У каждой локальной функции свой символ LLVM, иначе одноимённые в разных функциях сольются в одну
     static int localFunctions = 0;
-    const std::string visibleName = node.name;
     if (contexts.size() > 1 && node.associated.empty())
         node.name += "::local" + std::to_string(++localFunctions);
 
@@ -344,8 +501,9 @@ void TypeSymbolVisitor::visit(FunctionNode &node)
 
     std::unordered_map<std::string, std::shared_ptr<TypeNode>> args = {};
 
-    // Простой тип возврата может быть void, которого нет в реестре типов
-    if (std::dynamic_pointer_cast<GenericTypeNode>(node.returnType)) {
+    // Простой тип возврата может быть void, которого нет в реестре типов. Box<i32> это копия шаблона: её надо создать
+    // Короткое имя структуры из namespace (Addr) тоже надо переписать на полное
+    if (node.returnType->toString() != "void") {
         node.returnType->accept(*this);
     }
 
@@ -405,19 +563,34 @@ void TypeSymbolVisitor::visit(FunctionNode &node)
     if(isEntry && !node.parameters.empty())
         LogError("Entry function " + node.name + " cannot have parameters yet", node.shared_from_this());
 
+    // Тест зовёт раннер ms test: аргументов ему взять неоткуда, а провал виден по панике или result с ошибкой
+    if (std::find(node.labels.begin(), node.labels.end(), "@test") != node.labels.end()) {
+        if (!node.associated.empty() || contexts.size() > 1 || !node.typeParameters.empty())
+            LogError("Test " + node.name + " must be a top-level non-generic function", node.shared_from_this());
+        if (isEntry)
+            LogError("Test " + node.name + " cannot be an entry function", node.shared_from_this());
+        if (!node.parameters.empty())
+            LogError("Test " + node.name + " cannot have parameters", node.shared_from_this());
+        const std::string returned = node.returnType->toString();
+        if (returned != "void" && returned != "result<void>")
+            LogError("Test " + node.name + " must return void or result<void>", node.shared_from_this());
+    }
+
     // Если не вывилась ошибка, добавляем функцию в реестр
     Context currentFunction = {
         .labels = labels, // Добавляем метки функции
         .variables = variables, // Добавляем переменные текущего контекста
         .functions = functions, // Добавляем функции текущего контекста
         .currentFunctionName = node.name,       // Имя функции 
+        .currentNamespace = contexts.back().currentNamespace,
         .returnType = node.returnType,          // Тип возвращаемого значения
         .returnedValue = false                  // Возвращаемое значение
     };
-    const std::string& parent = contexts.back().scopePath;
     currentFunction.scopePath = parent.empty() ? visibleName : parent + "." + visibleName;
 
+#if DEBUG
     std::cout << "Current scope path: " << currentFunction.scopePath << std::endl;
+#endif
     // Добавляем параметры функции в текущий контекст
     for (const auto& param : args) {
         auto varNode = std::make_shared<VariableAssignNode>(
@@ -429,11 +602,19 @@ void TypeSymbolVisitor::visit(FunctionNode &node)
         currentFunction.variables[param.first] = varNode;
     }
 
+    // Захваченное лямбдой видно как константа: это копия значения на момент создания
+    for (const auto& [type, name] : node.captures) {
+        auto captured = std::make_shared<VariableAssignNode>(name, false, type, nullptr);
+        captured->isCaptured = true;
+        captured->inferredType = type;
+        currentFunction.variables[name] = captured;
+    }
+
     // Если функция находится в глобальном контексте, то добавляем ее в глобальный реестр(глобальный контекст - это первый элемент в векторе)
     // Если функция не является методом класса, то добавляем ее в глобальный реестр
     // Метод вызывается только через объект, как функция он не виден
     if(node.associated.empty()) {
-        if(contexts.size() == 1)
+        if(contexts.size() == 1) // снаружи функция namespace видна только по полному имени
             contexts[0].functions[node.name] = node.shared_from_this();
         else {
             contexts.back().functions[node.name] = node.shared_from_this();
@@ -454,7 +635,8 @@ void TypeSymbolVisitor::visit(FunctionNode &node)
     insideMethod = outerInMethod;
 
     if(contexts.back().returnedValue == false && contexts.back().returnType->toString() != "void") {
-        LogError("Function " + node.name + " must return a value of type " + contexts.back().returnType->toString());
+        LogError("Function " + node.name + " must return a value of type " + contexts.back().returnType->toString(), node.shared_from_this(),
+                 "add a return at the end: some path through " + node.name + " ends without one");
     }
 
     contexts.pop_back(); // Убираем текущий контекст
@@ -486,7 +668,10 @@ void TypeSymbolVisitor::checkCallArguments(std::vector<std::shared_ptr<ASTNode>>
 
 void TypeSymbolVisitor::visit(BlockNode &node)
 {
+    const auto outerStatement = currentStatement;
+    struct Restore { std::shared_ptr<ASTNode>& slot; std::shared_ptr<ASTNode> value; ~Restore() { slot = value; } } restore{currentStatement, outerStatement};
     for (const auto& statement : node.statements) {
+        if (statement && statement->line >= 0) currentStatement = statement;
         statement->accept(*this);
 
         // Забытая проверка ошибки: write_text(...) без чтения результата молча теряет ошибку
@@ -510,13 +695,16 @@ static std::string getType(std::shared_ptr<ASTNode> expression, std::string type
         else
             return type;
     else if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(expression))
-        return (unary->op == "neg" || unary->op == "try") ? type : "i1";
+        return (unary->op == "neg" || unary->op == "try" || unary->op == "bnot") ? type : "i1";
     else
         return type;
 };
 
 void TypeSymbolVisitor::visit(VariableAssignNode &node)
 {
+    // Переменная namespace получает полное имя Xyi.x, как функции и структуры
+    if (contexts.size() == 1 && !contexts.back().currentNamespace.empty())
+        node.name = contexts.back().currentNamespace + "." + node.name;
     // Проверяем, существует ли переменная в реестре. _ можно объявлять сколько угодно: так игнорируют result
     if (node.name != "_" && contexts.back().variables.find(node.name) != contexts.back().variables.end()) {
         LogError("Variable already defined: " + node.name);
@@ -525,6 +713,10 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
     // Проверяем тип переменной
     node.type->accept(*this);
     std::string varType = node.type->toString();
+    // Stack<i32> s = Stack(): аргументы шаблона берутся из типа переменной, как у [] и ok(x)
+    if (auto call = std::dynamic_pointer_cast<CallNode>(node.expression);
+        call && genericStructs.count(call->callee) && varType.starts_with(call->callee + "<"))
+        call->callee = varType;
     bool isAuto = false;
     bool isStrict = checkLabels("@strict");
 
@@ -554,7 +746,8 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
                 LogError("Global final variable '" + node.name + "' must have a value", node.shared_from_this());
         } else if (!noValue->isEmptyLiteral && node.isConst) {
             LogError("Constant '" + node.name + "' must have a value", node.shared_from_this());
-        } else if (!noValue->isEmptyLiteral && (isCollection || registry.findStruct(varType))) {
+        // У func и enum нет значения по умолчанию: пустая функция упадёт при вызове, а 0 может не быть значением enum
+        } else if (!noValue->isEmptyLiteral && (isCollection || registry.findStruct(varType) || varType.starts_with("func") || enumTypeNames().count(varType))) {
             LogError("Variable '" + node.name + "' of type " + varType + " must have a value", node.shared_from_this());
         }
     }
@@ -612,6 +805,9 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
         if (isAuto && exprType && exprType->toString() == "result literal") {
             LogError("Cannot infer the type of " + std::dynamic_pointer_cast<CallNode>(node.expression)->callee + "(), declare it: result<T> " + node.name + " = ...", node.shared_from_this());
         }
+        if (isAuto && exprType && exprType->toString() == "chan literal") {
+            LogError("Cannot infer the type of chan(), declare it: chan<T> " + node.name + " = chan(n)", node.shared_from_this());
+        }
 
         if (std::dynamic_pointer_cast<GenericTypeNode>(exprType)) {
             if (isAuto)
@@ -639,9 +835,16 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
     // Добавляем переменную в реестр
     auto varNode = std::make_shared<VariableAssignNode>(node.name, node.isConst, node.type, node.expression);
     varNode->inferredType = node.type; // Устанавливаем тип переменной
-    if (node.type && node.type->toString().find("func") != std::string::npos) {
+    // Явно объявленная локальная func<...> хранит замыкание и вызывается по имени. Замыкание можно хранить и в поле
+    // структуры, массиве или map: вызывают его, взяв в локальную func<...>. Глобальную func и auto без лямбды пока нельзя
+    auto funcType = std::dynamic_pointer_cast<GenericTypeNode>(node.type);
+    const bool localFunction = funcType && funcType->baseName == "func" && contexts.size() > 1 && contexts.back().returnType
+        && (!isAuto || std::dynamic_pointer_cast<LambdaNode>(node.expression)); // f ^= [i32](i32: a) -> a + 1
+    const bool storedFunction = contexts.size() > 1 && !isAuto && (contexts.back().isStruct || !funcType || funcType->baseName != "func");
+    if (node.type && node.type->toString().find("func") != std::string::npos && !localFunction && !storedFunction) {
         LogError("Functions can only be passed as arguments, not stored in variables: " + node.name, node.shared_from_this());
     }
+    if (localFunction && node.expression) checkPureFuncSource(node.expression, node.name);
     varNode->isDeferred = node.isDeferred;
     if (node.isDeferred) {
         finalLoopDepth[varNode.get()] = loopDepth;
@@ -662,6 +865,12 @@ void TypeSymbolVisitor::visit(ReturnNode &node)
     if (contexts.back().currentFunctionName.empty()) {
         LogError("Return statement outside of function", node.shared_from_this());
     }
+
+    // return Box(): аргументы шаблона из типа возврата функции
+    if (auto call = std::dynamic_pointer_cast<CallNode>(node.expression);
+        call && genericStructs.count(call->callee) && contexts.back().returnType
+        && contexts.back().returnType->toString().starts_with(call->callee + "<"))
+        call->callee = contexts.back().returnType->toString();
 
     // Проверяем тип возвращаемого значения
     if (node.expression)
@@ -687,9 +896,10 @@ void TypeSymbolVisitor::visit(ReturnNode &node)
 
 // TODO: Переделать функцию полность потому что она хуйня ебанная
 void TypeSymbolVisitor::visit(VariableReassignNode& node) {
+    resolveNamespaceVariable(node.name);
     // Проверяем, существует ли переменная в реестре
     if (contexts.back().variables.find(node.name) == contexts.back().variables.end()) {
-        LogError("Variable not found: " + node.name, node.shared_from_this());
+        LogError("Variable not found: " + node.name, node.shared_from_this(), hintVariable(node.name));
     }
 
     std::shared_ptr<VariableAssignNode> varAssign = std::dynamic_pointer_cast<VariableAssignNode>(contexts.back().variables[node.name]);
@@ -703,12 +913,18 @@ void TypeSymbolVisitor::visit(VariableReassignNode& node) {
     if (varAssign->isConst && !varAssign->isDeferred) {
         LogError("Cannot reassign constant variable: " + node.name, node.shared_from_this());
     }
+    if (varAssign->isCaptured) {
+        LogError("Cannot assign to captured variable " + node.name + ": the lambda has its own copy", node.shared_from_this());
+    }
     if (varAssign->isDeferred) {
         if (maybeAssignedFinals.count(varAssign.get()))
             LogError("Final variable '" + node.name + "' is already assigned", node.shared_from_this());
         if (loopDepth > finalLoopDepth[varAssign.get()])
             LogError("Final variable '" + node.name + "' cannot be assigned in a loop", node.shared_from_this());
     }
+
+    if (auto funcType = std::dynamic_pointer_cast<GenericTypeNode>(varType); funcType && funcType->baseName == "func")
+        checkPureFuncSource(node.expression, node.name);
 
     std::string expressionType;
     if (varTypeStr.starts_with("array")
@@ -870,8 +1086,9 @@ void TypeSymbolVisitor::visit(ForNode& node) {
         if (node.iterable->inferredType && node.iterable->inferredType->toString() == "string") {
             node.varType = registry.findType("char"); // for c in s: по байтам строки
         } else {
-            if (!collection || (collection->baseName != "array" && collection->baseName != "map")) {
-                LogError("for expects an array, map, string or range(n), got " + (node.iterable->inferredType ? node.iterable->inferredType->toString() : std::string("unknown")), node.iterable);
+            // for x in ch: читает канал, пока его не закроют и не опустошат
+            if (!collection || (collection->baseName != "array" && collection->baseName != "map" && collection->baseName != "chan")) {
+                LogError("for expects an array, map, string or range(n), or a channel, got " + (node.iterable->inferredType ? node.iterable->inferredType->toString() : std::string("unknown")), node.iterable);
             }
 
             node.varType = collection->typeParameters[0]; // Переменная цикла это элемент массива
@@ -974,6 +1191,15 @@ void TypeSymbolVisitor::visit(ContinueNode& node) {
 }
 
 void TypeSymbolVisitor::visit(CallNode& node) { 
+    if (genericStructs.count(node.callee))
+        LogError("Struct " + node.callee + " needs its type arguments from the target: write " + node.callee + "<...> x = " + node.callee + "()", node.shared_from_this());
+    // Внутри namespace m короткий вызов g() это m.g(). Соседняя функция важнее глобальной с тем же именем,
+    // иначе sort пользователя подменил бы sort внутри arrays. Важнее только локальная функция и переменная func
+    if (const std::string& ns = contexts.back().currentNamespace; !ns.empty()
+        && !findLocalFunction(contexts.back(), node.callee) && !contexts.back().variables.count(node.callee)
+        && (declaredFunctions.count(ns + "." + node.callee) || overloads.count(ns + "." + node.callee)))
+        node.callee = ns + "." + node.callee;
+
     // Делаем список типов аргументов
     std::vector<std::shared_ptr<TypeNode>> argTypes;
     for (size_t i = 0; i < node.arguments.size(); ++i) {
@@ -983,6 +1209,28 @@ void TypeSymbolVisitor::visit(CallNode& node) {
             argTypes.push_back(node.arguments[i]->implicitCastTo);
         else
             argTypes.push_back(node.arguments[i]->inferredType);
+    }
+
+    // Перегруженная f: выбираем по типам аргументов. Переменная func с тем же именем важнее
+    if (auto group = overloads.find(node.callee); group != overloads.end() && !contexts.back().variables.count(node.callee))
+        node.callee = resolveOverload(group->first, group->second, node, argTypes);
+
+    // table["k"](3): func из выражения
+    if (node.calleeValue) {
+        if (checkLabels("@pure"))
+            LogError("Pure function cannot call a func taken from a collection or a field: it may have side effects", node.shared_from_this());
+        node.calleeValue->accept(*this);
+        auto type = std::dynamic_pointer_cast<GenericTypeNode>(node.calleeValue->inferredType);
+        if (!type || type->baseName != "func")
+            LogError("Only a func value can be called with (), got " + (node.calleeValue->inferredType ? node.calleeValue->inferredType->toString() : "unknown"), node.shared_from_this());
+        std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters;
+        for (size_t i = 0; i + 1 < type->typeParameters.size(); i++) parameters.push_back({type->typeParameters[i], ""});
+        if (node.arguments.size() != parameters.size())
+            LogError("The func value expects " + std::to_string(parameters.size()) + " arguments, got " + std::to_string(node.arguments.size()), node.shared_from_this());
+        checkCallArguments(node.arguments, parameters, 0, "The func value");
+        node.functionValueType = type;
+        node.inferredType = type->typeParameters.back();
+        return;
     }
 
     // keep(x), где keep это параметр типа func. Переменная важнее функции с таким же именем
@@ -1010,8 +1258,12 @@ void TypeSymbolVisitor::visit(CallNode& node) {
         node.callee = local->name;
     } else if (scope != moduleScopes.end()) {
         auto visible = scope->second.find(node.callee);
-        if (visible != scope->second.end())
+        if (visible != scope->second.end()) {
             node.callee = visible->second->name;
+            // Область модуля хранит одну перегрузку на имя: lib::show(i32). Выбираем из всей группы lib::show
+            if (auto group = overloads.find(node.callee.substr(0, node.callee.find('('))); group != overloads.end())
+                node.callee = resolveOverload(group->first, group->second, node, argTypes);
+        }
     }
 
     if (contexts.back().structsFullName.count(node.callee)) {
@@ -1036,6 +1288,54 @@ void TypeSymbolVisitor::visit(CallNode& node) {
         return;
     }
 
+    // spawn(f): f без параметров выполняется в новом потоке, wait(t) ждёт её и отдаёт result<T>. Функция с таким же именем важнее
+    if ((node.callee == "spawn" || node.callee == "wait")
+        && contexts.back().functions.find(node.callee) == contexts.back().functions.end()
+        && declaredFunctions.find(node.callee) == declaredFunctions.end()) {
+        if (node.arguments.size() != 1) {
+            LogError(node.callee + " expects 1 argument, got " + std::to_string(node.arguments.size()), node.shared_from_this());
+        }
+        auto given = std::dynamic_pointer_cast<GenericTypeNode>(argTypes[0]);
+        const std::string expected = node.callee == "spawn" ? "func" : "task";
+        if (!given || given->baseName != expected || given->typeParameters.size() != 1) {
+            LogError(node.callee == "spawn"
+                ? "spawn expects a function without parameters, for example spawn([i32]() -> work(10)), got " + (argTypes[0] ? argTypes[0]->toString() : std::string("a literal"))
+                : "wait expects a task, got " + (argTypes[0] ? argTypes[0]->toString() : std::string("a literal")), node.arguments[0]);
+        }
+        // Захват лямбды кодген копирует для нового потока. У переменной func захват неизвестен, скопировать его нельзя
+        if (node.callee == "spawn") {
+            auto name = std::dynamic_pointer_cast<IdentifierNode>(node.arguments[0]);
+            if (!std::dynamic_pointer_cast<LambdaNode>(node.arguments[0]) && (!name || contexts.back().variables.count(name->name)))
+                LogError("spawn takes a lambda or a function name: the objects a func value captured could not be copied for the new thread", node.arguments[0]);
+        }
+        auto type = std::make_shared<GenericTypeNode>(node.callee == "spawn" ? "task" : "result");
+        type->typeParameters = {given->typeParameters[0]};
+        node.inferredType = type;
+        return;
+    }
+
+    // chan(n): тип ему задаёт место, куда его кладут, как ok() и err(). send, recv и close работают с chan<T>
+    if ((node.callee == "chan" || node.callee == "send" || node.callee == "recv" || node.callee == "close")
+        && contexts.back().functions.find(node.callee) == contexts.back().functions.end()
+        && declaredFunctions.find(node.callee) == declaredFunctions.end()) {
+        const size_t expected = node.callee == "send" ? 2 : 1;
+        if (node.arguments.size() != expected) {
+            LogError(node.callee + " expects " + std::to_string(expected) + " argument" + (expected == 1 ? "" : "s") + ", got " + std::to_string(node.arguments.size()), node.shared_from_this());
+        }
+        if (node.callee == "chan") {
+            checkConversion(node.arguments[0], "i32", "chan: capacity: ");
+            node.inferredType = std::make_shared<SimpleTypeNode>("chan literal");
+            return;
+        }
+        auto channel = std::dynamic_pointer_cast<GenericTypeNode>(argTypes[0]);
+        if (!channel || channel->baseName != "chan" || channel->typeParameters.size() != 1) {
+            LogError(node.callee + " expects a channel, got " + (argTypes[0] ? argTypes[0]->toString() : std::string("a literal")), node.arguments[0]);
+        }
+        if (node.callee == "send") checkConversion(node.arguments[1], channel->typeParameters[0]->toString(), "send: ");
+        node.inferredType = node.callee == "recv" ? channel->typeParameters[0] : std::make_shared<SimpleTypeNode>("void");
+        return;
+    }
+
     // len(a): длина массива. Функция с таким же именем важнее
     if (node.callee == "len"
         && contexts.back().functions.find(node.callee) == contexts.back().functions.end()
@@ -1051,6 +1351,27 @@ void TypeSymbolVisitor::visit(CallNode& node) {
         }
         node.inferredType = registry.findType("i32");
         return;
+    }
+
+    if(node.callee == "typeof")
+    {
+        // просто меняем call node на cstr() и пишем в аргумент тип
+        node.callee = "cstr";
+        if (node.arguments.empty()) {
+            LogError("type() expects one argument", node.shared_from_this());
+        }
+
+        if(node.arguments.size() > 1)
+            LogError("type() expects at most one argument", node.shared_from_this());
+
+        // если он решил проверить array или map(не переменную а чисто её инициализировать внутри вызова) то их надо завалидейтить
+        if (auto block = std::dynamic_pointer_cast<BlockNode>(node.arguments[0])) {
+            argTypes[0] = literalCollectionType(block, *this); // GenericTypeNode("array", {elementType})
+        }
+
+        node.arguments.pop_back();
+        node.arguments.push_back(std::make_shared<StringNode>(argTypes[0] ? argTypes[0]->toString() : "unknown"));
+        argTypes[0] = registry.findType("string");
     }
 
     // cstr(x): значение в строку, тем же способом, что и в склейке "x=" + n. Функция с таким же именем важнее
@@ -1072,7 +1393,8 @@ void TypeSymbolVisitor::visit(CallNode& node) {
             return firstStatement && firstStatement->isCharLiteral;
         }();
 
-        if (getTypeRank(argumentType) == 0 && argumentType != "char" && !isCharArrayLiteral && argumentType != "array<char>") {
+        // enum печатается своим числом
+        if (getTypeRank(argumentType) == 0 && argumentType != "char" && !isCharArrayLiteral && argumentType != "array<char>" && !enumTypeNames().count(argumentType)) {
             LogError("cstr expects a number, char or string, got " + argumentType, node.arguments[0]);
         }
         if (std::dynamic_pointer_cast<BinaryOpNode>(node.arguments[0]) || std::dynamic_pointer_cast<UnaryOpNode>(node.arguments[0])) {
@@ -1157,11 +1479,36 @@ void TypeSymbolVisitor::visit(CallNode& node) {
     }
 
     // Создание структуры: P(). Функция с таким же именем важнее
+    // x() внутри namespace Xyi создаёт Xyi.x
+    if (auto fullName = findStructFullName(node.callee); fullName
+        && contexts.back().functions.find(node.callee) == contexts.back().functions.end()
+        && declaredFunctions.find(node.callee) == declaredFunctions.end())
+        node.callee = *fullName;
     if (contexts.back().functions.find(node.callee) == contexts.back().functions.end()
         && declaredFunctions.find(node.callee) == declaredFunctions.end()
         && registry.findStruct(node.callee)) {
-        if (!node.arguments.empty()) {
-            LogError("Struct " + node.callee + " has no constructor with arguments yet", node.shared_from_this());
+        // P(args) это P() и затем init(args). P() вызывает init, только если есть init без параметров
+        auto inits = findMethods(registry.findStruct(node.callee), "init");
+        for (const auto& init : inits)
+            if (init->returnType->toString() != "void")
+                LogError("init of struct " + node.callee + " must return void", init);
+        std::shared_ptr<FunctionNode> init;
+        if (inits.empty() && !node.arguments.empty())
+            LogError("Struct " + node.callee + " has no init method, so it cannot take arguments", node.shared_from_this());
+        else if (inits.size() == 1 && (!node.arguments.empty() || inits[0]->parameters.size() == 1))
+            init = inits[0];
+        else if (inits.size() > 1 && node.arguments.empty()) {
+            for (const auto& candidate : inits) if (candidate->parameters.size() == 1) init = candidate;
+        }
+        else if (inits.size() > 1) {
+            const std::string chosen = resolveOverload(node.callee + ".init", inits, node, argTypes, 1);
+            for (const auto& candidate : inits) if (candidate->name == chosen) init = candidate;
+        }
+        if (init) {
+            if (node.arguments.size() + 1 != init->parameters.size())
+                LogError("Constructor " + node.callee + " expects " + std::to_string(init->parameters.size() - 1) + " arguments, got " + std::to_string(node.arguments.size()), node.shared_from_this());
+            checkCallArguments(node.arguments, init->parameters, 1, "Constructor " + node.callee);
+            node.init = init->name;
         }
         node.inferredType = std::make_shared<SimpleTypeNode>(node.callee);
         return;
@@ -1193,14 +1540,25 @@ void TypeSymbolVisitor::visit(CallNode& node) {
 
         // Функция нихуя не найдена
         else
-            LogError("Function not found: " + node.callee, node.shared_from_this());
+            LogError("Function not found: " + node.callee, node.shared_from_this(), hintFunction(node.callee));
     }
 
     // Проверяем типы аргументов
     std::shared_ptr<FunctionNode> func = std::dynamic_pointer_cast<FunctionNode>(contexts.back().functions[node.callee]);
 
+    // ns.f, вызванная выше своего определения: короткие имена структур в её сигнатуре ещё не переписаны,
+    // и result<Value> не совпал бы с result<json.Value>
+    if (func->name.find('.') != std::string::npos) {
+        qualifyStructNames(func->returnType);
+        for (const auto& parameter : func->parameters) qualifyStructNames(parameter.first);
+    }
+
     if (checkLabels("@pure") && std::find(func->labels.begin(), func->labels.end(), "@pure") == func->labels.end())
         LogError("Pure function cannot call impure function: " + node.callee, node.shared_from_this());
+
+    // shortcut: передача теста по имени как func<> не ловится, добавить проверку в IdentifierNode, если начнут так делать
+    if (std::find(func->labels.begin(), func->labels.end(), "@test") != func->labels.end())
+        LogError("Test " + node.callee + " cannot be called, it runs only under ms test", node.shared_from_this());
 
     // Проверяем количество аргументов
     if (argTypes.size() != func->parameters.size()) {
@@ -1266,4 +1624,19 @@ void TypeSymbolVisitor::visit(AttemptNode& node) {
     assignedFinals = definite;
     maybeAssignedFinals = possible;
     if (allReturned) contexts.back().returnedValue = true;
+}
+
+void TypeSymbolVisitor::checkPureFuncSource(const std::shared_ptr<ASTNode>& expr, const std::string& name) {
+    if (!checkLabels("@pure") || std::dynamic_pointer_cast<LambdaNode>(expr)) return;
+    if (auto ident = std::dynamic_pointer_cast<IdentifierNode>(expr)) {
+        if (contexts.back().variables.count(ident->name)) return; // func-параметр или такая же локальная func
+        auto function = std::dynamic_pointer_cast<FunctionNode>(registry.findFunction(ident->name));
+        if (!function) if (auto declared = declaredFunctions.find(ident->name); declared != declaredFunctions.end())
+            function = std::dynamic_pointer_cast<FunctionNode>(declared->second);
+        if (function && std::find(function->labels.begin(), function->labels.end(), "@pure") == function->labels.end())
+            LogError("Pure function cannot keep impure function " + ident->name + " in " + name, expr);
+        return;
+    }
+    LogError("Pure function can keep only a lambda, a func parameter or a @pure function in " + name
+        + ", not a func from a collection or a field: it may have side effects", expr);
 }

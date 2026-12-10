@@ -7,6 +7,7 @@
 namespace ui {
     bool isTerminal(FILE* stream);
     bool colorEnabled(FILE* stream);
+    extern bool forceColor; // Цвет даже в трубе: REPL печатает ошибки компилятора за него
 
     // Цвет для потока, или пустая строка, если цвета там нет
     std::string style(FILE* stream, const char* code);
@@ -14,6 +15,8 @@ namespace ui {
     extern const char* const ACCENT; // Фиолетовый
     extern const char* const WHITE;
     extern const char* const DIM;
+    extern const char* const CYAN;
+    extern const char* const YELLOW;
     extern const char* const BOLD;
     extern const char* const RESET;
 

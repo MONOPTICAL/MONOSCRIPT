@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ms)
+project(ms VERSION 0.1.0)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -40,6 +40,7 @@ add_library(ms_frontend STATIC
 # Спиннер работает в отдельном потоке
 find_package(Threads REQUIRED)
 target_link_libraries(ms_frontend PUBLIC Threads::Threads)
+target_compile_definitions(ms_frontend PUBLIC MS_VERSION="${PROJECT_VERSION}")
 
 # DEBUG_MODE
 if(CMAKE_BUILD_TYPE MATCHES Debug)
@@ -65,10 +66,12 @@ if(LLVM_FOUND)
   file(GLOB_RECURSE D_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/mono/*.d") # Все .d файлы в mono и подпапках
   set(D_LIB ${CMAKE_BINARY_DIR}/libm_std.so) # Путь к .so библиотеке
 
-  # Создаём .so библиотеку из .d файлов
+  # Создаём .so библиотеку из .d файлов.
+  # -O -inline: без них вся библиотека работает как отладочная сборка (strings: 146 -> 81 мс).
+  # -release не ставим: он выключает проверки границ внутри самой библиотеки
   add_custom_command(
       OUTPUT ${D_LIB}
-      COMMAND dmd "-I${CMAKE_SOURCE_DIR}" -betterC -shared -fPIC -L-lgc -of=${D_LIB} ${D_SOURCES}
+      COMMAND dmd "-I${CMAKE_SOURCE_DIR}" -betterC -O -inline -shared -fPIC -L-lgc -of=${D_LIB} ${D_SOURCES}
       DEPENDS ${D_SOURCES}
       COMMENT "Building D shared library: ${D_LIB}"
   )
@@ -87,6 +90,7 @@ if(LLVM_FOUND)
     core
     support
     irreader
+    asmparser
     executionengine
     mcjit
     orcjit
@@ -122,6 +126,8 @@ if(LLVM_FOUND)
       src/runtime/codegen/Expressions.cpp
       src/runtime/codegen/TypeConversions.cpp
       src/CLI/runner.cpp
+      src/CLI/repl.cpp
+      src/CLI/lineedit.cpp
       src/CLI/compile.cpp
   )
 
@@ -139,6 +145,18 @@ if(LLVM_FOUND)
   if(UNIX AND NOT APPLE)
       target_link_options(ms PRIVATE -Wl,--export-dynamic)
   endif()
+
+  # УСТАНОВКА
+  # ----------------------
+  # Раскладка зашита в loader.cpp: ms ищет файлы в <prefix>/lib/monoscript, поэтому не CMAKE_INSTALL_LIBDIR (там бывает lib64)
+  # cmake --install build --prefix /usr/local  или  cmake --install build --prefix ~/.local
+  set(MS_DATA_DIR lib/monoscript)
+  install(TARGETS ms RUNTIME DESTINATION bin)
+  install(FILES ${D_LIB} mono/mono.toml DESTINATION ${MS_DATA_DIR})
+  install(DIRECTORY mono/std/ DESTINATION ${MS_DATA_DIR}/std
+      FILES_MATCHING PATTERN "*.ms"
+      PATTERN "_test" EXCLUDE)
+  # ----------------------
 else()
   message(WARNING "LLVM не найден: ms не будет собран, доступны только тесты фронтенда")
 endif()
@@ -155,7 +173,18 @@ target_link_libraries(run_tests PRIVATE ms_frontend)
 
 set_target_properties(ms_check run_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
 
-add_test(NAME frontend COMMAND run_tests $<TARGET_FILE:ms_check> ${CMAKE_SOURCE_DIR}/tests/frontend)
+if(LLVM_FOUND)
+  add_test(NAME frontend COMMAND ms --run_tests)
+else()
+  add_test(NAME frontend COMMAND run_tests $<TARGET_FILE:ms_check> ${CMAKE_SOURCE_DIR}/tests/frontend)
+endif()
+
+if(UNIX)
+  add_executable(test_runner_checks tests/test_runner_checks.cpp)
+  target_link_libraries(test_runner_checks PRIVATE ms_frontend)
+  set_target_properties(test_runner_checks PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+  add_test(NAME test-runner COMMAND test_runner_checks)
+endif()
 
 # Все сочетания типа, источника значения и контекста: около минуты на режим, поэтому отдельно от обычных тестов
 if(LLVM_FOUND)

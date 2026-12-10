@@ -2,7 +2,7 @@ module mono.std.core.rt;
 
 import core.stdc.stdio : fflush, fprintf, snprintf, stderr, stdout;
 import core.stdc.stdlib : exit, getenv;
-import mono.std.core.abi : MsArray, MsPanicContext, stringFromCString;
+import mono.std.core.abi : MsArray, MsPanicContext, MsResultVoid, stringFromCString;
 import core.sys.posix.unistd : isatty;
 
 extern(C) nothrow @nogc
@@ -119,6 +119,8 @@ extern(C) void ms_rt_init() nothrow @nogc
     GC_set_oom_fn(&ms_out_of_memory); // Когда пизда памяти то вызывается ms_out_of_memory
                                       // Который в свою очередь просто паникует и возвращает null
     tuneHeap();
+    import mono.std.core.abi : installSmallAllocator;
+    installSmallAllocator();
 }
 
 // Boehm по умолчанию собирает, как только выделено больше трети кучи (делитель 3).
@@ -212,7 +214,8 @@ private enum DELETED = -2;
 
 private void* allocate(size_t size, bool hasReferences) nothrow @nogc
 {
-    return hasReferences ? GC_malloc(size) : GC_malloc_atomic(size);
+    import mono.std.core.abi : ms_alloc, ms_alloc_atomic;
+    return hasReferences ? ms_alloc(size) : ms_alloc_atomic(size);
 }
 
 private uint hashKey(const MsMap* map, ulong key) nothrow @nogc
@@ -386,4 +389,76 @@ extern(C) void* ms_map_copy(MsMap* source) nothrow @nogc
         memcpy(map.index, source.index, source.indexSize * int.sizeof);
     }
     return map;
+}
+
+// Глубокая копия для spawn и send: значения-объекты в уже скопированной map заменяются их копиями.
+// copy это функция из кодгена (__ms_deep_copy.<тип>), ключи не трогаем: это числа или неизменяемые строки
+extern(C) void ms_map_copy_values(MsMap* map, void* function(void*) nothrow @nogc copy) nothrow @nogc
+{
+    foreach (i; 0 .. map.used)
+        if (map.entries[i].live)
+            map.entries[i].value = cast(ulong) copy(cast(void*) map.entries[i].value);
+}
+
+// --- аргументы программы ---
+// Старт (__ms_start) получает argc/argv как C main: от ОС в собранном файле, от ms run в JIT.
+// Пишутся один раз до кода пользователя, потом только читаются
+private __gshared int programArgc;
+private __gshared char** programArgv;
+
+extern(C) void ms_rt_set_args(int argc, char** argv) nothrow @nogc
+{
+    programArgc = argc;
+    programArgv = argv;
+}
+
+// os.args(): аргументы без имени программы, каждый раз новый массив
+extern(C) MsArray* ms_os_args() nothrow @nogc
+{
+    import mono.std.core.abi : newArray;
+    const int count = programArgc > 1 ? programArgc - 1 : 0;
+    auto array = newArray((char*).sizeof, count, true);
+    foreach (i; 0 .. count)
+        (cast(const(char)**) array.data)[i] = stringFromCString(programArgv[i + 1]);
+    return array;
+}
+
+// ms test: итог одного теста. Провал это паника или result<void> с ошибкой
+private __gshared int testsPassed, testsFailed;
+
+extern(C) void ms_test_report(const char* name, MsPanicContext* panic, MsResultVoid* result) nothrow @nogc
+{
+    fflush(stdout);
+    const bool color = isatty(1) && getenv("NO_COLOR") is null;
+    const(char)* red = color ? "\033[1;31m".ptr : "".ptr, green = color ? "\033[32m".ptr : "".ptr, reset = color ? "\033[0m".ptr : "".ptr;
+
+    if (panic.pending)
+    {
+        testsFailed++;
+        fprintf(stdout, "  %sFAIL%s  %s: %s", red, reset, name, panic.message);
+        if (panic.line > 0) fprintf(stdout, " (line %d)", panic.line);
+        fprintf(stdout, "\n");
+        // stackLimit остаётся: его ставит ms_stack_init один раз на всю программу
+        panic.pending = false;
+        panic.line = 0;
+        panic.message = null;
+    }
+    else if (result !is null && !result.ok)
+    {
+        testsFailed++;
+        fprintf(stdout, "  %sFAIL%s  %s: error %d: %s\n", red, reset, name, result.code, result.error);
+    }
+    else
+    {
+        testsPassed++;
+        fprintf(stdout, "  %sok%s    %s\n", green, reset, name);
+    }
+    fflush(stdout);
+}
+
+extern(C) int ms_test_summary() nothrow @nogc
+{
+    fprintf(stdout, "\n%d passed, %d failed\n", testsPassed, testsFailed);
+    fflush(stdout);
+    return testsFailed > 0 ? 1 : 0;
 }

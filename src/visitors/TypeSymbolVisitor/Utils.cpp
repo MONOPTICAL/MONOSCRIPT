@@ -2,23 +2,142 @@
 #include <algorithm>
 #include "../headers/TypeSymbolVisitor.h"
 #include "../../includes/ASTDebugger.hpp"
-void TypeSymbolVisitor::LogError(const std::string &message, std::shared_ptr<ASTNode> node)
+void TypeSymbolVisitor::LogError(const std::string &message, std::shared_ptr<ASTNode> node, const std::string& hint)
 {
-    if (node) {
-        int column;
+    if (!node) node = currentStatement;
+    const std::string shown = hint.empty() ? autoHint(message) : hint;
+    if (node) ErrorEngine::getInstance().reportWithHint(node->line, node->column, currentModuleName, message, shown);
+    Diagnostic diagnostic;
+    diagnostic.message = message;
+    diagnostic.hint = shown;
+    ErrorEngine::getInstance().fail(diagnostic);
+}
 
-        if (!node->column) column = 0;
-        else column = node->column;
-        
-        ErrorEngine::getInstance().report(
-            node->line, 
-            column, 
-            this->currentModuleName, 
-            message
-        );
+// Расстояние между именами: замена, вставка, удаление буквы или перестановка двух соседних (cuont -> count) стоят 1
+static size_t editDistance(const std::string& a, const std::string& b) {
+    std::vector<std::vector<size_t>> d(a.size() + 1, std::vector<size_t>(b.size() + 1));
+    for (size_t i = 0; i <= a.size(); ++i) d[i][0] = i;
+    for (size_t j = 0; j <= b.size(); ++j) d[0][j] = j;
+    auto same = [](char x, char y) { return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y)); };
+    for (size_t i = 1; i <= a.size(); ++i)
+        for (size_t j = 1; j <= b.size(); ++j) {
+            d[i][j] = std::min({d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (same(a[i - 1], b[j - 1]) ? 0 : 1)});
+            if (i > 1 && j > 1 && same(a[i - 1], b[j - 2]) && same(a[i - 2], b[j - 1]))
+                d[i][j] = std::min(d[i][j], d[i - 2][j - 2] + 1);
+        }
+    return d[a.size()][b.size()];
+}
+
+// Самое похожее имя: опечатка не больше чем в трети букв
+static std::string closestName(const std::string& name, const std::vector<std::string>& candidates) {
+    std::string best;
+    size_t bestDistance = std::max<size_t>(1, name.size() / 3) + 1;
+    for (const auto& candidate : candidates) {
+        if (candidate == name || candidate.empty() || candidate.starts_with("__")) continue;
+        const size_t distance = editDistance(name, candidate);
+        if (distance < bestDistance) { bestDistance = distance; best = candidate; }
     }
-    else
-        throw std::runtime_error("[" + this->currentModuleName + "]Semantic Error: " + message);
+    return best;
+}
+
+std::string TypeSymbolVisitor::autoHint(const std::string& message) {
+    auto after = [&](const std::string& marker) -> std::string {
+        const size_t at = message.find(marker);
+        return at == std::string::npos ? "" : message.substr(at + marker.size());
+    };
+    auto isNumber = [this](const std::string& type) { return getTypeRank(type) > 0 || type == "char"; };
+    auto isInteger = [](const std::string& type) { return isIntegerTypeName(type); };
+
+    // Type mismatch: expected A, got B
+    if (const std::string rest = after("Type mismatch: expected "); !rest.empty() && rest.find(", use explicit cast") == std::string::npos) {
+        const size_t comma = rest.find(", got ");
+        if (comma != std::string::npos) {
+            const std::string expected = rest.substr(0, comma), got = rest.substr(comma + 6);
+            if (expected == "string" && (isNumber(got) || got == "i1"))
+                return "turn the value into text: cstr(x) or \"\" + x";
+            if (isInteger(expected) && (got == "f64" || got == "float"))
+                return "convert it with ->: x->" + expected + " drops the fraction";
+            if (isNumber(expected) && isNumber(got))
+                return "convert it with ->: x->" + expected;
+        }
+    }
+    if (const std::string name = after("Pure function cannot call impure function: "); !name.empty()) {
+        if (!declaredFunctions.count(name)) return name + " has side effects; remove @pure from this function";
+        return "mark " + name + " with @pure if it has no side effects, or remove @pure from this function";
+    }
+    if (const std::string name = after("Cannot reassign constant variable: "); !name.empty())
+        return name + " is declared const; declare it without const to change it";
+    if (const std::string name = after("Variable already defined: "); !name.empty() && name.find(' ') == std::string::npos)
+        return "to change it, assign without the type: " + name + " = ...";
+    // Function f expects 2 arguments, got 1: показываем параметры f
+    if (message.starts_with("Function ") && message.find(" arguments, got ") != std::string::npos) {
+        const std::string name = message.substr(9, message.find(" expects ") - 9);
+        std::shared_ptr<FunctionNode> function;
+        if (auto declared = declaredFunctions.find(name); declared != declaredFunctions.end())
+            function = std::dynamic_pointer_cast<FunctionNode>(declared->second);
+        if (function) {
+            std::string parameters;
+            for (const auto& [type, parameter] : function->parameters)
+                parameters += (parameters.empty() ? "" : ", ") + (type ? type->toString() : "?") + ": " + parameter;
+            return name + " takes (" + parameters + ")";
+        }
+    }
+    if (message.starts_with("Cannot join string with "))
+        return "only numbers, chars and strings join with +; give the struct a method that returns a string";
+    return "";
+}
+
+std::string TypeSymbolVisitor::hintVariable(const std::string& name) {
+    std::vector<std::string> names;
+    for (const auto& [variable, node] : contexts.back().variables) names.push_back(variable);
+    const std::string close = closestName(name, names);
+    if (!close.empty()) return "did you mean '" + close + "'?";
+    return "declare it before use, for example: i32 " + name + " = 0";
+}
+
+std::string TypeSymbolVisitor::hintFunction(const std::string& name) {
+    std::vector<std::string> names;
+    std::vector<std::string> namespaced; // ns.f: f может лежать в namespace
+    auto add = [&](const std::string& full) {
+        if (full.find('<') != std::string::npos || full.starts_with("ms_") || full.starts_with("toString_")) return;
+        const std::string bare = full.substr(0, full.find('('));
+        names.push_back(bare);
+        if (bare.find('.') != std::string::npos) namespaced.push_back(bare);
+    };
+    for (const auto& [function, node] : contexts.back().functions) add(function);
+    for (const auto& [function, node] : declaredFunctions) add(function);
+    for (const auto& [function, nodes] : registry.builtinFunctions) add(function);
+    for (const char* builtin : {"echo", "len", "push", "pop", "has", "del", "copy", "cstr", "range", "spawn", "wait", "send", "recv", "close", "chan", "typeof"})
+        names.push_back(builtin);
+    for (const auto& full : namespaced)
+        if (full.substr(full.rfind('.') + 1) == name) return "it is in a namespace: call it as " + full + "(...)";
+    const std::string close = closestName(name, names);
+    if (!close.empty()) return "did you mean '" + close + "'?";
+    return "";
+}
+
+std::string TypeSymbolVisitor::hintType(const std::string& name) {
+    std::vector<std::string> names;
+    for (const auto& [type, node] : registry.builtinTypes) names.push_back(type);
+    for (const auto& [type, node] : registry.userStructs) names.push_back(type);
+    for (const char* generic : {"array", "map", "func", "result", "task", "chan"}) names.push_back(generic);
+    const std::string close = closestName(name, names);
+    return close.empty() ? "" : "did you mean '" + close + "'?";
+}
+
+std::string TypeSymbolVisitor::hintField(const std::string& name, const std::shared_ptr<StructNode>& structure) {
+    std::vector<std::string> names;
+    if (auto body = structure ? std::dynamic_pointer_cast<BlockNode>(structure->body) : nullptr)
+        for (const auto& statement : body->statements) {
+            if (auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement)) names.push_back(field->name);
+            else if (auto method = std::dynamic_pointer_cast<FunctionNode>(statement)) names.push_back(method->name.substr(0, method->name.find('(')));
+        }
+    const std::string close = closestName(name, names);
+    if (!close.empty()) return "did you mean '" + close + "'?";
+    if (names.empty()) return "";
+    std::string list;
+    for (const auto& field : names) list += (list.empty() ? "" : ", ") + field;
+    return "struct " + structure->name + " has: " + list;
 }
 
 std::shared_ptr<TypeNode> TypeSymbolVisitor::checkForIdentifier(std::shared_ptr<ASTNode>& node)
@@ -30,7 +149,7 @@ std::shared_ptr<TypeNode> TypeSymbolVisitor::checkForIdentifier(std::shared_ptr<
     if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node)) {
         auto it = contexts.back().variables.find(idNode->name);
         if (it == contexts.back().variables.end()) 
-            LogError("Variable not found: " + idNode->name, node);
+            LogError("Variable not found: " + idNode->name, node, hintVariable(idNode->name));
 
         auto varAssign = std::dynamic_pointer_cast<VariableAssignNode>(it->second);
         if (!varAssign) 
@@ -125,10 +244,11 @@ bool TypeSymbolVisitor::checkLabels(const std::string &label)
 
 int TypeSymbolVisitor::getTypeRank(const std::string& type) {
     if (type == "i1") return 1;
-    if (type == "i8") return 2;
-    if (type == "i16") return 3;
-    if (type == "i32") return 4;
-    if (type == "i64") return 5;
+    // Ранг это ширина: u8 рядом с i8. Знак проверяет isLosslessInt
+    if (type == "i8" || type == "u8") return 2;
+    if (type == "i16" || type == "u16") return 3;
+    if (type == "i32" || type == "u32") return 4;
+    if (type == "i64" || type == "u64") return 5;
     if (type == "float") return 6;
     if (type == "f64") return 7;
     return 0;
@@ -188,7 +308,7 @@ void TypeSymbolVisitor::castAllNumbersToType(const std::shared_ptr<ASTNode>& nod
             if (getTypeRank(ident->inferredType->toString()) > 0)
                 ident->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
     }
-    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node)) {
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && !bin->overload) { // a + b у структуры это вызов, числа в нём не приводим
         if (bin->op.starts_with("strcmp_")) return; // Строки к числам не приводим
         castAllNumbersToType(bin->left, targetType);
         castAllNumbersToType(bin->right, targetType);
@@ -231,6 +351,11 @@ static bool checkIntLimits(const std::string& type, int64_t value) {
     if (type == "i16") return value >= -32768 && value <= 32767;
     if (type == "i32") return value >= -2147483648 && value <= 2147483647;
     if (type == "i64") return true;
+    if (type == "u8") return value >= 0 && value <= 255;
+    if (type == "u16") return value >= 0 && value <= 65535;
+    if (type == "u32") return value >= 0 && value <= 4294967295LL;
+    // shortcut: литерал u64 не больше i64 max, NumberNode хранит int64. Больше через выражения: bnot 0->u64
+    if (type == "u64") return value >= 0;
     return true;
 }
 
@@ -267,7 +392,7 @@ void TypeSymbolVisitor::castAndValidate(const std::shared_ptr<ASTNode>& node, co
             if (getTypeRank(ident->inferredType->toString()) > 0)
                 ident->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
     }
-    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node)) {
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && !bin->overload) { // a + b у структуры это вызов, числа в нём не приводим
         castAndValidate(bin->left, targetType, visitor);
         castAndValidate(bin->right, targetType, visitor);
         bin->inferredType = std::make_shared<SimpleTypeNode>(targetType);
@@ -299,6 +424,7 @@ std::string TypeSymbolVisitor::resolveExprType(const std::shared_ptr<ASTNode>& n
     if (std::dynamic_pointer_cast<FloatNumberNode>(node)) return "float";
 
     if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node)) {
+        if (bin->overload) return bin->overload->returnType->toString();
         if (isBooleanOperator(bin->op)) return "i1";
         if (bin->op == "scat") return "string";
 
@@ -323,6 +449,13 @@ std::string TypeSymbolVisitor::resolveExprType(const std::shared_ptr<ASTNode>& n
 // ok(x) и err(...) как литерал []: тип им задаёт место, куда их кладут. false, если это не они
 bool TypeSymbolVisitor::checkResultLiteral(const std::shared_ptr<ASTNode>& node, const std::string& targetType) {
     auto call = std::dynamic_pointer_cast<CallNode>(node);
+    if (call && call->inferredType && call->inferredType->toString() == "chan literal") {
+        auto channel = std::dynamic_pointer_cast<GenericTypeNode>(parseTomlType(targetType));
+        if (!channel || channel->baseName != "chan" || channel->typeParameters.size() != 1)
+            LogError("chan() can only be used where a chan<T> is expected, here it is " + targetType, node);
+        call->inferredType = channel;
+        return true;
+    }
     if (!call || !call->inferredType || call->inferredType->toString() != "result literal") return false;
 
     auto target = std::dynamic_pointer_cast<GenericTypeNode>(parseTomlType(targetType));
@@ -355,6 +488,9 @@ bool TypeSymbolVisitor::checkResultLiteral(const std::shared_ptr<ASTNode>& node,
 
 void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, const std::string& targetType, const std::string& errorPrefix) {
     if (checkResultLiteral(node, targetType)) return;
+    // Числом значение enum задаётся только в его объявлении: Red = 0 внутри [enum]Color
+    if (enumTypeNames().count(targetType) && std::dynamic_pointer_cast<NumberNode>(node) && contexts.back().currentNamespace == targetType)
+        return;
     // Пустой литерал [] или {} подходит к любой коллекции
     if (std::dynamic_pointer_cast<NoneNode>(node) && (targetType.starts_with("array") || targetType.starts_with("map")))
         return;
@@ -376,11 +512,15 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
         if (sourceRank == 0 || targetRank == 0)
             LogError(errorPrefix + "Type mismatch: expected " + targetType + ", got " + sourceType, node);
 
-        // Явный каст компилятор не трогает, он должен давать ровно нужный тип
-        if (node->implicitCastTo && !(bin && (bin->op == "and" || bin->op == "or")))
+        // Явный каст компилятор не трогает, он должен давать ровно нужный тип.
+        // Кроме расширения без знака: (x)->u8 в u64 дополняется нулями и значения не меняет
+        const bool unsignedWidening = isUnsignedTypeName(sourceType) && isUnsignedTypeName(targetType) && isLosslessInt(sourceType, targetType);
+        if (node->implicitCastTo && !unsignedWidening && !(bin && (bin->op == "and" || bin->op == "or")))
             LogError(errorPrefix + "Type mismatch: expected " + targetType + ", got " + sourceType, node);
 
         if (sourceRank > targetRank)
+            LogError(errorPrefix + "Type mismatch: expected " + targetType + ", got " + sourceType + ", use explicit cast ->" + targetType, node);
+        else if (isIntegerTypeName(sourceType) && isIntegerTypeName(targetType) && !isLosslessInt(sourceType, targetType))
             LogError(errorPrefix + "Type mismatch: expected " + targetType + ", got " + sourceType + ", use explicit cast ->" + targetType, node);
 
         if (checkLabels("@strict"))
@@ -457,7 +597,7 @@ void TypeSymbolVisitor::findMaxRank(const std::shared_ptr<ASTNode>& node, int& m
             maxRank = std::max(maxRank, getTypeRank(ident->inferredType->toString()));
         return;
     }
-    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node)) {
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && !bin->overload) { // a + b у структуры это вызов, числа в нём не приводим
         if (bin->op.starts_with("strcmp_")) return; // Строки на ранг не влияют
         findMaxRank(bin->left, maxRank);
         findMaxRank(bin->right, maxRank);
@@ -473,7 +613,7 @@ void TypeSymbolVisitor::findMaxRank(const std::shared_ptr<ASTNode>& node, int& m
         }
         else if (contexts.back().functions.find(call->callee) == contexts.back().functions.end()) {
             if (registry.findFunction(call->callee) == nullptr)
-                LogError("Function not found: " + call->callee, node);
+                LogError("Function not found: " + call->callee, node, hintFunction(call->callee));
             else
             {
                 auto func = std::dynamic_pointer_cast<FunctionNode>(registry.findFunction(call->callee));
@@ -501,6 +641,9 @@ void TypeSymbolVisitor::castNumbersInBinaryTree(std::shared_ptr<ASTNode>& node, 
     if (expectedType == "auto") {
         findMaxRank(node, maxRank);
         targetType = getTypeByRank(maxRank);
+        // Ранг без знака: тип u8 + u8 это u8, а не i8 той же ширины
+        if (node->inferredType && isUnsignedTypeName(node->inferredType->toString()) && getTypeRank(node->inferredType->toString()) == maxRank)
+            targetType = node->inferredType->toString();
         if (targetType.empty()) {
             // В условии только сравнения строк: числа приводить не к чему
             if (node->inferredType && (node->inferredType->toString() == "i1" || node->inferredType->toString() == "char")) return;
@@ -568,6 +711,7 @@ void TypeSymbolVisitor::validateCollectionElements(
         if (type == "i1") { if (maxRank < 1) maxRank = 1; return 1; }
         if (type == "i8") { if (maxRank < 2) maxRank = 2; return 2; }
         if (type == "i16") { if (maxRank < 3) maxRank = 3; return 3; }
+        if (isUnsignedTypeName(type)) { const int rank = type == "u8" ? 2 : type == "u16" ? 3 : type == "u32" ? 4 : 5; if (maxRank < rank) maxRank = rank; return rank; }
         if (type == "i32") { if (maxRank < 4) maxRank = 4; return 4; }
         if (type == "i64") { if (maxRank < 5) maxRank = 5; return 5; }
         if (type == "float") { if (maxRank < 6) maxRank = 6; return 6; }

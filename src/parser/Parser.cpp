@@ -25,7 +25,7 @@ std::shared_ptr<ProgramNode> Parser::parse()
                 ": " + current().value);
         }
         if (statement) program->body.push_back(statement);
-        if (!isEndOfLine() && (currentLine == lineIndex)) throwError("Character(" + current().value + ") not parsed at the end of");
+        if (!isEndOfLine() && (currentLine == lineIndex)) throwError("Unexpected '" + current().value + "' after the end of the statement");
         if (!nextLine()) break; // если не удалось перейти к следующей строке, выходим из цикла
     }
     return program;
@@ -35,6 +35,14 @@ std::shared_ptr<ProgramNode> Parser::parse()
 /// @details Разбирает оператор в зависимости от его типа. Если оператор не распознан, выбрасывает исключение.
 /// @return Указатель на узел AST, представляющий разобранный оператор.
 std::shared_ptr<ASTNode> Parser::parseStatement()
+{
+    const int line = lineIndex, column = tokenIndex;
+    auto statement = parseStatementBody();
+    if (statement && !std::dynamic_pointer_cast<FunctionNode>(statement)) { statement->line = line; statement->column = column; }
+    return statement;
+}
+
+std::shared_ptr<ASTNode> Parser::parseStatementBody()
 {
     Token currentToken = current();
     // Function declaration
@@ -63,6 +71,10 @@ std::shared_ptr<ASTNode> Parser::parseStatement()
     else if (currentToken.type == TokenType::LeftBracket && peek().value == "struct")
     {
         return parseStruct();
+    }
+    else if (currentToken.type == TokenType::LeftBracket && peek().value == "enum")
+    {
+        return parseEnum();
     }
     // If statement
         // if [expression] or if [expression]
@@ -116,12 +128,38 @@ std::shared_ptr<ASTNode> Parser::parseStatement()
         advance();
         return continueNode;
     }
+    // Переменная с типом из namespace: Xyi.x p = Xyi.x()
+    else if (currentToken.type == TokenType::Identifier && peek().type == TokenType::Dot
+             && tokenIndex + 3 < lines[lineIndex].size()
+             && lines[lineIndex][tokenIndex + 2].type == TokenType::Identifier
+             && lines[lineIndex][tokenIndex + 3].type == TokenType::Identifier)
+    {
+        return parseAssignment(false);
+    }
     else if (currentToken.type == TokenType::Identifier && (peek().type == TokenType::Dot || peek().type == TokenType::LeftBracket))
     {
+        const int startLine = lineIndex, startToken = tokenIndex;
         auto memberExpression = parsePostfix(parseMemberExpression());
 
         if(!isEndOfLine() && check(TokenType::Operator))
         {
+            if(isCompoundAssignment(current().value))
+            {
+                // p.x += e это p.x = p.x + (e). Цель читаем второй раз, чтобы не делить один узел AST
+                // shortcut: индекс в a[f()] += 1 вычисляется дважды, если понадобится однократно — нужен временный адрес в кодгене
+                const std::string op = current().value.substr(0, 1);
+                const int opLine = lineIndex, opToken = tokenIndex;
+                lineIndex = startLine; tokenIndex = startToken;
+                auto operand = parsePostfix(parseMemberExpression());
+                lineIndex = opLine; tokenIndex = opToken;
+                advance();
+                auto reassignNode = std::make_shared<ReassignMemberNode>();
+                reassignNode->line = lineIndex; reassignNode->column = tokenIndex;
+                reassignNode->accessExpression = memberExpression;
+                reassignNode->expression = std::make_shared<BinaryOpNode>(operand, op, parseExpression());
+                reassignNode->expression->line = reassignNode->line; reassignNode->expression->column = reassignNode->column;
+                return reassignNode;
+            }
             if(current().value == "=")
             {
                 advance();
@@ -202,10 +240,25 @@ std::shared_ptr<ASTNode> Parser::parseStatement()
         auto funcCall = parseCall();
         return funcCall;
     }
+    else if (currentToken.type == TokenType::LeftBracket && peek().value == "namespace")
+    {
+        // [namespace] namespaceName
+        return parseNamespace();
+    }
     else
     {
         if(currentToken.line != -1)
             throwError("Unknown statement");
     }
     return nullptr;
+}
+bool Parser::isLambdaHeader() {
+    const auto& tokens = lines[lineIndex];
+    int depth = 0;
+    for (size_t i = tokenIndex; i < tokens.size(); ++i) {
+        if (tokens[i].type == TokenType::LeftBracket) ++depth;
+        else if (tokens[i].type == TokenType::RightBracket && --depth == 0)
+            return i + 1 < tokens.size() && tokens[i + 1].type == TokenType::LeftParen;
+    }
+    return false;
 }
