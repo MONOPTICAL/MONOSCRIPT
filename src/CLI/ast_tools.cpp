@@ -2,6 +2,7 @@
 #include "../lexer/headers/Lexer.h"
 #include "../parser/headers/Parser.h"
 #include "../linker/headers/Linker.h"
+#include "../loader/headers/loader.h"
 #include "../includes/ASTDebugger.hpp"
 #include "../errors/headers/ErrorEngine.h"
 #include "headers/ui.h"
@@ -34,7 +35,7 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
 
     ui::stage("Linker: resolving modules and imports");
     
-    Linker linker(STDLIB_MS_PATH);
+    Linker linker(loader::findStdDir());
     linker.setMainTokens(tokens, inputFile);
     
     // Добавляем основной модуль

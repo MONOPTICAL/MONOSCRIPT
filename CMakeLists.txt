@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ms)
+project(ms VERSION 0.1.0)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -40,6 +40,7 @@ add_library(ms_frontend STATIC
 # Спиннер работает в отдельном потоке
 find_package(Threads REQUIRED)
 target_link_libraries(ms_frontend PUBLIC Threads::Threads)
+target_compile_definitions(ms_frontend PUBLIC MS_VERSION="${PROJECT_VERSION}")
 
 # DEBUG_MODE
 if(CMAKE_BUILD_TYPE MATCHES Debug)
@@ -144,6 +145,18 @@ if(LLVM_FOUND)
   if(UNIX AND NOT APPLE)
       target_link_options(ms PRIVATE -Wl,--export-dynamic)
   endif()
+
+  # УСТАНОВКА
+  # ----------------------
+  # Раскладка зашита в loader.cpp: ms ищет файлы в <prefix>/lib/monoscript, поэтому не CMAKE_INSTALL_LIBDIR (там бывает lib64)
+  # cmake --install build --prefix /usr/local  или  cmake --install build --prefix ~/.local
+  set(MS_DATA_DIR lib/monoscript)
+  install(TARGETS ms RUNTIME DESTINATION bin)
+  install(FILES ${D_LIB} mono/mono.toml DESTINATION ${MS_DATA_DIR})
+  install(DIRECTORY mono/std/ DESTINATION ${MS_DATA_DIR}/std
+      FILES_MATCHING PATTERN "*.ms"
+      PATTERN "_test" EXCLUDE)
+  # ----------------------
 else()
   message(WARNING "LLVM не найден: ms не будет собран, доступны только тесты фронтенда")
 endif()

@@ -1,0 +1,107 @@
+#!/bin/sh
+# Установка MONOSCRIPT на Linux.
+#
+#   curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
+#
+# Настройки через переменные окружения (с curl | sh аргументы передаются так: | sh -s -- --uninstall):
+#   MONOSCRIPT_VERSION=0.1.0           версия, по умолчанию последний релиз
+#   MONOSCRIPT_INSTALL=/usr/local      префикс, по умолчанию ~/.local (для /usr/local нужен sudo)
+#   MONOSCRIPT_BASE_URL=...            зеркало релизов, по умолчанию GitHub
+#
+# Ставит ровно то же, что cmake --install: $PREFIX/bin/ms и $PREFIX/lib/monoscript.
+# Ничего другого в префиксе не трогает, поэтому ~/.local и /usr/local безопасны.
+# Релиз: monoscript-linux-x86_64.tar.gz (внутри bin/ и lib/) и рядом .sha256
+
+set -eu
+
+PREFIX="${MONOSCRIPT_INSTALL:-$HOME/.local}"
+BASE_URL="${MONOSCRIPT_BASE_URL:-https://github.com/MONOPTICAL/MONOSCRIPT/releases}"
+VERSION="${MONOSCRIPT_VERSION:-}"
+ASSET="monoscript-linux-x86_64.tar.gz"
+
+say() { printf '%s\n' "$*"; }
+fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+uninstall() {
+    rm -f "$PREFIX/bin/ms"
+    rm -rf "$PREFIX/lib/monoscript"
+    say "MONOSCRIPT removed from $PREFIX"
+}
+
+case "${1:-}" in
+    --uninstall) uninstall; exit 0 ;;
+    "") ;;
+    *) fail "unknown option $1 (the only option is --uninstall)" ;;
+esac
+
+[ "$(uname -s)" = "Linux" ] || fail "this script is for Linux, on Windows use install.ps1"
+case "$(uname -m)" in
+    x86_64|amd64) ;;
+    *) fail "unsupported architecture $(uname -m), only x86_64 is supported for now" ;;
+esac
+
+if command -v curl >/dev/null 2>&1; then
+    download() { curl -fsSL -o "$2" "$1"; }
+elif command -v wget >/dev/null 2>&1; then
+    download() { wget -q -O "$2" "$1"; }
+else
+    fail "curl or wget is required"
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+    hash_of() { sha256sum "$1" | cut -d' ' -f1; }
+elif command -v shasum >/dev/null 2>&1; then
+    hash_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+else
+    fail "sha256sum is required to verify the download"
+fi
+
+if [ -n "$VERSION" ]; then
+    tag="v${VERSION#v}"
+    url="$BASE_URL/download/$tag/$ASSET"
+else
+    tag="latest"
+    url="$BASE_URL/latest/download/$ASSET"
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+say "Downloading MONOSCRIPT ($tag)..."
+download "$url" "$tmp/$ASSET" || fail "could not download $url"
+download "$url.sha256" "$tmp/$ASSET.sha256" || fail "could not download $url.sha256"
+
+expected="$(cut -d' ' -f1 < "$tmp/$ASSET.sha256" | tr 'A-F' 'a-f')"
+actual="$(hash_of "$tmp/$ASSET")"
+[ "$expected" = "$actual" ] || fail "checksum mismatch for $ASSET (expected $expected, got $actual)"
+
+mkdir "$tmp/unpacked"
+tar -xzf "$tmp/$ASSET" -C "$tmp/unpacked"
+[ -x "$tmp/unpacked/bin/ms" ] || fail "$ASSET has no bin/ms"
+[ -d "$tmp/unpacked/lib/monoscript" ] || fail "$ASSET has no lib/monoscript"
+
+mkdir -p "$PREFIX/bin" "$PREFIX/lib" 2>/dev/null || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
+[ -w "$PREFIX/bin" ] && [ -w "$PREFIX/lib" ] || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
+
+# Старую std убираем целиком: иначе останутся модули, которых в новой версии уже нет
+rm -rf "$PREFIX/lib/monoscript"
+cp -R "$tmp/unpacked/lib/monoscript" "$PREFIX/lib/monoscript"
+# Через временное имя и mv: перезапись работающего бинарника на месте даёт "Text file busy"
+cp "$tmp/unpacked/bin/ms" "$PREFIX/bin/.ms.new"
+mv -f "$PREFIX/bin/.ms.new" "$PREFIX/bin/ms"
+
+if installed="$("$PREFIX/bin/ms" --version 2>/dev/null)"; then
+    say "Installed $installed to $PREFIX"
+else
+    say "Installed to $PREFIX, but 'ms --version' did not run."
+    say "It needs the Boehm GC library: sudo apt install libgc1  (Fedora: sudo dnf install gc, Arch: sudo pacman -S gc)"
+fi
+
+command -v gcc >/dev/null 2>&1 || say "Note: 'ms --compile' needs gcc to link executables, 'ms run' works without it."
+
+case ":$PATH:" in
+    *":$PREFIX/bin:"*) ;;
+    *) say "Add $PREFIX/bin to your PATH, for example:"
+       say "  echo 'export PATH=\"$PREFIX/bin:\$PATH\"' >> ~/.profile" ;;
+esac
+say "Try it: ms run hello.ms"

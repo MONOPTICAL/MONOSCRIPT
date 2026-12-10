@@ -25,6 +25,8 @@ std::string getExecutableDir();
 
 std::string findTomlPath();
 
+std::string findStdDir();
+
 std::string findLibraryPath(const std::string& Default_LIB = "libm_std.so");
 
 std::string findTestsPath();

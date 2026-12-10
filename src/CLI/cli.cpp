@@ -28,6 +28,8 @@ void printHelp(const char* programName) {
     std::cout << "\n" << bold << "TEST" << reset << "\n";
     option("--run_tests [FILTER]", "Run the test suite, FILTER selects tests by path");
     option("--verbose", "Show every test");
+    std::cout << "\n" << bold << "OTHER" << reset << "\n";
+    option("--version", "Show the version");
     std::cout << "\n" << dim << "  Without FILE: an interactive session in a terminal, otherwise the source is read from standard input." << reset << "\n" << std::endl;
 }
 
@@ -43,6 +45,9 @@ CLIOptions parseArgs(int argc, char* argv[]) {
         }
         if (arg == "--help") {
             printHelp(argv[0]);
+            exit(0);
+        } else if (arg == "--version") {
+            std::cout << "monoscript " << MS_VERSION << std::endl;
             exit(0);
         } else if (arg == "--tokens") {
             options.showTokens = true;

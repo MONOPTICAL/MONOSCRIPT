@@ -1,5 +1,6 @@
 #include "headers/loader.h" 
 #include <iostream>
+#include <filesystem>
 
 namespace loader {
 
@@ -58,49 +59,60 @@ std::string getExecutableDir() {
 }
 
 
-std::string findTomlPath() {
-    std::string resolved_toml_path;
-    bool found = false;
-
-#ifdef STDLIB_TOML_PATH
-    std::string path_from_def = STDLIB_TOML_PATH;
-    std::ifstream file_def(path_from_def);
-    if (file_def.good()) {
-        resolved_toml_path = path_from_def;
-        found = true;
-    }
-#endif
-
-    if (!found) {
-        std::string exe_dir = getExecutableDir();
-        if (!exe_dir.empty()) {
-            std::string path_near_exe = exe_dir + "/mono.toml";
-            std::ifstream file_near_exe(path_near_exe);
-            if (file_near_exe.good()) {
-                resolved_toml_path = path_near_exe;
-                found = true;
-            }
-        }
-    }
-
-    if (!found) {
-        std::cerr << "Warning: mono.toml not found." << std::endl; // Или более серьезная ошибка
-    }
-    return resolved_toml_path; 
+// Это тупо где искать файлы языка:
+//   <exe>/../lib/monoscript  установка: <prefix>/bin/ms и <prefix>/lib/monoscript
+//   <exe>/mono               сборка из исходников: ms лежит в корне репозитория
+//   <exe>                    переносимый архив: всё в одной папке с ms
+// Пути, зашитые при сборке (STDLIB_*), проверяются последними: после переноса они уже никуда не ведут
+static const std::vector<std::filesystem::path>& dataDirs() {
+    static const std::vector<std::filesystem::path> dirs = [] {
+        std::vector<std::filesystem::path> result;
+        const std::string exe = getExecutableDir();
+        if (exe.empty()) return result;
+        const std::filesystem::path dir(exe);
+        result.push_back(dir / ".." / "lib" / "monoscript");
+        result.push_back(dir / "mono");
+        result.push_back(dir);
+        return result;
+    }();
+    return dirs;
 }
 
+static std::string firstExisting(const std::string& name, const char* builtIn) {
+    std::error_code ec;
+    for (const auto& dir : dataDirs())
+        if (std::filesystem::exists(dir / name, ec))
+            return std::filesystem::weakly_canonical(dir / name, ec).string();
+    if (builtIn && std::filesystem::exists(builtIn, ec)) return builtIn;
+    return "";
+}
+
+std::string findTomlPath() {
+#ifdef STDLIB_TOML_PATH
+    static const std::string path = firstExisting("mono.toml", STDLIB_TOML_PATH);
+#else
+    static const std::string path = firstExisting("mono.toml", nullptr);
+#endif
+    if (path.empty()) std::cerr << "Warning: mono.toml not found." << std::endl;
+    return path;
+}
+
+std::string findStdDir() {
+#ifdef STDLIB_MS_PATH
+    static const std::string path = firstExisting("std", STDLIB_MS_PATH);
+#else
+    static const std::string path = firstExisting("std", nullptr);
+#endif
+    return path;
+}
 
 std::string findLibraryPath(const std::string& Default_LIB) {
-
 #ifdef STDLIB_SO_PATH
-    std::string path_from_def = STDLIB_SO_PATH;
-
-    std::ifstream lib_file_def(path_from_def);
-    if (lib_file_def.good()) {
-        return path_from_def;
-    }
+    const std::string path = firstExisting(Default_LIB, STDLIB_SO_PATH);
+#else
+    const std::string path = firstExisting(Default_LIB, nullptr);
 #endif
-    return Default_LIB;
+    return path.empty() ? Default_LIB : path;
 }
 
 

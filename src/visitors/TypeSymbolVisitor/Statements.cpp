@@ -268,7 +268,7 @@ std::string TypeSymbolVisitor::instantiateGeneric(const std::shared_ptr<Function
 std::string moduleNameOf(const std::string& path) {
     if (!path.ends_with(".ms") && path.find('/') == std::string::npos) return path;
     const auto file = std::filesystem::weakly_canonical(path);
-    const auto std = std::filesystem::weakly_canonical(STDLIB_MS_PATH);
+    const auto std = std::filesystem::weakly_canonical(loader::findStdDir());
     auto relative = file.lexically_relative(std);
     if (!relative.empty() && *relative.begin() != "..") {
         std::string name = relative.replace_extension().generic_string();
