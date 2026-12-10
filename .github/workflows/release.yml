@@ -1,7 +1,7 @@
 # Релиз: git tag v0.1.0 && git push origin v0.1.0
 # Тег должен совпадать с project(ms VERSION ...) в CMakeLists.txt, иначе сборка остановится.
-# Запуск по кнопке (Actions -> release -> Run workflow) собирает и проверяет архив, но релиз не публикует:
-# архив остаётся в артефактах запуска.
+# Запуск по кнопке (Actions -> release -> Run workflow) на ветке собирает и проверяет архив, но релиз не публикует:
+# архив остаётся в артефактах запуска. Если в кнопке выбрать тег, релиз публикуется, как при пуше тега.
 name: release
 
 on:
@@ -15,6 +15,7 @@ permissions:
 env:
   LLVM_VERSION: 22
   DMD_VERSION: 2.111.0
+  DMD_SHA256: fe4e7cd23bab67d7fb0dcea6a8e25ece2934405e716e5ff3292122944a324a95 # меняется вместе с DMD_VERSION
 
 jobs:
   linux:
@@ -36,9 +37,15 @@ jobs:
           sudo apt-get install -y llvm-$LLVM_VERSION llvm-$LLVM_VERSION-dev libpolly-$LLVM_VERSION-dev \
             zlib1g-dev libzstd-dev libxml2-dev libgc-dev g++-12
 
-      - uses: dlang-community/setup-dlang@v2
-        with:
-          compiler: dmd-${{ env.DMD_VERSION }}
+      # Не через dlang-community/setup-dlang: политика MONOPTICAL пускает только actions от GitHub,
+      # самой организации или проверенные в Marketplace. Хеш закреплён, чтобы подменённый пакет не собрался
+      - name: Install dmd
+        run: |
+          deb="dmd_${DMD_VERSION}-0_amd64.deb"
+          wget -q "https://downloads.dlang.org/releases/2.x/$DMD_VERSION/$deb"
+          echo "$DMD_SHA256  $deb" | sha256sum -c -
+          sudo apt-get install -y "./$deb"
+          dmd --version | head -1
 
       - name: Build
         # libstdc++ статически: иначе бинарник требует libstdc++ не старее, чем у gcc-12
