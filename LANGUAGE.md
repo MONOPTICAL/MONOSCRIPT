@@ -293,27 +293,33 @@ Something that can fail returns `result<T>`. The caller checks it, and the progr
 Postfix `r?` unwraps a successful result. Without a local handler, an error immediately returns the original error code and message from the enclosing function, which must return `result<U>`; `U` may differ from the unwrapped type. Prefix `?r` remains a boolean success check. The operand is evaluated once; postfix `?` binds before arithmetic and works with `result<void>` as a standalone statement.
 
 ```go
+use
+|> mono.core.parse
+
 [result<i32>]sumNumbers(string: a, string: b)
-|   i32 x = toInt(a)?
-|   i32 y = toInt(b)?
+|   i32 x = parse.int32(a)?
+|   i32 y = parse.int32(b)?
 |   return ok(x + y)
 ```
 
 Use `r?->i64` for a cast after unwrapping. A nested result can be unwrapped with `r??`. Mutable values borrowed from arguments remain subject to `@pure` checks.
 
-`toInt(s)` returns `result<i32>`: it accepts decimal digits with an optional leading `+` or `-`. Empty input, whitespace, trailing characters and values outside the `i32` range return errors (code 1 for syntax, 2 for range). Check `.ok` before reading `.value`.
+`parse.int32(s)` returns `result<i32>`: it accepts decimal digits with an optional leading `+` or `-`. Empty input, whitespace, trailing characters and values outside the `i32` range return errors (code 1 for syntax, 2 for range). Check `.ok` before reading `.value`.
 
 Reading `r.value` from an error raises a runtime panic with the original message; it exits with code 101 if no panic handler catches it. A result that is never read is a compile error, write `_ ^= save()` to ignore one on purpose. Use `result<void>` and `return ok()` when there is no value. A native function in D returns the same layout with `resultOk`, `resultErr`, `resultVoidOk` and `resultVoidErr` from `mono/std/core/abi.d`.
 
 Local handling also works in ordinary functions such as `[i32]main()`:
 
 ```ms
+use
+|> mono.core.parse
+
 [i32]main()
-|   port ^= toInt("invalid")? else 8080
-|   n ^= toInt("42")? else: echo(error.error); return error.code
+|   port ^= parse.int32("invalid")? else 8080
+|   n ^= parse.int32("42")? else: echo(error.error); return error.code
 |
 |   attempt
-|   |   value ^= toInt("7")?
+|   |   value ^= parse.int32("7")?
 |   |   array<i32> rows = [value]
 |   |   echo("" + rows[9])
 |   else error
@@ -485,6 +491,10 @@ use
 |   return 100
 ```
 
+The same imports fit on one line, separated by commas: `use mono.core.bytes, mono.core.math -> math.sqrt`. Both forms can be mixed in one file.
+
+A function inside a namespace is imported by its full name and is then called by its short name or by its alias: `use mono.core.strings -> strings.reverse : rev` gives `rev("abc")`. Its private helpers keep working, since the module is compiled whole and `->` only chooses which names you see. An alias renames one function, never a whole module. Generic functions cannot be imported by name yet.
+
 ### Testing
 
 A function marked `@test` is a unit test. It lives next to the code it checks and sees the module's `@private` functions. `ms run` and `ms --compile` leave tests out, and `ms test` runs them instead of `main`:
@@ -530,21 +540,48 @@ A test is a top-level function without parameters that returns `void` or `result
 
 The line in a failed assertion's message points into `mono.tests`, not at the test; runtime panics such as an out-of-bounds index report their own line. Tests share the global state of one process: a panic does not undo side effects, so a test that changes a global or a file can affect the tests after it. `ms test` runs every `@test` of the program, including tests in imported modules.
 
+### Standard library modules
+
+Import a core module with `use` and call its functions through its namespace. Existing global calls still work. For new code, use the following names.
+
+| Import | Calls |
+|---|---|
+| `mono.core.fs` | `fs.readFile`, `fs.writeFile`, `fs.appendFile` |
+| `mono.core.parse` | `parse.int32` (formerly `toInt`) |
+| `mono.core.strings` | `strings.trim` (formerly `strim`), `strings.indexOf` (`strfind`), `strings.concat` (`scat`) |
+
+The remaining string functions keep their names under `strings` — `substr`, `startsWith`, `endsWith`, `count`, `isNumeric`, `isSpace`, `split`, `reverse`, `lower`, `upper` and `toArray`. Offsets and lengths are in bytes. Reversing bytes can break UTF-8. Case conversion only handles ASCII.
+
+```ms
+use
+|> mono.core.strings
+|> mono.core.parse
+
+[i32]main()
+|   string text = strings.trim(" 8080 ")
+|   i32 port = parse.int32(text)? else 80
+|   echo(cstr(port))
+|   return 0
+```
+
 ### Files
 
-`readFile(path)` returns the whole file as `result<string>`; `writeFile(path, text)` replaces the file and `appendFile(path, text)` adds to its end, both return `result<void>`. They are built in, no `use` needed:
+`fs.readFile(path)` returns the whole file as `result<string>`; `fs.writeFile(path, text)` replaces the file and `fs.appendFile(path, text)` adds to its end, both return `result<void>`.
 
 ```go
+use
+|> mono.core.fs
+
 [result<void>]saveTwice(string: path)
-|   writeFile(path, "first\n")?
-|   appendFile(path, "second\n")?
-|   string text = readFile(path)?
+|   fs.writeFile(path, "first\n")?
+|   fs.appendFile(path, "second\n")?
+|   string text = fs.readFile(path)?
 |   echo(text)
 |   return ok()
 
 [i32]main()
 |   saveTwice("/tmp/notes.txt")? else: echo(error.error); return 1
-|   string config = readFile("missing.json")? else "{}"
+|   string config = fs.readFile("missing.json")? else "{}"
 |   return 0
 ```
 

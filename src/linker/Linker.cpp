@@ -55,6 +55,13 @@ void Linker::collectModuleInfo(ModuleContext& module) {
             info.defined = true;
             module.functions[funcNode->name] = info;
         }
+        // Функции namespace: импортируются по полному имени, use mono.core.strings -> strings.reverse
+        else if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(node); ns && !ns->isEnum) {
+            if (auto block = std::dynamic_pointer_cast<BlockNode>(ns->body))
+                for (const auto& inner : block->statements)
+                    if (auto function = std::dynamic_pointer_cast<FunctionNode>(inner); function && function->associated.empty())
+                        module.namespaceFunctions.insert(ns->name + "." + function->name);
+        }
         // Структуры
         else if (auto structNode = std::dynamic_pointer_cast<StructNode>(node)) {
             StructInfo info;
@@ -65,6 +72,21 @@ void Linker::collectModuleInfo(ModuleContext& module) {
     }
     
     module.processed = true;
+}
+
+// Где в исходнике стоит имя из use: строка импорта может быть ниже самого use (блок |>)
+Diagnostic Linker::locateImport(const ImportNode& importNode, const std::string& name) {
+    Diagnostic diagnostic;
+    int where = importNode.line, token = importNode.column;
+    for (int line = std::max(importNode.line, 0); line < static_cast<int>(Tokens.size()) && line < importNode.line + 64; ++line) {
+        bool found = false;
+        for (size_t i = 0; i < Tokens[line].size() && !found; ++i)
+            if (Tokens[line][i].value == name) { where = line; token = static_cast<int>(i); found = true; }
+        if (found) break;
+    }
+    if (where >= 0 && where < static_cast<int>(Tokens.size()))
+        diagnostic = ErrorEngine::getInstance().locate(TokenFiles[where], Tokens[where], token);
+    return diagnostic;
 }
 
 bool Linker::processImports(ModuleContext& module) {
@@ -80,17 +102,7 @@ bool Linker::processImports(ModuleContext& module) {
                 if (!path.empty()) {
                     const std::string resolved = resolveModule(path[0], module);
                     if (resolved.empty()) {
-                        // Строка |> name внутри блока use: ищем токен с именем модуля
-                        Diagnostic diagnostic;
-                        int where = importNode->line, token = importNode->column;
-                        for (int line = std::max(importNode->line, 0); line < static_cast<int>(Tokens.size()) && line < importNode->line + 64; ++line) {
-                            bool found = false;
-                            for (size_t i = 0; i < Tokens[line].size() && !found; ++i)
-                                if (Tokens[line][i].value == path[0]) { where = line; token = static_cast<int>(i); found = true; }
-                            if (found) break;
-                        }
-                        if (where >= 0 && where < static_cast<int>(Tokens.size()))
-                            diagnostic = ErrorEngine::getInstance().locate(TokenFiles[where], Tokens[where], token);
+                        Diagnostic diagnostic = locateImport(*importNode, path[0]);
                         diagnostic.message = "Module '" + path[0] + "' not found";
                         diagnostic.hint = path[0].starts_with("mono.")
                             ? "standard modules live in mono/std, for example: use |> mono.core.math"
@@ -116,8 +128,11 @@ bool Linker::processImports(ModuleContext& module) {
                     
                     // Проверяем, существует ли символ в модуле
                     if (!symbolExists(moduleName, symbolName)) {
-                        std::cerr << "Error: symbol " << symbolName << " not found in module " << moduleName << std::endl;
-                        return false;
+                        // Имя в use: последняя часть пути, её и ищем в строке импорта
+                        Diagnostic diagnostic = locateImport(*importNode, symbolName.substr(symbolName.rfind('.') + 1));
+                        diagnostic.message = "'" + symbolName + "' is not a function, variable or struct of module '" + moduleName + "'";
+                        diagnostic.hint = "check the name, or import the whole module: use " + moduleName;
+                        ErrorEngine::getInstance().fail(diagnostic);
                     }
                     
                     // Добавляем импортированный символ
@@ -245,6 +260,7 @@ bool Linker::symbolExists(const std::string& moduleName, const std::string& symb
     const auto& module = modules[moduleName];
     
     return module.functions.find(symbolName) != module.functions.end() ||
+           module.namespaceFunctions.count(symbolName) ||
            module.globals.find(symbolName) != module.globals.end() ||
            module.structs.find(symbolName) != module.structs.end();
 }

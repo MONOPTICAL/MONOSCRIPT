@@ -20,8 +20,10 @@
 #include <csetjmp>
 #include <csignal>
 #include <cstdlib>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <iostream>
 #include <regex>
 #include <sstream>
@@ -367,11 +369,117 @@ void popCheck(const std::string& name) {
     std::cout << "\r  " << green << "✓" << reset << " " << dim << name << reset << "\n";
 }
 
+// Модули стандартной библиотеки: каждый .ms в mono/std, как их находит Linker::resolveModule.
+// Список строится заново при каждом вызове, поэтому новый файл виден сразу, без правок REPL.
+// Папки и файлы с '_' в начале служебные (mono/std/_test) и в список не попадают
+struct StdModule {
+    std::string name;                  // mono.core.bytes
+    std::vector<std::string> exports;  // "namespace math", "struct bytes", "fn assert"
+    std::vector<std::string> members;  // "math.sqrt", "bytes.slice": что внутри namespace и структур
+};
+
+std::vector<StdModule> scanStdModules(bool withExports) {
+    namespace fs = std::filesystem;
+    std::vector<StdModule> modules;
+    std::error_code error;
+    const fs::path root = STDLIB_MS_PATH;
+    for (auto it = fs::recursive_directory_iterator(root, error); !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
+        const fs::path relative = fs::relative(it->path(), root, error);
+        bool hidden = false;
+        for (const auto& part : relative) hidden = hidden || part.string().starts_with("_");
+        if (hidden) {
+            if (it->is_directory()) it.disable_recursion_pending();
+            continue;
+        }
+        if (!it->is_regular_file() || it->path().extension() != ".ms") continue;
+
+        StdModule module;
+        std::string name = relative.string();
+        name.resize(name.size() - 3);
+        std::replace(name.begin(), name.end(), '/', '.');
+        module.name = "mono." + name;
+        if (withExports) {
+            // Только верхний уровень файла: то, что видно после use
+            static const std::regex TOP_TYPE("^\\[(namespace|struct|enum)\\]\\s*([A-Za-z_]\\w*)");
+            static const std::regex TOP_FUNCTION("^\\[[^\\]]*\\]\\s*([A-Za-z_]\\w*)\\s*[(<]");
+            // Уровнем глубже: методы структуры и функции namespace, для :modules <имя>
+            static const std::regex MEMBER("^\\|   \\[[^\\]]*\\]\\s*([A-Za-z_][\\w=!<>+*/%-]*)\\s*\\(");
+            static const std::regex MEMBER_CONST("^\\|   const\\s+\\S+\\s+([A-Za-z_]\\w*)");
+            std::ifstream file(it->path());
+            std::set<std::string> seen;
+            std::smatch match;
+            std::string owner;
+            for (std::string text; std::getline(file, text);) {
+                const bool hidden = text.find("@private") != std::string::npos || text.find("@test") != std::string::npos;
+                std::string item;
+                if (std::regex_search(text, match, TOP_TYPE)) {
+                    item = match[1].str() + " " + match[2].str();
+                    owner = match[2].str();
+                } else if (std::regex_search(text, match, TOP_FUNCTION)) {
+                    owner.clear();
+                    if (!hidden) item = "fn " + match[1].str();
+                } else if (!owner.empty() && !hidden &&
+                           (std::regex_search(text, match, MEMBER) || std::regex_search(text, match, MEMBER_CONST))) {
+                    std::string member = match[1].str();
+                    if (!member.starts_with("operator") && member.find('<') != std::string::npos) member.resize(member.find('<')); // clamp<T> это clamp
+                    module.members.push_back(owner + "." + member);
+                } else if (!text.empty() && text[0] != '|' && text[0] != ' ' && text[0] != '/') {
+                    owner.clear();
+                }
+                if (!item.empty() && seen.insert(item).second) module.exports.push_back(item);
+            }
+        }
+        modules.push_back(std::move(module));
+    }
+    std::sort(modules.begin(), modules.end(), [](const StdModule& a, const StdModule& b) { return a.name < b.name; });
+    return modules;
+}
+
+void refreshModuleNames() {
+    lineedit::modules.clear();
+    for (const auto& module : scanStdModules(false)) lineedit::modules.push_back(module.name);
+}
+
+// :modules — все модули с тем, что они дают; :modules bytes — один модуль целиком
+void printModules(const std::string& filter) {
+    const std::string accent = ui::style(stdout, ui::ACCENT), dim = ui::style(stdout, ui::DIM), reset = ui::style(stdout, ui::RESET);
+    const auto modules = scanStdModules(true);
+    size_t width = 0;
+    for (const auto& module : modules) width = std::max(width, module.name.size());
+
+    bool any = false;
+    for (const auto& module : modules) {
+        if (!filter.empty() && module.name.find(filter) == std::string::npos) continue;
+        any = true;
+        std::string summary;
+        const size_t shown = filter.empty() ? std::min<size_t>(module.exports.size(), 5) : module.exports.size();
+        for (size_t i = 0; i < shown; i++) summary += (i ? ", " : "") + module.exports[i];
+        if (shown < module.exports.size()) summary += ", +" + std::to_string(module.exports.size() - shown);
+        std::cout << "  " << accent << module.name << reset << std::string(width - module.name.size() + 2, ' ') << dim << summary << reset << "\n";
+        if (filter.empty() || module.members.empty()) continue;
+        // Подробно: имена построчно, сколько влезет в 100 колонок
+        std::string row = "    ";
+        std::set<std::string> printed;
+        for (const auto& member : module.members) {
+            if (!printed.insert(member).second) continue;
+            if (row.size() > 4 && row.size() + member.size() > 100) {
+                std::cout << row << "\n";
+                row = "    ";
+            }
+            row += member + "  ";
+        }
+        if (row.size() > 4) std::cout << row << "\n";
+    }
+    if (!any) std::cout << dim << "  no module matches '" << filter << "'" << reset << "\n";
+    else std::cout << dim << "  use mono.core.math, mono.core.bytes  ·  Tab after use completes names" << reset << "\n";
+}
+
 void printHelp() {
     const std::string accent = ui::style(stdout, ui::ACCENT), dim = ui::style(stdout, ui::DIM), reset = ui::style(stdout, ui::RESET);
     auto row = [&](const std::string& key, const std::string& text) { std::cout << "  " << accent << key << reset << std::string(10 - key.size(), ' ') << text << "\n"; };
     row(":defs", "show what this session declared");
     row(":clear", "forget all declarations and variables");
+    row(":modules", "list the standard library, :modules bytes for one");
     row(":q", "quit, same as Ctrl+D");
     std::cout << dim << "  Tab completes names and indents blocks. Up and Down walk the history.\n"
               << "  A block ends with an empty line. A bare expression prints its value." << reset << "\n";
@@ -406,7 +514,8 @@ int runRepl() {
 
     std::string line;
     while (true) {
-        const auto read = lineedit::read(prompt(ok), line, "", {":defs", ":clear", ":help", ":q"});
+        refreshModuleNames(); // Новый файл в mono/std виден Tab без перезапуска
+        const auto read = lineedit::read(prompt(ok), line, "", {":defs", ":modules", ":clear", ":help", ":q"});
         if (read == lineedit::Result::Eof) break;
         if (read == lineedit::Result::Cancel) continue;
         lineedit::addHistory(line);
@@ -416,6 +525,10 @@ int runRepl() {
         if (command == ":q" || command == ":quit" || command == "exit" || command == "quit") break;
         if (command == ":help") {
             printHelp();
+            continue;
+        }
+        if (command == ":modules" || command.starts_with(":modules ")) {
+            printModules(stripBars(command.substr(8)));
             continue;
         }
         if (command == ":defs") {
@@ -435,7 +548,25 @@ int runRepl() {
         // Блок читаем до пустой строки, отступ следующей строки подставляется сам
         std::string snippet = line + "\n";
         bool cancelled = false;
-        if (opensBlock(line)) {
+        const bool isUse = startsWithWord(command, "use");
+        if (isUse && command != "use") {
+            // Короткая форма для сессии: `use mono.core.bytes, mono.core.math : m` это блок use
+            snippet = "use\n";
+            std::istringstream entries(command.substr(3));
+            for (std::string entry; std::getline(entries, entry, ',');)
+                if (!stripBars(entry).empty()) snippet += "|> " + stripBars(entry) + "\n";
+        } else if (isUse) {
+            // Блок use: каждая строка `|> модуль`, конец на пустой строке
+            for (;;) {
+                std::string next;
+                const auto result = lineedit::read(more, next, "|> ");
+                if (result == lineedit::Result::Cancel) cancelled = true;
+                const std::string entry = next.rfind("|>", 0) == 0 ? stripBars(next.substr(2)) : stripBars(next);
+                if (result != lineedit::Result::Line || entry.empty()) break;
+                lineedit::addHistory(next);
+                snippet += "|> " + entry + "\n";
+            }
+        } else if (opensBlock(line)) {
             for (std::string previous = line;;) {
                 std::string next;
                 const auto result = lineedit::read(more, next, barsOf(previous) + (opensBlock(previous) ? "|   " : ""));
@@ -453,10 +584,18 @@ int runRepl() {
         const bool singleLine = countLines(snippet) == 1;
         std::string ir;
 
-        if (command[0] == '[' && snippet.find("]main(") != std::string::npos) {
+        if (isUse) {
+            // Импорт встаёт в начало сессии: модули нужны всему, что объявлено и до, и после него
+            if (snippet == "use\n") continue;
+            ok = compile(snippet + session.items + wrapInMain(""), 0, generation, false, ir) && execute(session, ir, generation, nullptr);
+            if (ok) {
+                session.items = snippet + session.items;
+                refreshWords(session);
+            }
+        } else if (command[0] == '[' && snippet.find("]main(") != std::string::npos) {
             // Своя main: выполняется как есть и не запоминается
             ok = compile(session.items + snippet, itemLines, generation, false, ir) && execute(session, ir, generation, nullptr);
-        } else if (command[0] == '[' || startsWithWord(command, "use") ||
+        } else if (command[0] == '[' ||
                    (singleLine && (std::regex_search(command, TYPED_DECL) || std::regex_search(command, INFERRED_DECL)))) {
             // Объявление живёт до конца сессии. Его выполнение инициализирует новые переменные
             ok = compile(session.items + snippet + wrapInMain(""), itemLines, generation, false, ir) && execute(session, ir, generation, nullptr);

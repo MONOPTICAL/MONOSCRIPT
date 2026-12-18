@@ -796,17 +796,16 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
 std::shared_ptr<ASTNode> Parser::parseUse()
 {
     std::map<std::vector<std::string>, std::string> paths;
-    std::string alias;
     int line = lineIndex; int token = tokenIndex; // Запоминаем строку и токен
-    std::vector<std::string> path;
 
     consume(TokenType::Keyword, "Expected 'use' keyword"); // Проверяем наличие ключевого слова use
-    nextLine();
 
-    while (!isEndOfFile() && check(TokenType::PipeArrow))
-    {
-        consume(TokenType::PipeArrow, "Expected '|>' at start of import entry");
-    
+    // Один импорт: mono.core.math, mono.core.math -> sqrt, mono.core.math -> pow : power.
+    // inlineForm: запись в строке use, там импорты разделяет запятая
+    const auto parseEntry = [&](bool inlineForm) {
+        std::vector<std::string> path;
+        std::string alias;
+        const auto endsEntry = [&]() { return current().value.empty() || (inlineForm && check(TokenType::Comma)); };
         do {
             path.push_back(current().value);
             consume(TokenType::Identifier, "Expected identifier in import path");
@@ -815,27 +814,45 @@ std::shared_ptr<ASTNode> Parser::parseUse()
                 path.back() += "." + current().value;
                 consume(TokenType::Identifier, "Expected identifier after '.' in module name");
             }
-            if (!current().value.empty() && !(check(TokenType::Arrow) || check(TokenType::Colon)))
-                throwError("Import path must be a single word without spaces");
+            if (!endsEntry() && !(check(TokenType::Arrow) || check(TokenType::Colon)))
+                throwError(inlineForm ? "Imports in one line are separated by ','" : "Import path must be a single word without spaces");
         } while (match(TokenType::Arrow));
-    
+
+        if (check(TokenType::Colon) && path.size() == 1)
+            // Семантика переименовывает только одну функцию: alias модуля молча терялся бы
+            throwError("An alias renames one imported function, for example: use " + path[0] + " -> name : other. "
+                       "A whole module keeps its own name");
         if (match(TokenType::Colon)) {
             alias = current().value;
             consume(TokenType::Identifier, "Expected alias name after ':'");
-            if (!current().value.empty())
+            if (!endsEntry())
                 throwError("Alias must be a single word without spaces");
         }
-    
-        paths.insert({path, alias}); // Добавляем путь в мапу
-        path.clear(); // Очищаем путь для следующего импорта
-        alias.clear(); // Очищаем алиас для следующего импорта
+        paths.insert({path, alias});
+    };
 
-        // Только если не конец файла — переходи к следующей строке
-        if (!isEndOfFile())
-            nextLine();
+    // use mono.core.strings, mono.core.math -> sqrt
+    if (!isEndOfLine()) {
+        do parseEntry(true);
+        while (match(TokenType::Comma));
+        if (!isEndOfLine())
+            throwError("Expected ',' or end of line after import");
     }
 
-    lineIndex--; // Без этого он скипает 2 линии а не одну
+    // use
+    // |> mono.core.strings
+    // Разбор заканчивается в конце последней строки импорта, дальше строку переключает parse()
+    const auto importOnNextLine = [&]() {
+        const size_t next = static_cast<size_t>(lineIndex) + 1;
+        return next < lines.size() && !lines[next].empty() && lines[next][0].type == TokenType::PipeArrow;
+    };
+    while (importOnNextLine())
+    {
+        nextLine();
+        consume(TokenType::PipeArrow, "Expected '|>' at start of import entry");
+        parseEntry(false);
+    }
+
     auto importNode = std::make_shared<ImportNode>(paths);
     importNode->line = line; importNode->column = token; // Устанавливаем строку и колонку для узла
     return importNode; // Возвращаем узел импорта

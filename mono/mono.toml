@@ -346,3 +346,106 @@ args = ["string", "string"]
 name = "appendFile"
 ret = "result<void>"
 args = ["string", "string"]
+
+[[function]]
+name = "ms_current_time"
+panic_context = true
+ret = "string"
+args = []
+
+[[function]]
+name = "ms_current_date"
+panic_context = true
+ret = "string"
+args = []
+
+[[function]]
+name = "ms_local_time"
+panic_context = true
+ret = "string"
+args = []
+
+[[function]]
+name = "ms_utc_time"
+panic_context = true
+ret = "string"
+args = []
+
+[[function]]
+name = "ms_sleep"
+panic_context = true
+ret = "void"
+args = ["i32"]
+
+[[function]]
+name = "ms_bytes_zeroed"
+panic_context = true
+ret = "array<u8>"
+args = ["i32"]
+
+[[function]]
+name = "ms_bytes_resize"
+panic_context = true
+ret = "array<u8>"
+args = ["array<u8>", "i32"]
+
+[[function]]
+name = "ms_bytes_append"
+panic_context = true
+ret = "void"
+args = ["array<u8>", "array<u8>"]
+
+
+[[function]]
+name = "ms_bytes_slice"
+panic_context = true
+ret = "array<u8>"
+args = ["array<u8>", "i32", "i32"]
+
+[[function]]
+name = "ms_bytes_eq"
+pure = true
+ret = "i1"
+args = ["array<u8>", "array<u8>"]
+
+[[function]]
+name = "ms_bytes_index_of_byte"
+pure = true
+ret = "i32"
+args = ["array<u8>", "u8"]
+
+[[function]]
+name = "ms_bytes_index_of"
+pure = true
+ret = "i32"
+args = ["array<u8>", "array<u8>"]
+
+[[function]]
+name = "ms_bytes_from_string"
+pure = true
+ret = "array<u8>"
+args = ["string"]
+
+[[function]]
+name = "ms_bytes_to_string"
+panic_context = true
+ret = "result<string>"
+args = ["array<u8>"]
+
+
+[[function]]
+name = "ms_bytes_read_uint"
+pure = true
+ret = "u64"
+args = ["array<u8>", "i32", "i32", "i1"]
+
+[[function]]
+name = "ms_bytes_write_uint"
+ret = "void"
+args = ["array<u8>", "i32", "i32", "u64", "i1"]
+
+[[function]]
+name = "ms_bytes_append_uint"
+panic_context = true
+ret = "void"
+args = ["array<u8>", "i32", "u64", "i1"]

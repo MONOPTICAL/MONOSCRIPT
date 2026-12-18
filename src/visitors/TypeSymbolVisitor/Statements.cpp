@@ -289,6 +289,7 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
     const std::string mainModule = moduleNameOf(node.moduleName);
     std::string module = mainModule;
     std::unordered_map<std::string, Scope> ownFunctions;
+    std::unordered_map<std::string, Scope> namespaceFunctions; // модуль -> strings.reverse -> функция, для use mod -> ns.f
     std::vector<std::pair<std::string, std::shared_ptr<ImportNode>>> imports;
 
     // У шаблона каждый тип должен выводиться из аргументов: при вызове тип не пишется
@@ -340,6 +341,7 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
                     else if (auto function = std::dynamic_pointer_cast<FunctionNode>(inner); function && function->associated.empty()) {
                         checkGenericParameters(function);
                         function->name = ns->name + "." + function->name;
+                        namespaceFunctions[module].emplace(function->name, function); // первая перегрузка, группу найдёт вызов
                         sameName[function->name].push_back(function);
                         declaredFunctions.emplace(function->name, function);
                         if (!function->typeParameters.empty()) {
@@ -411,6 +413,20 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
         };
 
         for (const auto& [path, alias] : import->paths) {
+            // use mono.core.strings -> strings.reverse : rev. Без alias имя в коде короткое: reverse
+            if (path.size() > 1 && path[1].find('.') != std::string::npos) {
+                auto members = namespaceFunctions.find(path[0]);
+                auto member = members == namespaceFunctions.end() ? nullptr
+                            : members->second.count(path[1]) ? members->second.at(path[1]) : nullptr;
+                if (!member) continue; // Линкер уже сообщил о неизвестном имени
+                if (hasLabel(member, "@private"))
+                    LogError("Function '" + path[1] + "' is private in module '" + path[0] + "'", import);
+                if (!member->typeParameters.empty())
+                    LogError("Generic function '" + path[1] + "' cannot be imported by name yet, import the whole module: use " + path[0], import);
+                addImport(alias.empty() ? path[1].substr(path[1].rfind('.') + 1) : alias, member);
+                continue;
+            }
+
             auto source = ownFunctions.find(path[0]);
             if (source == ownFunctions.end()) continue;
 

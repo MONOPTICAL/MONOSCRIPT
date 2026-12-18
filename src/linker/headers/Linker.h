@@ -7,6 +7,7 @@
 
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include <optional>
 // Forward declarations для типов из Parser.h
 class Parser;
@@ -65,6 +66,7 @@ struct ModuleContext {
     std::unordered_map<std::string, FunctionInfo>                                                       functions;
     std::unordered_map<std::string, VariableInfo>                                                       globals;
     std::unordered_map<std::string, StructInfo>                                                         structs;
+    std::unordered_set<std::string>                                                                     namespaceFunctions; // strings.reverse: для use mod -> ns.f
     
     // Импортированные символы
     std::vector<SymbolInfo>                                                                             imports;
@@ -117,6 +119,7 @@ private:
 
     // Обработка импортов модуля
     bool                                                                                                processImports(ModuleContext& module);
+    Diagnostic                                                                                          locateImport(const ImportNode& importNode, const std::string& name);
     
     // Загрузка модуля по пути
     bool                                                                                                loadModule(const std::string& moduleName, const std::string& filePath);
