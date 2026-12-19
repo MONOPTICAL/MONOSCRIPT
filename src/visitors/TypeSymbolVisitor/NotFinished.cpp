@@ -193,7 +193,8 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                         auto base = contexts.back().variables.find(baseId->name);
                         if (base != contexts.back().variables.end())
                             if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(base->second); var && var->isConst)
-                                LogError("Constant '" + baseId->name + "' can only call @pure methods, not " + methodName, accessNode);
+                                LogError((baseId->name.starts_with("$pipe") ? "Constant pipe input" : "Constant '" + baseId->name + "'") +
+                                    " can only call @pure methods, not " + methodName, accessNode);
                     }
                 }
 
@@ -366,7 +367,7 @@ void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, boo
                 if (!builtinCopy || nestedReferences(value->inferredType))
                     for (const auto& argument : call->arguments) result = borrowed(argument) || result;
             } else if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(value); bin && bin->op == "|>") {
-                result = borrowed(bin->pipe);
+                result = borrowed(bin->tap ? bin->left : bin->pipe) || (bin->explicitInput && borrowed(bin->left));
             }
         }
         visiting.erase(value.get());

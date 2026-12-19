@@ -36,7 +36,7 @@ private:
     int lineIndex; // индекс текущей строки токенов
     int tokenIndex; // индекс текущего токена в строке
     int currentIndent; // текущий уровень отступа
-    bool isPipe;
+    BinaryOpNode* pipeStage = nullptr; // ближайшая правая часть пайпа
     std::map<std::string, std::string> typeSubstitution; // При разборе копии шаблона: T -> конкретный тип
     std::shared_ptr<std::vector<std::vector<Token>>> sharedLines; // Токены для копий шаблонов, одни на весь файл
     std::shared_ptr<ASTNode> currentNode; // указатель на текущий узел AST

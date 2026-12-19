@@ -92,7 +92,8 @@ void Lexer::tokenize()
             TokenType type = IdentifyTokenType(y);
             TokenType keywordCheck;
 
-            if ((y == ' ' && y != '.') && (currentTokenType != TokenType::String)) // По какой то причине C++ перенаправляет . сюда 
+            // Закрываем предыдущий токен и перед пайпом без пробела: x|>f.
+            if (y == ' ' || type == TokenType::Pipe)
             {
                 if(currentTokenValue!="")
                 {
@@ -102,6 +103,7 @@ void Lexer::tokenize()
                     
                     resetValues();
                 }
+                if (type == TokenType::Pipe) addToken(type, "|");
                 continue;
             }
 
@@ -188,10 +190,8 @@ void Lexer::tokenize()
 
             if (type == TokenType::Operator && currentTokenType == TokenType::None)
             {
-                /*
-                TODO: Проверь що всё намана ёпт
-                */
-                if ( y == '>' && !currentTokens.empty() && currentTokens.back().type == TokenType::Pipe )
+                if (y == '>' && currentIndex > 0 && x[currentIndex - 1] == '|' &&
+                    !currentTokens.empty() && currentTokens.back().type == TokenType::Pipe)
                 {
                     currentTokenValue = "|>";
                     currentTokens.pop_back();
@@ -206,6 +206,13 @@ void Lexer::tokenize()
             }
             else if (type == TokenType::Operator && currentTokenType == TokenType::Operator)
             {
+                if (y == '>' && currentTokenValue == "!" && currentIndex >= 2 &&
+                    x[currentIndex - 2] == '|' && !currentTokens.empty() && currentTokens.back().type == TokenType::Pipe) {
+                    currentTokens.pop_back();
+                    addToken(TokenType::PipeArrow, "|!>");
+                    resetValues();
+                    continue;
+                }
                 currentTokenValue += y;
 
                 // Просто скипает */

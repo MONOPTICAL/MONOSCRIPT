@@ -128,19 +128,20 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
         advance();
         return continueNode;
     }
-    // x |> f, "7" |> parse.int32, foo.bar() |> f: оператор целиком выражение. Присваивание само разберёт пайп справа
+    // Присваивание само разбирает пайп справа (в том числе у полей и индексов).
     else if ([&] {
-        for (size_t i = static_cast<size_t>(tokenIndex); i < lines[lineIndex].size(); ++i)
-            if (lines[lineIndex][i].type == TokenType::PipeArrow) return true;
-        return false;
+        for (size_t i = tokenIndex; i < lines[lineIndex].size(); ++i) {
+            const auto& token = lines[lineIndex][i];
+            if (token.type == TokenType::Operator &&
+                (token.value == "=" || token.value == "^=" || isCompoundAssignment(token.value))) return false;
+            if (token.type == TokenType::PipeArrow) return true;
+        }
+        if (lineIndex + 1 >= lines.size()) return false;
+        const auto& next = lines[lineIndex + 1];
+        const size_t indent = getIndentLevel(next);
+        return indent < next.size() && next[indent].type == TokenType::PipeArrow;
     }())
     {
-        if (currentToken.type == TokenType::Type) return parseAssignment(false);
-        if (currentToken.type == TokenType::Identifier && peek().type == TokenType::Operator
-            && (peek().value == "=" || peek().value == "^=" || isCompoundAssignment(peek().value)))
-            return parseAssignment(false);
-        if (currentToken.type == TokenType::Keyword && (currentToken.value == "const" || currentToken.value == "final"))
-            return parseAssignment(true);
         return parseExpression();
     }
     // Переменная с типом из namespace: Xyi.x p = Xyi.x()

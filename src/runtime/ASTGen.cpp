@@ -1191,10 +1191,24 @@ void ASTGen::visit(BinaryOpNode& node) {
             result = nullptr;
             return;
         }
+        // Один снимок входа до любых эффектов справа, включая повторные _.
+        llvm::Value* input = nullptr;
+        if (!node.pipeBinding.empty()) {
+            auto type = node.left->implicitCastTo ? node.left->implicitCastTo : node.left->inferredType;
+            input = Arrays::emitValue(context, node.left, type);
+            auto slot = context.createEntryAlloca(input->getType(), "pipe.input");
+            context.Builder.CreateStore(input, slot);
+            context.NamedValues[node.pipeBinding] = slot;
+        }
         node.pipe->accept(*this);
-        result = getResult();
+        if (!node.pipeBinding.empty()) context.NamedValues.erase(node.pipeBinding);
+        if (node.tap) result = input;
+        else if (result && node.explicitInput) {
+            result = TypeConversions::loadValueIfPointer(context, result);
+            result = TypeConversions::applyImplicitCast(context, result, node.pipe->implicitCastTo, "pipe.value", TypeConversions::isUnsignedNode(node.pipe));
+        }
         if (result && node.implicitCastTo)
-            result = TypeConversions::applyImplicitCast(context, result, node.implicitCastTo, "pipe", TypeConversions::isUnsignedNode(node.pipe));
+            result = TypeConversions::applyImplicitCast(context, result, node.implicitCastTo, "pipe", TypeConversions::isUnsignedNode(node.tap ? node.left : node.pipe));
         return;
     }
     // a + b + c + ...: одна склейка scat_n вместо цепочки scat с промежуточными строками

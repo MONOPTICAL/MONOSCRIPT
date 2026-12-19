@@ -844,7 +844,7 @@ std::shared_ptr<ASTNode> Parser::parseUse()
     // Разбор заканчивается в конце последней строки импорта, дальше строку переключает parse()
     const auto importOnNextLine = [&]() {
         const size_t next = static_cast<size_t>(lineIndex) + 1;
-        return next < lines.size() && !lines[next].empty() && lines[next][0].type == TokenType::PipeArrow;
+        return next < lines.size() && !lines[next].empty() && lines[next][0].type == TokenType::PipeArrow && lines[next][0].value == "|>";
     };
     while (importOnNextLine())
     {

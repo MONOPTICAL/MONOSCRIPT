@@ -31,7 +31,7 @@ namespace Objects
         if (!node || isPlainLiteral(node)) return true;
         if (auto identifier = std::dynamic_pointer_cast<IdentifierNode>(node)) return identifier->name != "self";
         if (auto binary = std::dynamic_pointer_cast<BinaryOpNode>(node)) {
-            if (binary->op == "|>") return avoidsSelf(binary->pipe ? binary->pipe : binary->left, layout);
+            if (binary->op == "|>") return (binary->pipeBinding.empty() || avoidsSelf(binary->left, layout)) && avoidsSelf(binary->pipe, layout);
             return avoidsSelf(binary->left, layout) && avoidsSelf(binary->right, layout);
         }
         if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) return avoidsSelf(unary->operand, layout);

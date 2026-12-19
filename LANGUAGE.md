@@ -132,9 +132,12 @@ The return type goes in square brackets, and the parameter type goes before its 
 |`== != > < >= <=`|Comparison of numbers and strings|
 |`and or !`|Logical operations|
 |`->`|Cast|
-|`|>`|Pipe: pass the left value as the first argument of the call on the right|
+|`\|>`|Pipe the input into a call or expression|
+|`\|!>`|Run a stage for its effects and pass the original input on|
 
-`|>` binds looser than comparison and tighter than `and`. It groups from the left: `x |> f |> g` is `(x |> f) |> g`. The right side is a function name, a call, a lambda or a `func` value. A bare name is a call with one argument; a call keeps its own arguments after the piped value:
+Both operators group from the left and bind more loosely than `or`. For example, `2 + 3 |> _ * _` yields 25. Use parentheses to compare the output of a call, as in `(text |> len) > 0`.
+
+Without a placeholder, a function name, lambda or `func` value receives the input as its first argument. A call keeps its written arguments after the input.
 
 ```go
 [i32]add(i32: a, i32: b)
@@ -149,7 +152,26 @@ The return type goes in square brackets, and the parameter type goes before its 
 |   return 0
 ```
 
-A chain can continue on the next line when that line starts with `|>`. Postfix `?` on the right applies after the call: `s |> parse.int32()?`. Methods stay on `.`: `user.describe()` is not `user |> describe`.
+Use `_` anywhere in the stage expression to choose where the input goes. This disables automatic argument insertion for that stage. The input is evaluated once before the stage, even when it appears several times. In `3 |> _ + (4 |> _ * _)` the inner placeholders refer to 4 and the outer one to 3. A lambda starts a separate scope. Use its named parameters inside the body.
+
+```ms
+use mono.core.strings, mono.core.parse
+
+[i32]main()
+|   string text = StringBuilder()
+|   |   |!> .append(" 42 ")
+|   |   |> .build()
+|   |   |> strings.trim
+|   |   |!> echo()
+|   i32 port = text |> parse.int32? else 80 |> _ + 1
+|   echo(cstr(port))
+|   return 0
+```
+
+A leading `.method(args)` means `_.method(args)`. A tap (`|!>`) keeps the input, including mutations to the same object. It accepts a void call or discards an ordinary return value. A tap cannot silently discard a `result<T>`. Handle it explicitly, for example with `text |!> parse.int32()?` in a function returning a result.
+
+Postfix `?` unwraps the stage output. The next pipe runs after either the successful value or the fallback in `? else`. Parenthesize a pipeline intended only for the fallback. A plain `|>` does not unwrap results automatically. A new line starting with either operator continues the expression.
+
 
 ### Control Structures
 
