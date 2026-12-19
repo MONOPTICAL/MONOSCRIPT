@@ -10,11 +10,11 @@
 |   [T]unwrap()
 |   |   if !defined self.value
 |   |   |   panic("Option is empty")
-|   |   return self.value
+|   |   return defined self.value
 |
 |   [T]unwrapOr(T: fallback)
 |   |   if !defined self.value: return fallback
-|   |   return self.value
+|   |   return defined self.value
 |
 |   [void]reset()
 |   |   unset self.value

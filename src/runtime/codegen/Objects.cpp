@@ -90,6 +90,7 @@ namespace Objects
                 if (!field) continue;
 
                 llvm::Type* type = context.getLLVMType(fieldType(*field), context.TheContext);
+                if (field->fixedCount) type = llvm::ArrayType::get(type, field->fixedCount);
                 layout.fieldIndex[field->name] = fieldTypes.size();
                 layout.fields.push_back(field);
                 layout.hasReferences = layout.hasReferences || type->isPointerTy();
@@ -156,7 +157,7 @@ namespace Objects
                 auto flag = context.Builder.CreateStructGEP(layout.type, object, layout.lateFlags.at(layout.fields[i]->name));
                 context.Builder.CreateStore(context.Builder.getFalse(), flag);
             }
-            if (layout.fields[i]->isLate || skipped.count(layout.fields[i]->name)) { // atomic-память не обнулена: ноль пишем сами
+            if (layout.node->reprC || layout.fields[i]->isLate || skipped.count(layout.fields[i]->name)) { // atomic-память не обнулена: ноль пишем сами
                 context.Builder.CreateStore(llvm::Constant::getNullValue(layout.type->getElementType(i)), field);
                 continue;
             }

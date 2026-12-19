@@ -227,6 +227,13 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
             else if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(*fieldIt)) {
                 if (!memberLink->nextAccess) node.lateField = var->isLate;
                 currentType = var->type;
+                if (var->fixedCount) {
+                    if (memberLink->notation != "[]" || !memberLink->nextAccess)
+                        LogError("Fixed C array requires an index", memberLink);
+                    auto array = std::make_shared<GenericTypeNode>("array");
+                    array->typeParameters.push_back(currentType);
+                    currentType = array;
+                }
                 currentStructDef = registry.findStruct(currentType->toString()); 
                 // Кодгену нужен тип на каждом звене: сам он типы не выводит
                 if (auto fieldLink = std::dynamic_pointer_cast<AccessExpression>(accessNode->nextAccess))

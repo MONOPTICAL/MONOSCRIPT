@@ -57,7 +57,9 @@ private:
     std::shared_ptr<ASTNode> parseStatement(); // Ставит узлу место его начала: ошибка подчёркивает строку оператора
     std::shared_ptr<ASTNode> parseStatementBody();
     std::shared_ptr<ASTNode> parseExpression();
-    std::shared_ptr<FunctionNode> parseFunction();
+    std::shared_ptr<FunctionNode> parseFunction(const std::string& foreignLibrary = {});
+    std::shared_ptr<ASTNode> parseExtern();
+    std::shared_ptr<ASTNode> parseCStruct(const std::string& name);
     std::shared_ptr<BlockNode> parseBlock(int);
     std::shared_ptr<ASTNode> parseAssignment(bool);
     std::shared_ptr<ASTNode> parseIf();

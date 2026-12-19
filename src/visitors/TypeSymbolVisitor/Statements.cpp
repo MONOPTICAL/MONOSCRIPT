@@ -321,7 +321,7 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
             }
             // Структуру можно использовать выше её определения
             else if (!registry.findStruct(structure->name))
-                registry.addStruct(structure->name, std::make_shared<StructNode>(structure->name, structure->body));
+                registry.addStruct(structure->name, structure);
         }
         else if (auto ns = std::dynamic_pointer_cast<NamespaceNode>(statement)) {
             // namespace и его функции видны выше объявления, как обычные функции
@@ -641,6 +641,14 @@ void TypeSymbolVisitor::visit(FunctionNode &node)
         currentFunction.functions[visibleName] = node.shared_from_this();
     }
     
+    if (!node.foreignLibrary.empty()) {
+        if (node.returnType->toString() != "void" && !isCScalar(node.returnType))
+            LogError("C return type must be a scalar, pointer or void", node.shared_from_this());
+        for (auto& param : node.parameters)
+            if (!isCScalar(param.first) && param.first->toString() != "string")
+                LogError("C parameter must be a scalar, pointer or cstr", node.shared_from_this());
+        return;
+    }
     // Добавляем функцию в реестр
     contexts.push_back(currentFunction);
 
@@ -684,6 +692,12 @@ void TypeSymbolVisitor::checkCallArguments(std::vector<std::shared_ptr<ASTNode>>
 
 void TypeSymbolVisitor::visit(BlockNode &node)
 {
+    if (node.unsafeBlock) {
+        // A @pure function may use unsafe too: it can call only @pure extern functions there
+        if (contexts.back().currentFunctionName.empty() || contexts.back().isStruct)
+            LogError("unsafe requires a function", node.shared_from_this());
+        ++contexts.back().unsafeDepth;
+    }
     const auto outerStatement = currentStatement;
     struct Restore { std::shared_ptr<ASTNode>& slot; std::shared_ptr<ASTNode> value; ~Restore() { slot = value; } } restore{currentStatement, outerStatement};
     for (const auto& statement : node.statements) {
@@ -699,6 +713,7 @@ void TypeSymbolVisitor::visit(BlockNode &node)
                 LogError("The result is not used: check it, or write _ ^= ... to ignore it on purpose", statement);
         }
     }
+    if (node.unsafeBlock) --contexts.back().unsafeDepth;
     std::erase_if(node.statements, [](auto& s) { return std::dynamic_pointer_cast<StructNode>(s) != nullptr; });
 
 }
@@ -754,6 +769,8 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
         LogError("Type cannot be " + varType, node.shared_from_this());
     }
     
+    if (varType.starts_with("ptr<") && std::dynamic_pointer_cast<NoneNode>(node.expression))
+        LogError("Pointer requires an explicit initializer", node.shared_from_this());
     // Объект это ссылка: без значения в переменной оказалась бы пустая ссылка
     if (auto noValue = std::dynamic_pointer_cast<NoneNode>(node.expression); noValue && !isAuto) {
         const bool isCollection = varType.starts_with("array") || varType.starts_with("map") || varType.starts_with("result");
@@ -1211,6 +1228,7 @@ void TypeSymbolVisitor::visit(ContinueNode& node) {
 }
 
 void TypeSymbolVisitor::visit(CallNode& node) { 
+    if (checkFFI(node)) return;
     // Проверяем адрес поля без чтения самого значения.
     if (node.callee == "defined") {
         auto field = node.arguments.size() == 1 ? std::dynamic_pointer_cast<AccessExpression>(node.arguments.front()) : nullptr;
@@ -1645,6 +1663,8 @@ void TypeSymbolVisitor::visit(CallNode& node) {
     // Проверяем типы аргументов
     std::shared_ptr<FunctionNode> func = std::dynamic_pointer_cast<FunctionNode>(contexts.back().functions[node.callee]);
 
+    if (!func->foreignLibrary.empty() && !contexts.back().unsafeDepth)
+        LogError("External call requires unsafe: " + node.callee, node.shared_from_this());
     // ns.f, вызванная выше своего определения: короткие имена структур в её сигнатуре ещё не переписаны,
     // и result<Value> не совпал бы с result<json.Value>
     if (func->name.find('.') != std::string::npos) {
@@ -1692,6 +1712,7 @@ void TypeSymbolVisitor::visit(AttemptNode& node) {
     const auto assignedBody = assignedFinals, maybeBody = maybeAssignedFinals;
     auto definite = assignedBody;
     auto possible = maybeBody;
+    auto beforeCleanup = maybeBody;
     bool hasContinuation = !allReturned;
     auto handler = [&](const std::shared_ptr<BlockNode>& body, const std::string& name, std::shared_ptr<TypeNode> type) {
         if (!body) return;
@@ -1705,6 +1726,7 @@ void TypeSymbolVisitor::visit(AttemptNode& node) {
         contexts.back().variables[name] = binding;
         body->accept(*this);
         const bool returned = contexts.back().returnedValue;
+        beforeCleanup.insert(maybeAssignedFinals.begin(), maybeAssignedFinals.end());
         allReturned = allReturned && returned;
         if (!returned) {
             if (!hasContinuation) definite = assignedFinals;
@@ -1720,6 +1742,19 @@ void TypeSymbolVisitor::visit(AttemptNode& node) {
     errorType->typeParameters.push_back(std::make_shared<SimpleTypeNode>("void"));
     handler(node.errorBody, node.errorName, errorType);
     handler(node.panicBody, node.panicName, registry.findType("panic_info"));
+    if (node.finallyBody) {
+        // A panic can leave the body or either handler before any assignment.
+        assignedFinals = assignedBefore;
+        maybeAssignedFinals = beforeCleanup;
+        contexts.push_back(contexts.back());
+        contexts.back().returnedValue = false;
+        node.finallyBody->accept(*this);
+        allReturned = allReturned || contexts.back().returnedValue;
+        contexts.pop_back();
+        definite.insert(assignedFinals.begin(), assignedFinals.end());
+        for (const auto& name : maybeAssignedFinals)
+            if (!beforeCleanup.count(name)) possible.insert(name);
+    }
     assignedFinals = definite;
     maybeAssignedFinals = possible;
     if (allReturned) contexts.back().returnedValue = true;

@@ -4,7 +4,7 @@
 Ну а тут уже парсеры для всех действий в языке
 */
 
-std::shared_ptr<FunctionNode> Parser::parseFunction()
+std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLibrary)
 {
     /*
     Function declaration:
@@ -58,6 +58,8 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
             {
                 std::shared_ptr<TypeNode> paramType = getFullType(); // Получаем полный тип параметра функции
                 consume(TokenType::Colon, "Expected ':' after parameter type"); // Проверяем наличие двоеточия после типа параметра функции
+                if (!foreignLibrary.empty() && paramType->toString() == "cstr")
+                    paramType = std::make_shared<SimpleTypeNode>("string");
                 if (paramType->toString() == "func") // Если тип параметра не определён, выбрасываем исключение
                 {
                     /*
@@ -111,6 +113,23 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
 
         consume(TokenType::RightParen, "Expected ')' after function parameters"); // Проверяем наличие правой скобки после параметров функции
         
+        if (!foreignLibrary.empty()) {
+            if (functionName == "main" || functionName.starts_with("ms_") || functionName.starts_with("__ms_"))
+                throwError("Reserved runtime symbol in extern declaration");
+            // @pure is the only label: the author vouches the C function has no side effects
+            std::vector<std::string> foreignLabels;
+            while (check(TokenType::Label)) {
+                if (current().value != "@pure") throwError("Only @pure is allowed on an extern declaration");
+                foreignLabels.push_back(current().value);
+                consume(TokenType::Label, "Expected label");
+            }
+            if (!typeParameters.empty() || !isEndOfLine()) throwError("Expected a plain C signature without a body");
+            auto fn = std::make_shared<FunctionNode>(functionName, "", returnType, parameters, foreignLabels, nullptr);
+            fn->foreignLibrary = foreignLibrary;
+            fn->foreignSymbol = functionName;
+            fn->line = line; fn->column = token;
+            return fn;
+        }
         std::vector<std::string> labels; // Вектор меток функции
         while (check(TokenType::Label))
         {
@@ -219,7 +238,7 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
     if(check(TokenType::Type))
     {
         std::string typeName = current().value; // Сохраняем имя типа
-        if(typeName != "array" && typeName != "func" && typeName != "string" && typeName != "struct" && typeName != "map" && typeName != "void")
+        if(typeName != "ptr" && typeName != "array" && typeName != "func" && typeName != "string" && typeName != "struct" && typeName != "map" && typeName != "void")
         {
             advance(); // Переходим к следующему токену
         }
@@ -466,7 +485,7 @@ std::shared_ptr<ASTNode> Parser::parseAssignment(bool isConst)
         advance();                                                 // Переходим к следующему токену
     }
 
-    if(current().type == TokenType::Type && (current().value != "array" && current().value != "map" && current().value != "func"))                       // Проверяем наличие типа
+    if(current().type == TokenType::Type && (current().value != "ptr" && current().value != "array" && current().value != "map" && current().value != "func"))                       // Проверяем наличие типа
     {
         type = std::make_shared<SimpleTypeNode>(current().value); // Сохраняем тип переменной   
         type->line = lineIndex; type->column = tokenIndex; // Устанавливаем строку и колонку для узла
@@ -714,6 +733,7 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
     std::string name = current().value; // Сохраняем имя структуры
     consume(TokenType::Identifier, "Expected identifier"); // Проверяем наличие идентификатора структуры
 
+    if (current().value == "@repr") return parseCStruct(name);
     // Шаблон: [struct]Stack<T>
     std::vector<std::string> typeParameters;
     if (check(TokenType::Operator) && current().value == "<") {
@@ -890,7 +910,14 @@ std::shared_ptr<ASTNode> Parser::parseAttempt() {
     while (!isEndOfFile() && getIndentLevel(lines[lineIndex]) == indent) {
         tokenIndex = indent;
         const std::string kind = current().value;
-        if (kind != "else" && kind != "panic") break;
+        if (kind == "panic" && peek().type == TokenType::LeftParen) break;
+        if (kind != "else" && kind != "panic" && kind != "finally") break;
+        if (node->finallyBody) throwError("finally must be the last block of an attempt");
+        if (kind == "finally") {
+            advance();
+            node->finallyBody = body();
+            continue;
+        }
         advance();
         std::string name = current().value;
         consume(TokenType::Identifier, "Expected error binding after '" + kind + "'");
@@ -902,7 +929,8 @@ std::shared_ptr<ASTNode> Parser::parseAttempt() {
             node->panicName = name; node->panicBody = body();
         }
     }
-    if (!node->errorBody && !node->panicBody) throwError("attempt requires an else or panic handler");
+    if (!node->errorBody && !node->panicBody && !node->finallyBody)
+        throwError("attempt requires an else or panic handler, or a finally block");
     --lineIndex;
     tokenIndex = lines[lineIndex].size();
     return node;

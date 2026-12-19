@@ -1,3 +1,4 @@
+#include "headers/ForeignLibraries.h"
 #include "headers/runner.h"
 #include "../runtime/headers/CodeGenContext.h"
 #include "../runtime/headers/ASTVisitors.h"
@@ -58,6 +59,8 @@ bool emitExecutable(llvm::Module* module, const std::string& outputPath) {
     std::cout << "Стандартная библиотека: " << stdlibPath << std::endl;
 #endif
 
+    for (const auto& name : ForeignLibraries::collect(*module))
+        linkArgs.push_back("-l" + name);
     auto gcc = llvm::sys::findProgramByName("gcc");
     if (!gcc) {
         ui::pipelineStop();

@@ -5,6 +5,7 @@
 #include "../includes/ASTDebugger.hpp"
 #include <algorithm>
 #include <map>
+#include <set>
 #include <fstream>
 #include <filesystem>
 #include <iostream>
@@ -284,10 +285,19 @@ SymbolInfo::Type Linker::getSymbolType(const std::string& moduleName, const std:
 }
 
 bool Linker::validateImports() {
-    for (auto& [name, module] : modules) {
-        if (!processImports(module)) {
-            return false;
-        }
+    // processImports may insert modules and invalidate unordered_map iterators.
+    std::set<std::string> seen;
+    std::vector<std::string> pending;
+    auto enqueue = [&] {
+        for (const auto& [name, module] : modules)
+            if (seen.insert(name).second) pending.push_back(name);
+    };
+    enqueue();
+    for (size_t i = 0; i < pending.size(); ++i) {
+        auto& module = modules.at(pending[i]);
+        collectModuleInfo(module);
+        if (!processImports(module)) return false;
+        if (modules.size() > seen.size()) enqueue();
     }
     return true;
 }
@@ -329,18 +339,7 @@ void Linker::debugModules() const {
 }
 
 bool Linker::linkModules() {
-    // Собираем информацию о всех модулях
-    for (auto& [name, module] : modules) {
-        collectModuleInfo(module);
-        processImports(module);
-    }
-
-    // Обрабатываем импорты
-    if (!validateImports()) {
-        return false;
-    }
-    
-    return true;
+    return validateImports();
 }
 
 std::vector<std::shared_ptr<ProgramNode>> Linker::getLinkedASTs() {

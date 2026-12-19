@@ -121,7 +121,7 @@ void TypeSymbolVisitor::visit(StructNode& node) {
 #endif
     contexts.push_back(structContext);
 
-    registry.addStruct(fullName, std::make_shared<StructNode>(node.name, node.body));
+    registry.addStruct(fullName, std::static_pointer_cast<StructNode>(node.shared_from_this()));
 
     // Обрабатываем тело структуры
     if (auto blockNode = std::dynamic_pointer_cast<BlockNode>(node.body)) {
@@ -142,6 +142,12 @@ void TypeSymbolVisitor::visit(StructNode& node) {
         for (const auto& statement : blockNode->statements) {
             // Конструкторов пока нет, поэтому значение полю взять неоткуда. [] и {} это значение
             auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement);
+            if (node.reprC && field) {
+                field->type->accept(*this);
+                if (!isCScalar(field->type)) LogError("C fields must have scalar or pointer types", field);
+                field->inferredType = field->type;
+                continue;
+            }
             if (field && field->isLate) {
                 field->type->accept(*this);
                 const auto type = field->type->toString();

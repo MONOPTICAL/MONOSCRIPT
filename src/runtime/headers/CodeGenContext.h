@@ -119,6 +119,9 @@ public:
 
     struct ResultHandler { llvm::BasicBlock* block; llvm::Value* slot; };
     std::vector<ResultHandler> ResultHandlers;
+    struct ReturnHandler { llvm::BasicBlock* block; llvm::Value* slot; };
+    ReturnHandler pendingReturn{};
+    llvm::Value* emitReturn(llvm::Value* value = nullptr);
     std::vector<llvm::BasicBlock*> PanicHandlers;
     llvm::Value* PanicContext = nullptr;
     llvm::StructType* getPanicStruct();
@@ -147,10 +150,8 @@ public:
     // Адрес элемента с проверкой границ, line для сообщения об ошибке
     llvm::Value*                        getArrayElementPtr(llvm::Value* array, llvm::Type* elementType, llvm::Value* index, int line);
 
-private:
     void checkIndex(llvm::Value* wideIndex, llvm::Value* length, int line);
 
-public:
     CodeGenContext(const std::string& moduleName = "ms_module", llvm::LLVMContext* externalContext = nullptr)
         : OwnedContext(externalContext ? nullptr : std::make_unique<llvm::LLVMContext>()),
           TheContext(externalContext ? *externalContext : *OwnedContext), Builder(TheContext) {

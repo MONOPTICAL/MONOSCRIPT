@@ -15,11 +15,13 @@ add_definitions(-DFRONTEND_TESTS_PATH="${CMAKE_SOURCE_DIR}/tests/frontend") # П
 add_library(ms_frontend STATIC
     src/lexer/Lexer.cpp
     src/lexer/ParsingFunctions.cpp
+    src/parser/Foreign.cpp
     src/parser/Logic.cpp
     src/parser/Parser.cpp
     src/parser/Parsers.cpp
     src/visitors/Register.cpp
     src/visitors/BuiltIn.cpp
+    src/visitors/TypeSymbolVisitor/Foreign.cpp
     src/visitors/TypeSymbolVisitor/Expressions.cpp
     src/visitors/TypeSymbolVisitor/Statements.cpp
     src/visitors/TypeSymbolVisitor/Types.cpp
@@ -138,6 +140,7 @@ if(LLVM_FOUND)
 
   add_executable(ms # Create an executable target named ms
       src/main.cpp
+      src/runtime/codegen/Foreign.cpp
       src/runtime/ASTGen.cpp
       src/runtime/CodeGenContext.cpp
       src/runtime/codegen/Declarations.cpp

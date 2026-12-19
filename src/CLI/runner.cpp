@@ -1,3 +1,4 @@
+#include "headers/ForeignLibraries.h"
 #include "headers/runner.h"
 #include "../runtime/headers/CodeGenContext.h"
 #include "../runtime/headers/ASTVisitors.h"
@@ -64,7 +65,7 @@ int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LL
     llvm::ExitOnError ExitOnErr;
     ExitOnErr.setBanner("Error JIT: ");
 
-    if (!loadStandardLibrary()) {
+    if (!loadStandardLibrary() || !ForeignLibraries::load(*module)) {
         ui::pipelineStop();
         return RUN_FAILED;
     }

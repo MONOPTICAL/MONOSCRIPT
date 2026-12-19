@@ -63,6 +63,10 @@ class ASTDebugger
                     printIndent(indent); std::cout << "[Panic] " << attempt->panicName << "\n";
                     debug(attempt->panicBody, indent + 2);
                 }
+                if (attempt->finallyBody) {
+                    printIndent(indent); std::cout << "[Finally]\n";
+                    debug(attempt->finallyBody, indent + 2);
+                }
             }
             else if(auto ifNode = std::dynamic_pointer_cast<IfNode>(node))
             {

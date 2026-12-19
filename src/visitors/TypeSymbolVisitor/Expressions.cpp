@@ -116,7 +116,21 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
     }
 
     // "-"
-    if (node.op == "-" || node.op == "sub" || node.op == "fsub") {
+    if (node.op == "-" || node.op == "ptrdiff" || node.op == "sub" || node.op == "fsub") {
+        auto ptr = std::dynamic_pointer_cast<GenericTypeNode>(leftType);
+        if (ptr && ptr->baseName == "ptr") {
+            if (!contexts.back().unsafeDepth)
+                LogError("Pointer subtraction requires unsafe", node.shared_from_this());
+            if (leftType->toString() != rightType->toString() || ptr->typeParameters.front()->toString() == "void")
+                LogError("Pointer subtraction requires matching non-void pointer types", node.shared_from_this());
+            auto element = ptr->typeParameters.front();
+            auto record = registry.findStruct(element->toString());
+            if (!isCScalar(element) && !(record && record->reprC))
+                LogError("Pointer subtraction requires a C element type", node.shared_from_this());
+            node.op = "ptrdiff";
+            node.inferredType = registry.findType(sizeof(void*) == 8 ? "i64" : "i32");
+            return;
+        }
         handleMinusOperator(root, leftType, rightType);
         finish();
         return;

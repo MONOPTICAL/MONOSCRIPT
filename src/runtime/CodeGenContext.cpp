@@ -261,7 +261,15 @@ llvm::StructType* CodeGenContext::getPanicStruct() {
     return llvm::StructType::get(TheContext, {Builder.getInt8Ty(), Builder.getInt32Ty(), Builder.getPtrTy(), Builder.getPtrTy()});
 }
 
-// Наполняет вертку panic.propagate которая обрабатывает что делать с истерикой
+llvm::Value* CodeGenContext::emitReturn(llvm::Value* value) {
+    if (pendingReturn.block) {
+        if (value) Builder.CreateStore(value, pendingReturn.slot);
+        return Builder.CreateBr(pendingReturn.block);
+    }
+    if (value) return Builder.CreateRet(value);
+    return Builder.CreateRetVoid();
+}
+
 void CodeGenContext::propagatePanic() {
     if (!PanicHandlers.empty()) { // attempt создаёт panic handler и если он есть значит вызов был внутри attempt
         Builder.CreateBr(PanicHandlers.back()); // Переходим в panic info

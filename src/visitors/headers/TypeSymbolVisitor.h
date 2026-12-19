@@ -22,6 +22,7 @@ struct Context {
     std::string currentFunctionName;
     std::string currentNamespace;
     std::shared_ptr<TypeNode> returnType;
+    int unsafeDepth = 0;
     int resultHandlerDepth = 0;
     bool returnedValue = false;
     bool isStruct = false; // Контекст полей структуры
@@ -260,6 +261,7 @@ public:
     void                                                            visit(ForNode& node) override;
     void                                                            visit(WhileNode& node) override;
     void                                                            visit(ReturnNode& node) override;
+    bool checkFFI(CallNode& node);
     void                                                            visit(CallNode& node) override;
     void                                                            visit(BinaryOpNode& node) override;
     void                                                            lowerPipe(BinaryOpNode& node); // x |> f(...) -> f(x, ...)

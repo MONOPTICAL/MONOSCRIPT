@@ -1,3 +1,4 @@
+#include "headers/ForeignLibraries.h"
 #include "headers/repl.h"
 #include "headers/ast_tools.h"
 #include "headers/lineedit.h"
@@ -72,7 +73,7 @@ void onInterrupt(int) {
     if (running) REPL_LONGJMP(2);
 }
 
-const std::string KW = "(?:if|else|while|for|in|return|break|continue|and|or|not|is|use|const|final|public|private|this|defined|late|unset|true|false|null|none|struct|attempt|panic|namespace)\\b";
+const std::string KW = "(?:if|else|while|for|in|return|break|continue|and|or|not|is|use|const|final|public|private|this|defined|late|unset|unsafe|extern|comptime|true|false|null|none|struct|attempt|panic|finally|namespace)\\b";
 // Объявление переменной, как в грамматике MONOSCRIPT-vscode: `i32 n = 5`, `const array<i32> a = []`, `n ^= 5`
 const std::regex TYPED_DECL("^(?:(?:const|final)\\s+)?(?!" + KW + ")[A-Za-z_][\\w.]*(?:<[^=]*>)?\\s+(?!" + KW + ")[A-Za-z_]\\w*\\s*(?:$|//|=(?!=))");
 const std::regex INFERRED_DECL("^(?:final\\s+)?[A-Za-z_]\\w*\\s*\\^=");
@@ -105,7 +106,7 @@ bool startsWithWord(const std::string& text, const std::string& word) {
 bool opensBlock(const std::string& line) {
     const std::string code = stripBars(line);
     if (code.rfind("[", 0) == 0) return true;
-    for (const char* word : {"if", "else", "while", "for", "attempt"})
+    for (const char* word : {"if", "else", "while", "for", "attempt", "finally"})
         if (startsWithWord(code, word)) return code.find(':') == std::string::npos;
     return false;
 }
@@ -261,6 +262,7 @@ bool execute(Session& session, const std::string& ir, int generation, const char
         return false;
     }
 
+    if (!ForeignLibraries::load(*module)) return false;
     // Наружу из модуля видны только его main и новые переменные, остальное у каждой строки своё
     const std::string entry = "__repl.main." + std::to_string(generation);
     const std::string prefix = "__repl.g." + std::to_string(generation) + ".";

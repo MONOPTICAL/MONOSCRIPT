@@ -62,6 +62,18 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
         clear->accessExpression = parseUnary();
         return clear;
     }
+    if (currentToken.type == TokenType::LeftBracket && peek().value == "extern") return parseExtern();
+    if (currentToken.type == TokenType::LeftBracket && peek().value == "struct") return parseStruct();
+    if (currentToken.type == TokenType::Keyword && currentToken.value == "unsafe") {
+        int indent = getIndentLevel(lines[lineIndex]);
+        advance();
+        if (!isEndOfLine() || !nextLine() || getIndentLevel(lines[lineIndex]) != indent + 1)
+            throwError("Expected an indented unsafe block");
+        auto block = parseBlock(indent + 1);
+        block->unsafeBlock = true;
+        --lineIndex;
+        return block;
+    }
     // Function declaration
         // [Type]functionName([Type]: variableName ...)
         // [array<i32>]bubbleSort(array<i32>: arr)
@@ -78,16 +90,6 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
     else if (currentToken.type == TokenType::Keyword && currentToken.value == "use")
     {
         return parseUse();
-    }
-    // Struct declaration
-        // [struct] User
-        // |> string name = "name"
-        // |> i32 age = 42
-        // |> bool isActive = true
-        // ↑ if we have left bracket and struct keyword, we have struct declaration
-    else if (currentToken.type == TokenType::LeftBracket && peek().value == "struct")
-    {
-        return parseStruct();
     }
     else if (currentToken.type == TokenType::LeftBracket && peek().value == "enum")
     {

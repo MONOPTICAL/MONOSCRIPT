@@ -180,7 +180,7 @@ std::shared_ptr<TypeNode> Parser::getFullType()
         // Копия generic-структуры (Stack<u8>) это простой тип с таким именем, а не array или map
         const std::string& value = substituted->second;
         const std::string base = value.substr(0, value.find('<'));
-        if (value.find('<') != std::string::npos && base != "array" && base != "map" && base != "result" && base != "task" && base != "chan" && base != "func") {
+        if (value.find('<') != std::string::npos && base != "ptr" && base != "array" && base != "map" && base != "result" && base != "task" && base != "chan" && base != "func") {
             auto type = std::make_shared<SimpleTypeNode>(value);
             type->line = lineIndex; type->column = tokenIndex;
             return type;
@@ -406,6 +406,14 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             root->expression = std::make_shared<IdentifierNode>(root->baseName);
             return parseAccessChain(root);
         }
+    }
+    if ((currentToken.value == "sizeof" || currentToken.value == "alignof") && peek().type == TokenType::LeftParen) {
+        advance(); advance();
+        auto call = std::make_shared<CallNode>();
+        call->callee = currentToken.value;
+        call->ffiType = getFullType();
+        consume(TokenType::RightParen, "Expected ')' after ABI type");
+        return call;
     }
     // make остаётся обычным именем в выражениях вроде make < limit.
     auto isMakeCall = [&]() {

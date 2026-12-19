@@ -34,7 +34,7 @@ MONOSCRIPT is a small, statically typed language that **reads like a script and 
 - **Strict where it matters.** Turn on `@strict` for one function, not for the whole project.
 - **Fails gracefully.** Errors are values, and even runtime panics can be caught.
 - **Native speed.** LLVM backend: a JIT for development, real executables for deployment.
-- **Easy to extend.** Add native functions in **D** with one entry in a TOML file.
+- **Easy to extend.** Call C libraries from MONOSCRIPT with [extern and unsafe](LANGUAGE.md#c-ffi), or add runtime functions in D through TOML.
 
 ## Why another language?
 
@@ -218,7 +218,7 @@ MONOSCRIPT is young and the syntax can still change. Here's where it stands:
 - [x] Functions, recursion, modules, `@strict`, `@pure`, `@entry`
 - [x] Arrays, maps, structs with methods
 - [x] Generics and passing functions by name
-- [x] `result<T>`, `?`, `? else`, `attempt` and panic handlers
+- [x] `result<T>`, `?`, `? else`, `attempt`, panic handlers and `finally`
 - [x] Garbage collection, runtime errors with line numbers
 - [x] JIT and native executables
 - [ ] Standard library (mono)

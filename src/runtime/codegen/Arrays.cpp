@@ -229,9 +229,11 @@ namespace Arrays
         std::shared_ptr<TypeNode> currentType = root.expression->inferredType;
         llvm::Value* elementPtr = nullptr;
         bool isVoidCall = false;
+        unsigned fixedCount = 0;
         while (auto next = std::dynamic_pointer_cast<AccessExpression>(link->nextAccess)) {
             // Уже не последнее звено: то, что лежит по адресу, это следующий объект
-            if (elementPtr)
+            if (fixedCount) base = elementPtr;
+            else if (elementPtr)
                 base = context.Builder.CreateLoad(context.Builder.getPtrTy(), elementPtr, "nested_object");
 
             if (!next->inferredType)
@@ -286,7 +288,13 @@ namespace Arrays
                 // Индекс без знака расширяем нулями сами: getArrayElementPtr расширяет со знаком
                 if (TypeConversions::isUnsignedNode(next->expression) && !next->expression->implicitCastTo && !index->getType()->isIntegerTy(64))
                     index = context.Builder.CreateZExt(index, context.Builder.getInt64Ty(), "uindex");
-                elementPtr = context.getArrayElementPtr(base, elementType, index, next->line);
+                if (fixedCount) {
+                    auto& b = context.Builder;
+                    auto wide = b.CreateIntCast(index, b.getInt64Ty(), !index->getType()->isIntegerTy(1) && !TypeConversions::isUnsignedNode(next->expression));
+                    context.checkIndex(wide, b.getInt32(fixedCount), next->line);
+                    elementPtr = b.CreateGEP(elementType, base, wide);
+                    fixedCount = 0;
+                } else elementPtr = context.getArrayElementPtr(base, elementType, index, next->line);
             } else {
                 auto layout = currentType ? context.Structs.find(currentType->toString()) : context.Structs.end();
                 if (layout == context.Structs.end())
@@ -349,7 +357,9 @@ namespace Arrays
                     continue;
                 }
 
-                elementPtr = context.Builder.CreateStructGEP(layout->second.type, base, layout->second.fieldIndex.at(next->baseName), next->baseName);
+                const auto fieldIndex = layout->second.fieldIndex.at(next->baseName);
+                fixedCount = layout->second.fields.at(fieldIndex)->fixedCount;
+                elementPtr = context.Builder.CreateStructGEP(layout->second.type, base, fieldIndex, next->baseName);
             }
 
             currentType = next->inferredType;

@@ -289,7 +289,7 @@ void TypeSymbolVisitor::castAllNumbersToType(const std::shared_ptr<ASTNode>& nod
             unary->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
         return;
     }
-    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && bin->op == "|>") {
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && (bin->op == "|>" || bin->op == "ptrdiff")) {
         if (!bin->implicitCastTo && bin->inferredType && bin->inferredType->toString() != targetType &&
             getTypeRank(bin->inferredType->toString()) > 0)
             bin->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
@@ -374,7 +374,7 @@ void TypeSymbolVisitor::castAndValidate(const std::shared_ptr<ASTNode>& node, co
             unary->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
         return;
     }
-    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && bin->op == "|>") {
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && (bin->op == "|>" || bin->op == "ptrdiff")) {
         if (!bin->implicitCastTo && bin->inferredType && bin->inferredType->toString() != targetType &&
             getTypeRank(bin->inferredType->toString()) > 0)
             bin->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
@@ -436,7 +436,7 @@ std::string TypeSymbolVisitor::resolveExprType(const std::shared_ptr<ASTNode>& n
     if (std::dynamic_pointer_cast<FloatNumberNode>(node)) return "float";
 
     if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node)) {
-        if (bin->op == "|>") {
+        if (bin->op == "|>" || bin->op == "ptrdiff") {
             if (!bin->inferredType) {
                 LogError("Cannot infer expression type", node);
                 return "";
@@ -515,6 +515,8 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
         return;
 
     const std::string sourceType = resolveExprType(node);
+    if (targetType.starts_with("ptr<") && (sourceType == "null" ||
+        (targetType == "ptr<void>" && sourceType.starts_with("ptr<")))) return;
     const int targetRank = getTypeRank(targetType);
     auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node);
 
@@ -593,7 +595,7 @@ void TypeSymbolVisitor::findMaxRank(const std::shared_ptr<ASTNode>& node, int& m
         maxRank = std::max(maxRank, getTypeRank(type->toString()));
         return;
     }
-    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && bin->op == "|>") {
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && (bin->op == "|>" || bin->op == "ptrdiff")) {
         auto type = bin->implicitCastTo ? bin->implicitCastTo : bin->inferredType;
         if (type) maxRank = std::max(maxRank, getTypeRank(type->toString()));
         return;

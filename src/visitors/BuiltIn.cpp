@@ -85,6 +85,7 @@ void registerBuiltInTypes(Registry& registry)
 
     // Добавление встроенных типов массивов и карт
     // Потому что один хуй они являются base типами для GenericTypeNode
+    registry.addBuiltinType("ptr", std::make_shared<SimpleTypeNode>("ptr"));
     registry.addBuiltinType("array", std::make_shared<SimpleTypeNode>("array"));
     registry.addBuiltinType("map", std::make_shared<SimpleTypeNode>("map"));
 }

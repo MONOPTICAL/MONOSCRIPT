@@ -15,6 +15,7 @@ private:
 public:
                         ASTGen(CodeGenContext& context);
     
+    llvm::Value*        emitForeign(CallNode& node);
     void                LogWarning(const std::string& message);
 
     // Получить результат последнего посещенного узла
@@ -31,6 +32,7 @@ public:
     void                visit(VariableReassignNode& node) override;
     void                visit(IfNode& node) override;
     void visit(AttemptNode& node) override;
+    void emitAttemptHandlers(AttemptNode& node);
     void                visit(ForNode& node) override;
     void                visit(WhileNode& node) override;
     void                visit(ReturnNode& node) override;

@@ -178,8 +178,16 @@ class NamespaceNode: public ASTNode {
         }
 };
     
+inline bool isCScalar(const std::shared_ptr<TypeNode>& type) {
+    const auto name = type->toString();
+    return name == "i8" || name == "i16" || name == "i32" || name == "i64" ||
+           name == "u8" || name == "u16" || name == "u32" || name == "u64" ||
+           name == "float" || name == "f64" || name == "char" || name.starts_with("ptr<");
+}
+
 class FunctionNode : public ASTNode {
     public:
+        std::string foreignLibrary, foreignSymbol;
         FunctionNode() = default;
         FunctionNode(const std::string& name, const std::string& associated, std::shared_ptr<TypeNode> returnType, const std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters, const std::vector<std::string> labels, std::shared_ptr<ASTNode> body) 
             : name(name), associated(associated), returnType(returnType), parameters(parameters), labels(labels), body(body) {}
@@ -225,6 +233,7 @@ class LambdaNode : public ASTNode {
 
 class StructNode : public ASTNode {
     public:
+        bool reprC = false;
         StructNode() = default;
         StructNode(const std::string& name, std::shared_ptr<ASTNode> body) : name(name), body(body) {}
         std::string name;
@@ -240,6 +249,7 @@ class StructNode : public ASTNode {
 
 class BlockNode : public ASTNode {
     public:
+        bool unsafeBlock = false;
         BlockNode() = default;
         BlockNode(const std::vector<std::shared_ptr<ASTNode>>& statements) : statements(statements) {}
         std::vector<std::shared_ptr<ASTNode>> statements;
@@ -257,6 +267,7 @@ class VariableAssignNode : public ASTNode {
         std::string name;
         std::shared_ptr<TypeNode> type;
         bool isConst;
+        unsigned fixedCount = 0;
         bool isLate = false;
         bool isDeferred = false; // final без значения: присвоить можно ровно один раз, позже
         bool isCaptured = false; // Копия в лямбде: присвоить нельзя, а объект менять можно
@@ -313,6 +324,7 @@ public:
     std::shared_ptr<BlockNode> body;
     std::shared_ptr<BlockNode> errorBody;
     std::shared_ptr<BlockNode> panicBody;
+    std::shared_ptr<BlockNode> finallyBody;
     std::string errorName;
     std::string panicName;
     void accept(ASTNodeVisitor& visitor) override { visitor.visit(*this); }
@@ -359,6 +371,8 @@ class ReturnNode : public ASTNode {
     
 class CallNode : public ASTNode {
     public:
+        std::shared_ptr<TypeNode> ffiType;
+        std::string ffiBuiltin;
         CallNode() = default;
         CallNode(const std::string& callee, const std::vector<std::shared_ptr<ASTNode>>& arguments) 
             : callee(callee), arguments(arguments) {}

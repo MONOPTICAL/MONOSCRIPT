@@ -413,20 +413,114 @@ use
 |   |   echo(error.error)
 |   panic info
 |   |   echo(info.message + " at line " + info.line)
+|   finally
+|   |   echo("done")
 |   return 0
 ```
 
 `? else expression` evaluates the result once and evaluates the replacement only on error. The replacement must fit the unwrapped type; use parentheses to delimit it inside a larger expression. `result<void>` has no replacement value. `? else: statements` binds the original error as `error` (`result<void>`, read-only `.ok`, `.code`, `.error`) and must end in `return`, `break` or `continue`; semicolons separate statements in this inline handler. Its binding is scoped to the handler. The action form consumes the remainder of the line and should be used as the final expression of a statement.
 
-Within an `attempt`, bare `?` sends an error to the nearest enclosing `else name` handler in the **same function**. Called functions still propagate their results through their own return values. An attempt may have an error handler, a panic handler, or both; duplicate handlers are rejected. Body variables are not visible in its handlers or after the attempt. After a handler finishes, execution continues after the entire attempt. A failure inside a handler targets an outer handler, never another handler of the same attempt.
+Within an `attempt`, bare `?` sends an error to the nearest enclosing `else name` handler in the **same function**. Called functions still propagate their results through their own return values. An `attempt` needs at least one of `else name`, `panic name` or `finally`. Each can appear once. A failure inside a handler targets an outer handler. Each block has its own scope. Declare resources before `attempt` to use them in `finally`.
 
-`panic info` catches controlled runtime failures, including those in deeper calls: integer division by zero/overflow, invalid numeric casts, array/string bounds, empty `pop`, missing map keys, map mutation during iteration, stack overflow, erroneous `.value` access, and checked standard-library string operations. It binds an immutable `panic_info` snapshot with `.message` and `.line` (0 if unknown). `? else` handles returned result errors only: a panic while evaluating the operand or replacement still goes to a surrounding panic handler. Side effects are not rolled back. OOM and arbitrary native crashes remain fatal. There is no `defer` or automatic resource cleanup yet; catching a panic does not close files, release locks, or undo a partial response.
+`finally` comes last and takes no binding. It runs once after the body and any selected handler, including on `return`, `break`, `continue`, a propagated `?` error or a controlled panic. Nested blocks clean up from the inside out. A loop entirely inside the body can break or continue without leaving the attempt.
+
+The return expression is evaluated before cleanup. When cleanup finishes normally, the pending exit resumes. **A new exit from `finally` replaces the pending one**, so a `return` there can suppress a panic. Errors and panics escaping cleanup go to the enclosing scope.
+
+`panic info` catches controlled runtime failures, including those in deeper calls: integer division by zero/overflow, invalid numeric casts, array/string bounds, empty `pop`, missing map keys, map mutation during iteration, stack overflow, erroneous `.value` access, and checked standard-library string operations. It binds an immutable `panic_info` snapshot with `.message` and `.line` (0 if unknown). `? else` handles returned result errors only: a panic while evaluating the operand or replacement still goes to a surrounding panic handler. Side effects are not rolled back. OOM and arbitrary native crashes remain fatal. Fatal failures bypass `finally`. Closing files and releasing locks require explicit cleanup.
 
 The compiler passes an explicit hidden `MsPanicContext*` through language calls, including methods, constructors and `func<>` calls; ordinary values keep their existing layouts. After a failed call, the compiler checks the channel before using its return value. Each program invocation owns its context; there is no global error flag. Language function symbols are internal to the compiled module, so their private calling convention cannot override C runtime functions with the same name.
 
 Native functions opt in with `panic_context = true` in `mono.toml` and accept a final `MsPanicContext*` argument, in addition to their declared language arguments. They report a controlled failure with `ms_raise(message, line, context)` and **return immediately**. They must also propagate failures from their own helpers before using any placeholder return value. `ms_raise` copies the message into a language string. A native function without this contract remains an ordinary C call; calling `ms_panic` still exits. Rebuild executables and native libraries after this calling-convention change; an old binary is not compatible with the updated checked standard-library entry points.
 
 Native string returns must use `newString(length)`, `stringFromBytes(data, length)` or `stringFromCString(text)` from the same ABI module. Strings still pass a C-compatible data pointer, but now carry a `u64` byte length immediately before it. Do not return raw C/D literals or `malloc` buffers as language strings. `resultErr` copies native error messages into this format. Rebuild native extensions and executables against the updated runtime.
+
+### C FFI
+
+An `[extern]` block declares a namespace of C symbols. The quoted name selects a library. Declarations have no body. Native calls require an `unsafe` block. They use the C calling convention without the MONOSCRIPT panic argument.
+
+```ms
+comptime if target.os == "linux"
+|   [extern]libc("c")
+|   |   [usize]strlen(cstr: text)
+comptime if target.os == "windows"
+|   [extern]libc("ucrtbase")
+|   |   [usize]strlen(cstr: text)
+
+[i32]main()
+|   unsafe
+|   |   echo(cstr(libc.strlen("hello")))
+|   return 0
+```
+
+An extern declaration may end with `@pure`. It is a promise from the author, which the compiler does not check: the C function has no side effects and touches only memory reachable from its arguments. A `@pure` function may contain `unsafe` blocks. Inside them it can call only `@pure` extern functions, `store` and `callback` are rejected, and `data`/`addr` cannot point into an array or record the function was given. Only its own local storage can be written:
+
+```ms
+[extern]c("c")
+|   [ptr<char>]strchr(cstr: text, i32: ch) @pure
+
+[i32]find(string: text, char: ch) @pure
+|   unsafe
+|   |   ptr<char> hit = c.strchr(text, ch->i32)
+|   |   if ptrNull(hit): return -1
+|   |   return (hit - data(text))->i32
+```
+
+`comptime if target.os == "linux"` and `comptime if target.os != "windows"` select indented source lines before parsing and resolving imports. Use separate conditions for each branch. The target is the host running the compiler.
+
+JIT and REPL load `libNAME.so` on Linux (with special handling for libc and libm) or `NAME.dll` on Windows. Native builds add `-lNAME` to the linker command, so the corresponding development or import library must be available. Use plain library names and exact symbol names. All libraries share one symbol namespace.
+
+Use fixed signatures with `i8` through `i64`, `u8` through `u64`, `char`, `float`, `f64`, `ptr<T>` or a `void` return. `usize` and `isize` are unsigned and signed integers the size of a host pointer. A `cstr` parameter borrows the NUL-terminated bytes of a MONOSCRIPT string for the call. The callee must neither modify nor retain it. Use a pointer for C string returns. Variadic functions and records passed by value are unsupported.
+
+```ms
+[struct]Header @repr(C)
+|   u32 size
+|   u8 tag[4]
+
+[i32]main()
+|   Header h = Header()
+|   h.tag[0] = 65
+|   unsafe
+|   |   ptr<u32> field = addr(h.size)
+|   |   store(field, 42)
+|   |   echo(cstr(load(field)))
+|   echo(cstr(sizeof(Header)))
+|   return 0
+```
+
+C records are zero-initialized and use the target's natural layout. Fields can be C scalars, pointers or fixed arrays of those types. Indexing a fixed array checks its bounds. Pass the record address with `addr(h)`, or the first element with `addr(h.tag[0])`. `sizeof(T)` and `alignof(T)` return byte counts and work outside `unsafe`.
+
+| Inside unsafe | Meaning |
+|---|---|
+| `addr(x)` | Address of writable storage or a C record |
+| `data(array)` | Pointer to the array's element storage |
+| `data(string)` | Borrow a `ptr<char>` to the first byte, including the NUL terminator for an empty string. Keep the string alive and never write through this pointer. |
+| `p - q` | Signed distance in elements (`isize`) between matching `ptr<T>` values. Use pointers into the same buffer, including one past the end. `T` must be a C scalar or a `@repr(C)` record. |
+| `ptrAdd(p, i)` | Advance by a signed i32 element count |
+| `ptrNull(p)` | Check a raw pointer for null |
+| `load(p)`, `store(p, x)` | Read or write one value, copying a C record by value |
+| `callback(f)` | C entry pointer for a named, noncapturing function with a compatible scalar signature |
+
+Only raw pointers can be initialized with `null`. Any typed pointer can be passed to `ptr<void>`. Dereferencing null with `load` or `store` panics. The compiler does not check other addresses, allocation sizes, pointer lifetimes or C declarations against headers. Keep owners alive, avoid resizing arrays while their data is borrowed and never return an address of a local. Callbacks are intended for synchronous calls on the calling thread. Their signatures must match the native API. A panic escaping a callback terminates the process.
+
+For example, on Linux, `qsort` can call a MONOSCRIPT comparison function.
+
+```ms
+[extern]libc("c")
+|   [void]qsort(ptr<void>: base, usize: count, usize: size, ptr<void>: compare)
+
+[i32]compare(ptr<i32>: a, ptr<i32>: b)
+|   unsafe
+|   |   if load(a) < load(b): return -1
+|   |   if load(a) > load(b): return 1
+|   return 0
+
+[i32]main()
+|   array<i32> numbers = [3, 1, 2]
+|   unsafe
+|   |   libc.qsort(data(numbers), len(numbers)->usize, sizeof(i32), callback(compare))
+|   echo(cstr(numbers[0]))
+|   return 0
+```
 
 ### Tasks
 
@@ -774,6 +868,40 @@ All operations return `result<T>`. Paths use UTF-8 on Windows and native filenam
 `fs.FileInfo` contains `name`, `path`, `size`, `modified`, `accessed`, `isFile`, `isDir` and `isSymlink`. Times are signed 64-bit Unix seconds. Windows reparse points count as links. Metadata is a snapshot. Use the operation result to handle changes after a check.
 
 Compare errors with `fs.INVALID` (1), `fs.OUT_OF_RANGE` (2), `fs.NOT_FOUND` (3), `fs.PERMISSION_DENIED` (4), `fs.IO_ERROR` (6), `fs.ALREADY_EXISTS` (9), `fs.NOT_DIRECTORY` (10), `fs.IS_DIRECTORY` (11), `fs.DIRECTORY_NOT_EMPTY` (12) and `fs.NO_SPACE` (13). Reading a directory with the original text API still returns code 6.
+
+### Networking
+
+`mono.net.tcp` and `mono.net.udp` use blocking IPv4 sockets. The system resolver supplies the first IPv4 address for a hostname. Ports are i32 values from 0 through 65535. Bind to port 0 to request an available port. Operations return `result<T>`. Close each stream, listener and UDP socket explicitly, including on error paths. The GC does not close sockets.
+
+```ms
+use mono.net.tcp
+
+[result<void>]sendMessage(string: host, i32: port, string: message)
+|   TcpStream stream = tcp.connect(host, port)?
+|   final result<void> closed
+|   attempt
+|   |   stream.write(message)?
+|   finally
+|   |   closed = stream.close()
+|   return closed
+```
+
+If the write fails, `?` returns the write error after closing the stream. If the write succeeds, the caller receives the close result.
+
+| Call | Successful result |
+|---|---|
+| `tcp.listen(host, port)`, `listener.accept()` | A `TcpListener` and a connected `TcpStream`, respectively |
+| `tcp.connect(host, port)` | A connected `TcpStream` |
+| `stream.write(text)`, `stream.write(buffer)` | Writes a string or all bytes of an `array<u8>`, looping over partial sends |
+| `stream.read(buffer)` | Number of bytes read into an existing `array<u8>`. Zero with a nonempty buffer means EOF |
+| `stream.readText()` | One chunk of up to 4096 bytes, empty at EOF. Use binary reads for embedded NULs or protocol framing |
+| `udp.bind(host, port)` | A `UdpSocket` |
+| `socket.sendTo(host, port, buffer)` | Sends one datagram from an `array<u8>` |
+| `socket.receive()` | A `UdpPacket` with `data` and `peer`. Reply with `socket.sendTo(packet.peer, buffer)` |
+| `listener.localPort()`, `socket.localPort()` | Assigned local port |
+| `close()` | Releases the handle. Repeated calls on the same wrapper are allowed |
+
+TCP reads can split or combine messages. There are no timeouts, TLS or automatic retries across resolved addresses in this API.
 
 ### JSON
 

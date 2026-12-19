@@ -26,6 +26,7 @@ void TypeSymbolVisitor::resolveNamespaceVariable(std::string& name) const
 
 void TypeSymbolVisitor::visit(SimpleTypeNode &node)
 {
+    if (node.name == "ptr") LogError("ptr requires a type argument", node.shared_from_this());
     if (node.name.find('<') != std::string::npos) instantiateStruct(node.name);
     // Kind внутри [namespace]json это enum json.Kind, даже если есть глобальный Kind: ближний важнее
     for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
@@ -53,6 +54,8 @@ void TypeSymbolVisitor::visit(SimpleTypeNode &node)
 
 void TypeSymbolVisitor::visit(GenericTypeNode &node)
 {
+    if (node.baseName == "ptr" && node.typeParameters.size() != 1)
+        LogError("ptr requires exactly one type argument", node.shared_from_this());
     // Проверяем, существует ли базовый тип в реестре
     auto baseType = registry.findType(node.baseName);
     if (!baseType) {
@@ -62,7 +65,7 @@ void TypeSymbolVisitor::visit(GenericTypeNode &node)
     // Проверяем, что все параметры типа также известны. У func последний это результат, он может быть void
     for (size_t i = 0; i < node.typeParameters.size(); i++) {
         // void можно только там, где значения может не быть: результат func и result<void>
-        const bool voidAllowed = (node.baseName == "func" && i + 1 == node.typeParameters.size()) || node.baseName == "result" || node.baseName == "task";
+        const bool voidAllowed = node.baseName == "ptr" || (node.baseName == "func" && i + 1 == node.typeParameters.size()) || node.baseName == "result" || node.baseName == "task";
         if (voidAllowed && node.typeParameters[i]->toString() == "void") continue;
         node.typeParameters[i]->accept(*this);
     }
@@ -132,6 +135,7 @@ void TypeSymbolVisitor::visit(IdentifierNode& node)
             LogError("Generic function " + node.name + " cannot be passed as a value yet", node.shared_from_this());
         }
 
+        if (!function->foreignLibrary.empty()) LogError("External functions must be called inside unsafe", node.shared_from_this());
         node.name = internalName;
         node.referencedFunction = function;
         node.inferredType = functionTypeOf(*function);
