@@ -107,7 +107,7 @@ std::string TypeSymbolVisitor::hintFunction(const std::string& name) {
     for (const auto& [function, node] : contexts.back().functions) add(function);
     for (const auto& [function, node] : declaredFunctions) add(function);
     for (const auto& [function, nodes] : registry.builtinFunctions) add(function);
-    for (const char* builtin : {"echo", "len", "push", "pop", "has", "del", "copy", "cstr", "range", "spawn", "wait", "send", "recv", "close", "chan", "typeof"})
+    for (const char* builtin : {"echo", "len", "make", "capacity", "reserve", "resize", "copyInto", "push", "pop", "has", "del", "copy", "cstr", "range", "spawn", "wait", "send", "recv", "close", "chan", "typeof"})
         names.push_back(builtin);
     for (const auto& full : namespaced)
         if (full.substr(full.rfind('.') + 1) == name) return "it is in a namespace: call it as " + full + "(...)";

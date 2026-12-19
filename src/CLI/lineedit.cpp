@@ -27,7 +27,7 @@ static const std::set<std::string> TYPES = {"i1", "i8", "i16", "i32", "i64", "fl
     "array", "map", "func", "result"};
 static const std::set<std::string> BUILTINS = {"echo", "eecho", "print", "input", "scat", "substr", "strfind", "startsWith", "count",
     "isNumeric", "isSpace", "strim", "split", "reverse", "lower", "upper", "toInt", "toString_int", "toString_char", "toString_bool",
-    "toString_float", "toString_f64", "toString_long", "toArray", "toString_char_array", "gc_collect", "len", "push", "pop", "copy", "cstr",
+    "toString_float", "toString_f64", "toString_long", "toArray", "toString_char_array", "gc_collect", "len", "make", "capacity", "reserve", "resize", "copyInto", "push", "pop", "copy", "cstr",
     "del", "has", "ok", "err", "range", "sort", "indexOf", "mapped", "swapInArray"};
 
 static const char* const C_KEYWORD = "\033[38;5;141m";

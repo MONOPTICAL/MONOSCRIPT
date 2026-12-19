@@ -1207,6 +1207,46 @@ void TypeSymbolVisitor::visit(ContinueNode& node) {
 }
 
 void TypeSymbolVisitor::visit(CallNode& node) { 
+    auto checkSize = [&](const std::shared_ptr<ASTNode>& arg) {
+        auto literal = std::dynamic_pointer_cast<NumberNode>(arg);
+        if (!arg->inferredType || resolveExprType(arg) == "i1" || (literal && literal->isBoolLiteral && !arg->implicitCastTo))
+            LogError(node.callee + " expects an i32 size", arg);
+        checkConversion(arg, "i32", node.callee + ": ");
+    };
+    auto checkDefault = [&](const std::shared_ptr<TypeNode>& element) {
+        const auto name = element->toString();
+        if (isIntegerTypeName(name) || isFloatType(name) || name == "char" || name == "string") return;
+        if (auto type = std::dynamic_pointer_cast<GenericTypeNode>(element)) {
+            if ((type->baseName == "array" && type->typeParameters.size() == 1) ||
+                (type->baseName == "map" && type->typeParameters.size() == 2)) return;
+        }
+        if (auto structure = registry.findStruct(name)) {
+            auto inits = findMethods(structure, "init");
+            if (inits.empty()) return;
+            for (const auto& init : inits) {
+                if (init->parameters.size() != 1) continue;
+                if (checkLabels("@pure") && !hasLabel(init, "@pure"))
+                    LogError("Pure function cannot call impure constructor: " + name, node.shared_from_this());
+                node.init = init->name;
+                return;
+            }
+        }
+        LogError(node.callee + ": no default value for " + name, node.shared_from_this());
+    };
+    if (node.makeElementType) {
+        if (node.arguments.empty() || node.arguments.size() > 2)
+            LogError("make<T> expects length and optional capacity", node.shared_from_this());
+        auto array = std::make_shared<GenericTypeNode>("array");
+        array->typeParameters.push_back(node.makeElementType);
+        array->accept(*this);
+        checkDefault(node.makeElementType);
+        for (auto& arg : node.arguments) {
+            arg->accept(*this);
+            checkSize(arg);
+        }
+        node.inferredType = array;
+        return;
+    }
     if (genericStructs.count(node.callee))
         LogError("Struct " + node.callee + " needs its type arguments from the target: write " + node.callee + "<...> x = " + node.callee + "()", node.shared_from_this());
     // Внутри namespace m короткий вызов g() это m.g(). Соседняя функция важнее глобальной с тем же именем,
@@ -1431,12 +1471,16 @@ void TypeSymbolVisitor::visit(CallNode& node) {
         return;
     }
 
-    // push(a, x) и pop(a): массив растёт и уменьшается. Функция с таким же именем важнее
-    if ((node.callee == "push" || node.callee == "pop")
+    // Встроенные операции над массивом. Пользовательская функция важнее.
+    if ((node.callee == "push" || node.callee == "pop" || node.callee == "capacity"
+         || node.callee == "reserve" || node.callee == "resize" || node.callee == "copyInto")
         && contexts.back().functions.find(node.callee) == contexts.back().functions.end()
         && declaredFunctions.find(node.callee) == declaredFunctions.end()) {
-        const size_t expected = node.callee == "push" ? 2 : 1;
-        if (node.arguments.size() != expected) {
+        const size_t expected = (node.callee == "pop" || node.callee == "capacity") ? 1 : 2;
+        if (node.callee == "copyInto") {
+            if (node.arguments.size() != 3 && node.arguments.size() != 5)
+                LogError("copyInto expects 3 or 5 arguments", node.shared_from_this());
+        } else if (node.arguments.size() != expected) {
             LogError(node.callee + " expects " + std::to_string(expected) + " argument" + (expected == 1 ? "" : "s") + ", got " + std::to_string(node.arguments.size()), node.shared_from_this());
         }
         auto array = std::dynamic_pointer_cast<GenericTypeNode>(argTypes[0]);
@@ -1444,8 +1488,14 @@ void TypeSymbolVisitor::visit(CallNode& node) {
             LogError(node.callee + " expects an array, got " + (argTypes[0] ? argTypes[0]->toString() : std::string("a literal")), node.arguments[0]);
         }
 
-        // Те же правила, что у записи a[i] = x
-        if (auto baseId = std::dynamic_pointer_cast<IdentifierNode>(node.arguments[0])) {
+        if (node.callee == "capacity") {
+            node.inferredType = registry.findType("i32");
+            return;
+        }
+        // Для вложенного массива проверяем и владельца (например, resize(obj.items, n)).
+        auto owner = node.arguments[0];
+        if (auto access = std::dynamic_pointer_cast<AccessExpression>(owner)) owner = access->expression;
+        if (auto baseId = std::dynamic_pointer_cast<IdentifierNode>(owner)) {
             auto it = contexts.back().variables.find(baseId->name);
             auto var = it != contexts.back().variables.end() ? std::dynamic_pointer_cast<VariableAssignNode>(it->second) : nullptr;
             if (var && var->isConst)
@@ -1454,6 +1504,26 @@ void TypeSymbolVisitor::visit(CallNode& node) {
                 LogError("Pure function cannot modify object passed to it: " + baseId->name, node.shared_from_this());
         }
 
+        if (node.callee == "copyInto") {
+            if (!argTypes[2] || argTypes[2]->toString() != array->toString())
+                LogError("copyInto expects a source of type " + array->toString(), node.arguments[2]);
+            checkPureAlias(node.arguments[0]);
+            checkPureAlias(node.arguments[2], true);
+            checkSize(node.arguments[1]);
+            if (node.arguments.size() == 5) {
+                checkSize(node.arguments[3]);
+                checkSize(node.arguments[4]);
+            }
+            node.inferredType = std::make_shared<SimpleTypeNode>("void");
+            return;
+        }
+        if (node.callee == "reserve" || node.callee == "resize") {
+            checkPureAlias(node.arguments[0]);
+            checkSize(node.arguments[1]);
+            if (node.callee == "resize") checkDefault(array->typeParameters[0]);
+            node.inferredType = std::make_shared<SimpleTypeNode>("void");
+            return;
+        }
         if (node.callee == "push") {
             std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters = {{argTypes[0], "array"}, {array->typeParameters[0], "value"}};
             checkCallArguments(node.arguments, parameters, 0, "push");

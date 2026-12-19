@@ -209,6 +209,51 @@ A function can be passed by name to a parameter of type `func`. Together with ge
 
 A named function can only be passed as an argument. `push(a, x)` and `pop(a)` grow and shrink an array.
 
+### Array length and capacity
+
+```ms
+use
+|> mono.core.arrays
+
+[i32]main()
+|   array<i32> a = make<i32>(3, 8)
+|   arrays.fill(a, 42)
+|   reserve(a, 100)
+|   resize(a, 1)
+|   resize(a, 3)
+|   echo(cstr(a[0]))        // 42
+|   echo(cstr(a[1]))        // 0
+|   echo(cstr(len(a)))      // 3
+|   echo(cstr(capacity(a))) // at least 100
+|   return 0
+```
+
+Sizes count elements and use `i32`. Only indices below `len(a)` and at least zero are valid.
+
+- `make<T>(length)` creates a new array with capacity equal to its length. An optional second argument sets its exact initial capacity. Negative lengths and capacities below the length panic.
+- `capacity(a)` returns how many elements the buffer can hold before it has to grow.
+- `reserve(a, n)` ensures room for at least `n` elements without changing length or reducing capacity.
+- `resize(a, n)` preserves the first `min(len(a), n)` elements. Shrinking releases discarded references and keeps capacity. Growing initializes new elements, including previously discarded slots.
+- `reserve` and `resize` mutate the same array for all aliases. Both panic on a negative size. Neither requires an import.
+- `arrays.fill(a, value)` from `mono.core.arrays` assigns the same value to every existing element. For objects this shares one reference.
+
+`make` and `resize` require a default element value. Numbers and chars start at zero, booleans at false and strings at `""`. Each nested array or map starts empty and independent. Each struct is constructed separately, calling its zero-argument `init` if present. Structs with only parameterized constructors and types such as `result<T>` have no default here. Use an empty array, `reserve` and `push` for those types. If a constructor panics during growth, the elements already initialized remain in the array.
+
+### Copying array elements
+
+```ms
+[i32]main()
+|   array<i32> a = [1, 2, 3, 4, 5]
+|   copyInto(a, 1, a, 0, 4)  // [1, 1, 2, 3, 4]
+|   array<i32> b = make<i32>(6)
+|   copyInto(b, 1, a)        // [0, 1, 1, 2, 3, 4]
+|   return 0
+```
+
+`copyInto(dst, dstOffset, src, srcOffset, count)` copies `count` elements between arrays of the same element type. The three-argument form copies the entire source. Arguments are evaluated once, from left to right. Overlapping ranges work in either direction. Object references are shared. The operation returns `void` and leaves length and capacity unchanged.
+
+Offsets and count are non-negative `i32` values measured in elements. Both ranges must fit within the current lengths. A zero-length copy allows an offset exactly at the end. An invalid range panics before any elements are copied. The destination must be writable. In a `@pure` function, copying from a borrowed array is allowed only when the copied elements cannot expose mutable references.
+
 ### Lambdas
 
 A lambda is written like a function header without a name, with `->` and an expression or `:` and a block:
@@ -564,28 +609,90 @@ use
 |   return 0
 ```
 
-### Files
+### StringBuilder
 
-`fs.readFile(path)` returns the whole file as `result<string>`; `fs.writeFile(path, text)` replaces the file and `fs.appendFile(path, text)` adds to its end, both return `result<void>`.
+Use `StringBuilder` from `mono.core.strings` to assemble a string incrementally.
 
-```go
+```ms
 use
-|> mono.core.fs
-
-[result<void>]saveTwice(string: path)
-|   fs.writeFile(path, "first\n")?
-|   fs.appendFile(path, "second\n")?
-|   string text = fs.readFile(path)?
-|   echo(text)
-|   return ok()
+|> mono.core.strings
 
 [i32]main()
-|   saveTwice("/tmp/notes.txt")? else: echo(error.error); return 1
-|   string config = fs.readFile("missing.json")? else "{}"
+|   StringBuilder sb = StringBuilder(128)
+|   sb.append("port")
+|   sb.appendChar('=')
+|   sb.appendLine(cstr(8080))
+|   string config = sb.build()
+|   sb.clear()
+|   print(config)
 |   return 0
 ```
 
-Error codes: 3 the file or folder does not exist, 4 permission denied, 6 any other input/output error (for example, reading a folder), 1 the file contains a NUL byte, which a string cannot hold. The message names the operation, the path and the reason: `readFile: cannot open 'missing.json': No such file or directory`.
+`StringBuilder()` starts empty. Pass a string for initial text or an `i32` for initial capacity. `length()` and `capacity()` count bytes. `reserve(n)` ensures space for at least `n` bytes without changing the content. Negative capacities panic.
+
+`append` accepts a string or an `array<char>` and copies its bytes. `appendLine()` writes a single LF, and `appendLine(text)` writes the text followed by LF. `build()` copies the current content into an independent string and panics if the buffer contains a NUL byte. `clear()` resets the length and keeps the allocated storage.
+
+### Paths
+
+Import `mono.core.path` for lexical operations. These functions never query the filesystem or resolve symlinks. Linux uses `/` and Windows accepts both slash styles. `path.SEPARATOR` is the native directory separator and `path.PATH_SEPARATOR` separates entries in a search path.
+
+| Call | Result |
+|---|---|
+| `path.join(a, b)`, `path.join(parts)` | Combine components. A rooted component resets the preceding path. |
+| `path.split(p)` | Nonempty components without the root, drive or UNC share. |
+| `path.normalize(p)` | Collapse duplicate separators, `.` and matching `..` components. An empty relative path becomes `.`. |
+| `path.basename(p)` | Last component, ignoring trailing separators. |
+| `path.dirname(p)`, `path.parent(p)` | Parent directory, or `.` for a simple filename. |
+| `path.extension(p)`, `path.stem(p)` | Last suffix including the dot, and basename without that suffix. A leading dot alone does not start a suffix. |
+| `path.changeExtension(p, ext)` | Replace the last suffix. Accepts a suffix with or without a dot. An empty suffix removes the extension. |
+| `path.isAbsolute(p)`, `path.isRelative(p)` | Windows absolute paths require a drive and root or a UNC share. |
+| `path.relative(base, target)` | Path from a directory to the target. Returns the normalized target for different volumes or incompatible roots. |
+
+### Files
+
+```ms
+use
+|> mono.core.fs
+|> mono.core.path
+
+[result<void>]run()
+|   string dir = path.join("project", "src")
+|   fs.mkdirAll(dir)?
+|   string file = path.join(dir, "notes.txt")
+|   fs.writeFile(file, "first\n")?
+|   fs.appendFile(file, "second\n")?
+|   array<fs.FileInfo> entries = fs.readDir(dir)?
+|   for entry in entries
+|   |   if entry.isFile
+|   |   |   echo(entry.name + " " + entry.size)
+|   return ok()
+
+[i32]main()
+|   run()? else: echo(error.error); return 1
+|   return 0
+```
+
+All operations return `result<T>`. Paths use UTF-8 on Windows and native filename bytes on Linux. Directory order is unspecified.
+
+| Call | Success value and behavior |
+|---|---|
+| `fs.readFile(p)`, `fs.readBytes(p)` | Whole file as `string` or `bytes`. Text rejects NUL. |
+| `fs.writeFile(p, text)`, `fs.writeBytes(p, data)` | `void`. Create or truncate. |
+| `fs.appendFile(p, text)`, `fs.appendBytes(p, data)` | `void`. Create or append. |
+| `fs.create(p)`, `fs.copy(src, dst)` | `void`. Create an empty file or copy contents. An existing destination is an error. |
+| `fs.rename(src, dst)` | `void`. May replace an existing destination file. |
+| `fs.remove(p)`, `fs.removeDir(p)` | `void`. Remove a file or link, or an empty directory, respectively. |
+| `fs.mkdir(p)`, `fs.mkdirAll(p)` | `void`. Create one directory, or ensure a whole directory chain exists. |
+| `fs.stat(p)` | `fs.FileInfo` describing the entry itself, including dangling links. |
+| `fs.exists(p)` | `i1`. Returns `ok(false)` for a missing entry. Permission and other errors propagate. |
+| `fs.isFile(p)`, `fs.isDir(p)`, `fs.isSymlink(p)`, `fs.size(p)` | Type predicates (`i1`) and size in bytes (`i64`). A missing path is an error. |
+| `fs.readDir(p)` | `array<fs.FileInfo>` of direct children, excluding dot entries. |
+| `fs.walk(p)` | `array<string>` of descendant paths including directories and links, prefixed by the given root. Does not descend into links. |
+| `fs.removeAll(p)` | `void`. Remove a file, link or a tree. Does not follow links. Rejects roots, final dot components and parent traversal. Windows also rejects UNC and drive-relative deletion. Deletion can partially complete before an error. |
+
+`fs.FileInfo` contains `name`, `path`, `size`, `modified`, `accessed`, `isFile`, `isDir` and `isSymlink`. Times are signed 64-bit Unix seconds. Windows reparse points count as links. Metadata is a snapshot. Use the operation result to handle changes after a check.
+
+Compare errors with `fs.INVALID` (1), `fs.OUT_OF_RANGE` (2), `fs.NOT_FOUND` (3), `fs.PERMISSION_DENIED` (4), `fs.IO_ERROR` (6), `fs.ALREADY_EXISTS` (9), `fs.NOT_DIRECTORY` (10), `fs.IS_DIRECTORY` (11), `fs.DIRECTORY_NOT_EMPTY` (12) and `fs.NO_SPACE` (13). Reading a directory with the original text API still returns code 6.
 
 ### JSON
 

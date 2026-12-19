@@ -362,6 +362,7 @@ class CallNode : public ASTNode {
             : callee(callee), arguments(arguments) {}
         std::string callee;
         std::vector<std::shared_ptr<ASTNode>> arguments;
+        std::shared_ptr<TypeNode> makeElementType; // make<T>(length[, capacity])
         std::shared_ptr<TypeNode> functionValueType; // Вызов параметра типа func: keep(x)
         std::shared_ptr<ASTNode> calleeValue; // table["k"](3): func берётся из выражения, а не из переменной callee
         std::string init; // P(args): имя выбранного init, init(string,u16) у перегрузки

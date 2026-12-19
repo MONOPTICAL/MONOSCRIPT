@@ -449,3 +449,64 @@ name = "ms_bytes_append_uint"
 panic_context = true
 ret = "void"
 args = ["array<u8>", "i32", "u64", "i1"]
+
+[[function]]
+name = "ms_fs_windows"
+pure = true
+ret = "i1"
+args = []
+
+[[function]]
+name = "ms_fs_read_bytes"
+ret = "result<array<u8>>"
+args = ["string"]
+
+[[function]]
+name = "ms_fs_write_bytes"
+ret = "result<void>"
+args = ["string", "array<u8>", "i1"]
+
+[[function]]
+name = "ms_fs_stat"
+ret = "result<array<i64>>"
+args = ["string"]
+
+[[function]]
+name = "ms_fs_names"
+ret = "result<array<string>>"
+args = ["string"]
+
+[[function]]
+name = "ms_fs_mkdir"
+ret = "result<void>"
+args = ["string"]
+
+[[function]]
+name = "ms_fs_rmdir"
+ret = "result<void>"
+args = ["string"]
+
+[[function]]
+name = "ms_fs_remove"
+ret = "result<void>"
+args = ["string"]
+
+[[function]]
+name = "ms_fs_create"
+ret = "result<void>"
+args = ["string"]
+
+[[function]]
+name = "ms_fs_copy"
+ret = "result<void>"
+args = ["string", "string"]
+
+[[function]]
+name = "ms_fs_rename"
+ret = "result<void>"
+args = ["string", "string"]
+
+[[function]]
+name = "ms_fs_remove_all"
+ret = "result<void>"
+args = ["string"]

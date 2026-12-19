@@ -409,6 +409,17 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
     }
     if (current().type == TokenType::LineString) return parseLineString();
     Token currentToken = current();
+    // make остаётся обычным именем в выражениях вроде make < limit.
+    auto isMakeCall = [&]() {
+        if (currentToken.value != "make" || peek().value != "<") return false;
+        const auto& tokens = lines[lineIndex];
+        int depth = 0;
+        for (size_t i = tokenIndex + 1; i + 1 < tokens.size(); ++i) {
+            if (tokens[i].value == "<") ++depth;
+            if (tokens[i].value == ">" && --depth == 0) return tokens[i + 1].type == TokenType::LeftParen;
+        }
+        return false;
+    };
     if (currentToken.type == TokenType::Number) // Если токен - число
     {
         advance(); // Переходим к следующему токену
@@ -544,43 +555,38 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
         
         return stringNode; // Возвращаем узел строки
     }
-    else if (currentToken.type == TokenType::Identifier && peek().type == TokenType::LeftParen) // Если токен - идентификатор
+    else if (currentToken.type == TokenType::Identifier &&
+             (peek().type == TokenType::LeftParen || isMakeCall()))
     {
-        advance(); // Переходим к следующему токену
-        if (check(TokenType::LeftParen))
-        {
-            advance(); // Переходим к следующему токену
-            
-            std::vector<std::shared_ptr<ASTNode>> arguments; // Вектор аргументов функции
-            if (!check(TokenType::RightParen))
-            {
-                do
-                { 
-                    arguments.push_back(parseExpression()); // Если аргумент разобран, добавляем его в вектор
-                } while (match(TokenType::Comma));
-            }
-
-                
-            consume(TokenType::RightParen, "Expected ')' after function arguments"); // Проверяем наличие правой скобки
-            
-            auto ASTnode = std::make_shared<CallNode>(currentToken.value, arguments); 
-            ASTnode->line = lineIndex; ASTnode->column = tokenIndex;
-
-            // divide(4, 2).value, mk()[1]
-            if (check(TokenType::Dot) || check(TokenType::LeftBracket)) {
-                auto root = std::make_shared<AccessExpression>();
-                root->line = ASTnode->line; root->column = ASTnode->column;
-                root->baseName = ASTnode->callee;
-                root->expression = ASTnode;
-                return parseAccessChain(root);
-            }
-            
-            if(check(TokenType::Arrow)) return parseCast(ASTnode); // Если есть каст, то кастим
-
-           
-            
-            return ASTnode; // Возвращаем узел вызова функции
+        advance();
+        std::shared_ptr<TypeNode> element;
+        if (current().value == "<") {
+            advance();
+            element = getFullType();
+            if (current().value != ">") throwError("Expected '>' after make element type");
+            advance();
+            if (!check(TokenType::LeftParen)) throwError("Expected '(' after make<T>");
         }
+        consume(TokenType::LeftParen, "Expected '(' after function name");
+        std::vector<std::shared_ptr<ASTNode>> arguments;
+        if (!check(TokenType::RightParen)) {
+            do {
+                arguments.push_back(parseExpression());
+            } while (match(TokenType::Comma));
+        }
+        consume(TokenType::RightParen, "Expected ')' after function arguments");
+        auto call = std::make_shared<CallNode>(currentToken.value, arguments);
+        call->makeElementType = element;
+        call->line = lineIndex; call->column = tokenIndex;
+        if (check(TokenType::Dot) || check(TokenType::LeftBracket)) {
+            auto root = std::make_shared<AccessExpression>();
+            root->line = call->line; root->column = call->column;
+            root->baseName = call->callee;
+            root->expression = call;
+            return parseAccessChain(root);
+        }
+        if (check(TokenType::Arrow)) return parseCast(call);
+        return call;
     }
     else if (currentToken.type == TokenType::Identifier && peek().type == TokenType::LeftBracket)
     {

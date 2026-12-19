@@ -313,7 +313,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
     }
 }
 
-void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr) {
+void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, bool shallowCopy) {
     if (!checkLabels("@pure") || !expr) return;
     std::function<bool(const std::shared_ptr<TypeNode>&)> mutableType;
     mutableType = [&](const std::shared_ptr<TypeNode>& type) {
@@ -338,6 +338,8 @@ void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr) {
         }
         return false;
     };
+    // copyInto переносит элементы, но не сам массив-источник.
+    if (shallowCopy && !nestedReferences(expr->inferredType)) return;
     std::set<const ASTNode*> visiting;
     std::function<bool(const std::shared_ptr<ASTNode>&)> borrowed;
     borrowed = [&](const std::shared_ptr<ASTNode>& value) -> bool {

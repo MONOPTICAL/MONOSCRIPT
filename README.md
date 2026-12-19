@@ -106,10 +106,10 @@ The same front end feeds both modes: `ms run` JIT-compiles and runs in about 60 
 
 ## Performance
 
-**In short:** a compiled MONOSCRIPT program runs about **1.8× slower than C** on average. That's in the same league as Go, **1.7× faster than Node** and **10× faster than Python**.
+**In short:** a compiled MONOSCRIPT program runs about **1.8× slower than C** on average. That's in the same league as Go and **1.7× faster than Node**.
 
 <p align="center">
-  <img src=".github/readme/bench-summary.svg" alt="Average time relative to C: Go 1.3×, MONOSCRIPT 1.8×, Node 3.1×, Python 18.6×" width="860">
+  <img src=".github/readme/bench-summary.svg" alt="Average time relative to C: Go 1.3×, MONOSCRIPT 1.8×, Node 3.1×" width="860">
 </p>
 
 ### What is compared
@@ -122,7 +122,6 @@ Thirteen small programs, each written the same way in every language: same algor
 | C | gcc 16.2 (and clang 21.1) | `-O2`, the 1× baseline |
 | Go | 1.27 | `go build` |
 | Node | 24.19 | V8 JIT |
-| Python | 3.14 | CPython |
 
 <p align="center">
   <img src=".github/readme/bench-detail.svg" alt="Table of all 13 benchmarks: each cell shows how many times slower than C each language is, and its time" width="860">
@@ -139,21 +138,21 @@ Thirteen small programs, each written the same way in every language: same algor
 
 <br>
 
-| Benchmark | What it does | MONOSCRIPT | C gcc | C clang | Go | Node | Python |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `fib` | `fib(32)`, recursive | **15** | 4.0 | 6.3 | 15 | 61 | 317 |
-| `loops` | 50M iterations of integer math | **137** | 142 | 114 | 237 | 2 209 | 11 211 |
-| `mandelbrot` | 1000×1000 grid, 200 iterations, `f64` | **203** | 203 | 197 | 205 | 242 | 6 591 |
-| `spectral` | spectral norm, n=1500 | **147** | 114 | 111 | 155 | 261 | 13 986 |
-| `matmul` | 400×400 `array<array<f64>>` | **81** | 36 | 25 | 61 | 140 | 2 791 |
-| `sort` | quicksort of 2M items | **216** | 186 | 178 | 219 | 474 | 4 397 |
-| `sieve` | primes up to 20M | **253** | 181 | 182 | 186 | 274 | 2 147 |
-| `structs` | 500k structs, methods, 40 passes | **148** | 81 | 84 | 119 | 848 | 2 646 |
-| `mapint` | `map<i64, i64>`: 1M inserts, 2M lookups | **380** | 191 | 182 | 369 | 632 | 1 158 |
-| `mapstr` | `map<string, i64>`: 1M increments | **267** | 105 | 104 | 126 | 272 | 496 |
-| `strings` | 2M string concatenations | **384** | 160 | 161 | 108 | 216 | 612 |
-| `parse` | 300k lines: `split` and `toInt` | **218** | 72 | 72 | 76 | 234 | 354 |
-| `bintree` | binary trees, depth 16 | **1 015** | 452 | 482 | 432 | 265 | 1 514 |
+| Benchmark | What it does | MONOSCRIPT | C gcc | C clang | Go | Node |
+|---|---|---:|---:|---:|---:|---:|
+| `fib` | `fib(32)`, recursive | **15** | 4.0 | 6.3 | 15 | 61 |
+| `loops` | 50M iterations of integer math | **137** | 142 | 114 | 237 | 2 209 |
+| `mandelbrot` | 1000×1000 grid, 200 iterations, `f64` | **203** | 203 | 197 | 205 | 242 |
+| `spectral` | spectral norm, n=1500 | **147** | 114 | 111 | 155 | 261 |
+| `matmul` | 400×400 `array<array<f64>>` | **81** | 36 | 25 | 61 | 140 |
+| `sort` | quicksort of 2M items | **216** | 186 | 178 | 219 | 474 |
+| `sieve` | primes up to 20M | **253** | 181 | 182 | 186 | 274 |
+| `structs` | 500k structs, methods, 40 passes | **148** | 81 | 84 | 119 | 848 |
+| `mapint` | `map<i64, i64>`: 1M inserts, 2M lookups | **380** | 191 | 182 | 369 | 632 |
+| `mapstr` | `map<string, i64>`: 1M increments | **267** | 105 | 104 | 126 | 272 |
+| `strings` | 2M string concatenations | **384** | 160 | 161 | 108 | 216 |
+| `parse` | 300k lines: `split` and `toInt` | **218** | 72 | 72 | 76 | 234 |
+| `bintree` | binary trees, depth 16 | **1 015** | 452 | 482 | 432 | 265 |
 
 Measured with [hyperfine](https://github.com/sharkdp/hyperfine): 2 warmup runs, at least 5 timed runs, process start included. Intel Core i5-1135G7, 16 GB RAM, Linux 7.2, November 2026, commit `174f6d4`. Averages are geometric means of the time relative to gcc.
 

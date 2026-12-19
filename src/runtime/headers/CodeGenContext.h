@@ -141,10 +141,15 @@ public:
     llvm::Value*                        createArray(llvm::Type* elementType, llvm::Value* size);
     llvm::Value*                        getArrayData(llvm::Value* array);
     llvm::Value*                        getArrayLength(llvm::Value* array);
+    llvm::Value*                        getStringLength(llvm::Value* text);
+    llvm::Value*                        getStringElementPtr(llvm::Value* text, llvm::Value* wideIndex, int line);
     // Адрес элемента с проверкой границ, line для сообщения об ошибке
     llvm::Value*                        getArrayElementPtr(llvm::Value* array, llvm::Type* elementType, llvm::Value* index, int line);
 
+private:
+    void checkIndex(llvm::Value* wideIndex, llvm::Value* length, int line);
 
+public:
     CodeGenContext(const std::string& moduleName = "ms_module", llvm::LLVMContext* externalContext = nullptr)
         : OwnedContext(externalContext ? nullptr : std::make_unique<llvm::LLVMContext>()),
           TheContext(externalContext ? *externalContext : *OwnedContext), Builder(TheContext) {

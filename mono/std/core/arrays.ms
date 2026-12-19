@@ -178,3 +178,8 @@
 |   [void]clear<T>(array<T>: arr)
 |   |   while len(arr) > 0
 |   |   |   pop(arr)
+|
+|   // Для ссылочных типов все элементы будут ссылаться на один объект.
+|   [void]fill<T>(array<T>: arr, T: value)
+|   |   for i in range(len(arr))
+|   |   |   arr[i] = value

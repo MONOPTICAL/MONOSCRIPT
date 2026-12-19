@@ -64,8 +64,9 @@
 |
 |   [i1]isNumeric(string: text) @pure
 |   |   i32 i = 0
+|   |   if len(text) == 0 : return false
 |   |   if text[0] == '+' or text[0] == '-' : i+=1
-|   |   if text[i] == '\0' : return false
+|   |   if len(text) > i and text[i] == '\0' : return false
 |   |   for c in text
 |   |   |   if c < '0' or c > '9'
 |   |   |   |   return false
@@ -106,3 +107,54 @@
 |
 |   [array<char>]toArray(string: text) @pure
 |   |   return ms_strings_toArray(text)
+
+[struct]StringBuilder
+|   array<char> buffer = []
+|
+|   [void]init()
+|   |   return
+|
+|   [void]init(i32: initialCapacity)
+|   |   reserve(self.buffer, initialCapacity)
+|
+|   [void]init(string: text)
+|   |   self.buffer = toArray(text)
+|
+|   [void]append(string: text)
+|   |   for c in text
+|   |   |   push(self.buffer, c)
+|
+|   [void]append(array<char>: chars)
+|   |   i32 start = len(self.buffer)
+|   |   i32 count = len(chars)
+|   |   if count > 2147483647 - start
+|   |   |   panic("StringBuilder: string too long")
+|   |   resize(self.buffer, start + count)
+|   |   // Сохраняем исходную длину и при добавлении собственного буфера.
+|   |   copyInto(self.buffer, start, chars, 0, count)
+|
+|   [void]appendChar(char: c)
+|   |   push(self.buffer, c)
+|
+|   [void]appendLine()
+|   |   push(self.buffer, '\n')
+|
+|   [void]appendLine(string: text)
+|   |   self.append(text)
+|   |   self.appendLine()
+|
+|   [void]reserve(i32: n)
+|   |   reserve(self.buffer, n)
+|
+|   [i32]length() @pure
+|   |   return len(self.buffer)
+|
+|   [i32]capacity() @pure
+|   |   return capacity(self.buffer)
+|
+|   [void]clear()
+|   |   resize(self.buffer, 0)
+|
+|   // cstr копирует байты. Готовая строка не зависит от дальнейших изменений буфера.
+|   [string]build() @pure
+|   |   return cstr(self.buffer)

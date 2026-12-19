@@ -99,7 +99,7 @@ private:
     void                                                            collectDeclarations(ProgramNode& node);
 
     // В @pure нельзя завести новую ссылку на объект, который передали снаружи
-    void                                                            checkPureAlias(const std::shared_ptr<ASTNode>& expr);
+    void                                                            checkPureAlias(const std::shared_ptr<ASTNode>& expr, bool shallowCopy = false);
     // В @pure локальная func получает только лямбду (она тоже @pure), func-параметр или @pure функцию: тогда её вызов чистый
     void                                                            checkPureFuncSource(const std::shared_ptr<ASTNode>& expr, const std::string& name);
 

@@ -877,14 +877,24 @@ void ASTGen::visit(CallNode& node) {
         return;
     }
 
+    if (!calleeFunc && node.callee == "copyInto") {
+        Arrays::emitCopyInto(context, node);
+        result = nullptr;
+        return;
+    }
+
+    if (node.makeElementType || (!calleeFunc && (node.callee == "capacity" || node.callee == "reserve" || node.callee == "resize"))) {
+        result = Arrays::emitSizing(context, node);
+        return;
+    }
+
     // Встроенная len(a). Функция с таким же именем важнее, семантика решила так же
     if (!calleeFunc && node.callee == "len") {
         node.arguments[0]->accept(*this);
         llvm::Value* collection = TypeConversions::loadValueIfPointer(context, getResult());
         auto lengthType = node.arguments[0]->inferredType;
         if (lengthType && lengthType->toString() == "string") {
-            result = context.Builder.CreateCall(context.getOrDeclareFunction("ms_str_len",
-                llvm::FunctionType::get(context.Builder.getInt32Ty(), {context.Builder.getPtrTy()}, false)), {collection}, "string_len");
+            result = context.getStringLength(collection);
         } else {
             result = Maps::isMap(lengthType) ? Maps::emitLen(context, collection) : context.getArrayLength(collection);
         }
@@ -937,10 +947,9 @@ void ASTGen::visit(CallNode& node) {
 
         if (node.callee == "push") {
             llvm::Value* value = Arrays::emitValue(context, node.arguments[1], arrayType->typeParameters[0]);
-            const uint64_t elementSize = context.TheModule->getDataLayout().getTypeAllocSize(elementType);
-            context.Builder.CreateCall(context.getOrDeclareFunction("ms_array_reserve",
-                llvm::FunctionType::get(context.Builder.getVoidTy(), {context.Builder.getPtrTy(), context.Builder.getInt64Ty(), context.Builder.getInt32Ty()}, false)),
-                {array, context.Builder.getInt64(elementSize), context.Builder.getInt32(elementType->isPointerTy())});
+            auto& b = context.Builder;
+            auto needed = b.CreateAdd(b.CreateZExt(context.getArrayLength(array), b.getInt64Ty()), b.getInt64(1));
+            Arrays::ensureCapacity(context, array, elementType, needed, node.line);
 
             // Данные могли переехать: адрес берём после reserve
             llvm::Value* length = context.Builder.CreateLoad(context.Builder.getInt32Ty(), lengthField, "length");
