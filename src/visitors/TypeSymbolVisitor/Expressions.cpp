@@ -54,6 +54,7 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
                 if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(base->second); var && var->isConst)
                     LogError("Constant '" + baseId->name + "' can only call @pure methods, not " + methodName, node.shared_from_this());
         }
+        analysis.call(node, method.get(), call->arguments, 1);
         node.overload = method;
         node.inferredType = method->returnType;
         return;
@@ -180,6 +181,12 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         else if (op == ">=") return "sge";
         return "";
     };
+
+    // Сравнение, уже опущенное в icmp_/fcmp_/strcmp_: аргументы вызова обходятся повторно, тип остаётся i1
+    if (node.op.starts_with("icmp_") || node.op.starts_with("fcmp_") || node.op.starts_with("strcmp_")) {
+        node.inferredType = registry.findType("i1");
+        return;
+    }
 
     // "==", "!=", "<", ">", "<=", ">="
     if (getCmpOp(node.op) != "") {

@@ -120,6 +120,43 @@ The return type goes in square brackets, and the parameter type goes before its 
 |   return 0
 ```
 
+### Function contracts
+
+Put `requires` and then `ensures` at the start of a named function or method, before executable statements. Each clause is an `i1` expression. The same syntax works in generic functions.
+
+```ms
+[void]append<T>(array<T>: a, T: x)
+|   requires len(a) < 2147483647
+|   ensures len(a) == old(len(a)) + 1
+|   push(a, x)
+
+[i32]clamp(i32: x, i32: lo, i32: hi) @pure
+|   requires lo <= hi
+|   ensures result >= lo and result <= hi
+|   if x < lo: return lo
+|   if x > hi: return hi
+|   return x
+```
+
+1. Preconditions run in declaration order on entry. A false clause raises a catchable panic such as `requires failed in clamp`.
+2. After all preconditions pass, each `old(expr)` in the postconditions is evaluated once, even if a later short circuit would skip it. The snapshot must be an integer, boolean, character or floating-point value. Use `old(len(a))` for the original size of an array.
+3. Postconditions run on normal exit, after all `finally` blocks. They see the final parameter values. In a non-void function `result` denotes the actual return value, including an error returned through `?`. A local named `result` in the body is independent. An escaping panic skips postconditions. Failed checks do not roll back writes.
+
+Contracts use the purity rules of `@pure` even in impure functions. They cannot propagate errors with postfix `?` or call a function parameter. A panic during evaluation propagates normally. Contract checks are active in JIT and native builds.
+
+#### Optional MONOSAFE analysis
+
+When the Z3 development library is installed, CMake builds the `monosafe` static library by default. Configure with `-DMS_MONOSAFE=OFF` for runtime checks alone. The compiler reports an error if verification is requested in that build.
+
+```sh
+./ms --verify tests/monosafe/proven.ms
+./ms --verify run tests/monosafe/proven.ms
+./ms --verify-strict --verbose --timings run tests/monosafe/modular.ms
+./ms --verify --compile build/checked tests/monosafe/unsigned.ms
+```
+
+MONOSAFE builds control-flow graphs, computes reachability and data flow, then uses Z3 to check selected calls, returns, loop iterations and buffer accesses. For direct `@pure` calls it can reuse scalar postconditions over `result` and `old(...)` after a normal return. `--verify-strict` rejects possible violations and unresolved findings. `--verbose` shows individual proofs and graph statistics. A condition that always fails on a reachable modeled path stops compilation. A possible counterexample produces a warning. Unsupported expressions or solver timeouts leave the obligation unresolved. Runtime checks stay enabled in every case. The summary counts analyzed obligations per path, not program-wide coverage. See [MONOSAFE](monosafe/README.md) for analysis limits.
+
 ### Operators
 
 |Operator|Meaning|
@@ -201,13 +238,64 @@ Labels go after the function declaration:
 |Label|Effect|
 |---|---|
 |`@entry`|Marks the entry point instead of `main`|
-|`@strict`|No implicit casts and no type inference|
+|`@strict`|No implicit casts or type inference. Declare nonempty effects|
+|`@effects(...)`|Upper bound on the effects of a function|
 |`@pure`|No side effects, checked by the compiler|
 |`@private`|Hidden from imports|
 |`@overwrite`|Replaces an imported function on purpose|
 |`@test`|A unit test, run only by `ms test`, see [Testing](#testing)|
 
-A `@pure` function can take `func` parameters; the caller must pass a `@pure` function or a lambda. Inside it, a lambda is `@pure` too, and a local `func` can hold only a lambda, a `func` parameter or a `@pure` function. A `func` from a struct field, array or map cannot be called there, since nothing says it has no side effects.
+A `@pure` function can take `func` parameters; the caller must pass a `@pure` function or a lambda. Inside it, a lambda is `@pure` too, and a local `func` can hold only a lambda, a `func` parameter or a `@pure` function. A `func` from a struct field, array or map cannot be called there, since nothing says it has no side effects. A `@pure` function and a contract can read a global constant of a scalar type, an enum or a `string`; mutable globals and constant arrays, maps and structs stay hidden there.
+
+### Effects
+
+The compiler infers effects on resolved calls. An explicit declaration sets an upper bound. Callers see that bound even when the current implementation uses a subset. Without a label, callers see the inferred set. Recursive calls and mutually recursive calls are solved together until the sets stop growing.
+
+```go
+use mono.core.fs
+
+[result<string>]loadConfig(string: path) @effects(fs.read)
+|   return fs.readFile(path)
+
+[void]apply(func<string, void>: action, string: text) @effects(action)
+|   action(text)
+
+[void]show(string: text) @effects(io.stdout)
+|   echo(text)
+
+[i32]main() @effects(io.stdout)
+|   apply(show, "ready")
+|   return 0
+```
+
+- `@effects()` requires an empty set. `@pure` also enforces ownership and aliasing rules. The existing trusted `@pure` extern exception remains visible as `ffi` and `mem.unsafe`.
+- `@effects(fs.*)` expands to the current filesystem effects. Unknown and duplicate names are errors.
+- A callback name in the list stands for the effects of the argument at that call site. This also works through forwarding functions. To restrict a parameter, write `@pure func<i32, i32>: f` or `@effects(io.stdout) func<void>: f`. A bounded callback contributes its upper bound when called.
+- For an indexed call through a map or array of functions, the compiler combines the effects of the possible targets across all keys. It tracks literals, indexed writes, aliases, factory returns and struct fields. A collection supplied by an unknown caller or containing an unresolved callback still contributes `unknown`. Reassignment of function values is conservative. An unresolved effect cannot satisfy a finite declaration.
+- `@strict` requires a declaration for effectful functions. A missing or exceeded bound gives E0421 with a call path. E0422 identifies an incompatible callback.
+
+| Operation | Effects |
+|---|---|
+| Files | `fs.read`, `fs.write`, `fs.delete` |
+| Sockets | `net.read`, `net.write`, `net.listen`, `net.connect` |
+| Process and environment | `proc.spawn`, `proc.kill`, `env.read`, `env.write` |
+| Clock and randomness | `time.read`, `random` |
+| Standard streams | `io.stdin`, `io.stdout`, `io.stderr` |
+| Native operations | `mem.unsafe`, `ffi` |
+| Shared state | `state.read` for mutable globals, `state.mutate` for external writes including borrowed objects |
+| Concurrency | `thread.spawn`, `sync` |
+
+An extern declaration can specify additional effects with `@effects(...)`. The compiler always counts `ffi` and recognizes selected native symbols, including socket operations. It cannot inspect arbitrary native implementations. The analysis includes both sides of branches, instantiated templates, struct defaults and global initializers at entry. It grants no permissions.
+
+```bash
+ms --effects app.ms
+ms --effects-strict app.ms
+ms --effects-json app.ms
+ms --fix-effects app.ms
+ms --verify --verbose app.ms
+```
+
+Normal compilation infers silently. `--effects` prints summaries and warns about missing declarations. `--effects-strict` requires them throughout the input file. `--effects-json` reports the function, source line, declared effects (`null` if absent) and inferred effects. Add `--verbose` to include imports. `--fix-effects` adds missing declarations in the input file, preserves explicit bounds and skips unresolved calls. MONOSAFE shows effect summaries for active functions with `--verify --verbose`.
 
 ### Generic Functions
 
@@ -465,7 +553,7 @@ An extern declaration may end with `@pure`. It is a promise from the author, whi
 |   |   return (hit - data(text))->i32
 ```
 
-`comptime if target.os == "linux"` and `comptime if target.os != "windows"` select indented source lines before parsing and resolving imports. Use separate conditions for each branch. The target is the host running the compiler.
+`comptime if target.os == "linux"` and `comptime if target.os != "windows"` select indented source lines before parsing and resolving imports. Use separate conditions for each branch. The target is the host running the compiler unless `--target linux` or `--target windows` is given. For now `--target` with another OS only checks the program, so the branches for every platform can be type-checked on one machine; running and building still need that OS. In the test suite, `// target: windows` does the same for a test.
 
 JIT and REPL load `libNAME.so` on Linux (with special handling for libc and libm) or `NAME.dll` on Windows. Native builds add `-lNAME` to the linker command, so the corresponding development or import library must be available. Use plain library names and exact symbol names. All libraries share one symbol namespace.
 

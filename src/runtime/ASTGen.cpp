@@ -378,40 +378,49 @@ void ASTGen::visit(FunctionNode& node) {
         context.Builder.SetInsertPoint(fine);
     }
 
-    // Генерируем тело функции, если оно есть
-    if (node.body) {
-        node.body->accept(*this);
+    auto& builder = context.Builder;
+    auto check = [&](const auto& condition, const std::string& kind) {
+        context.CurrentLine = condition->line;
+        auto type = condition->implicitCastTo ? condition->implicitCastTo : condition->inferredType;
+        auto value = Arrays::emitValue(context, condition, type);
+        auto ok = llvm::BasicBlock::Create(context.TheContext, kind + ".ok", func);
+        auto fail = llvm::BasicBlock::Create(context.TheContext, kind + ".failed", func);
+        builder.CreateCondBr(value, ok, fail);
+        builder.SetInsertPoint(fail);
+        context.emitPanic(kind + " failed in " + node.name, condition->line);
+        builder.SetInsertPoint(ok);
+    };
+    for (auto& pre : node.contracts.pre) check(pre, "requires");
+    for (auto& [name, expr] : node.contracts.snapshots) {
+        auto type = expr->implicitCastTo ? expr->implicitCastTo : expr->inferredType;
+        auto value = Arrays::emitValue(context, expr, type);
+        auto slot = context.createEntryAlloca(value->getType(), name);
+        builder.CreateStore(value, slot);
+        context.NamedValues[name] = slot;
     }
-
-    // Добавляем return, если его нет
-    llvm::BasicBlock* currentInsertionBlock = context.Builder.GetInsertBlock();
-    LogWarning("Текущий блок не имеет терминирующей инструкции: " + currentInsertionBlock->getName().str());
-    if (!entryBlock->getTerminator()) { // Если текущий блок - это entryBlock
-#if DEBUG
-        context.TheModule->print(llvm::outs(), nullptr);
-#endif
-        if (isMain) {
-            // main всегда возвращает 0, если пользователь не указал return
-            context.Builder.CreateRet(llvm::ConstantInt::get(returnLLVMType, 0));
-        } else if (returnLLVMType->isVoidTy()) {
-            context.Builder.CreateRetVoid();
-        } 
-        // TODO: Добавить тут обработки если надо
+    // Normal returns, including propagated errors, reach this block after all finally handlers.
+    decltype(context.NamedValues) contractBindings;
+    if (!node.contracts.post.empty()) {
+        auto exit = llvm::BasicBlock::Create(context.TheContext, "ensures", func);
+        auto slot = returnLLVMType->isVoidTy() ? nullptr : context.createEntryAlloca(returnLLVMType, "contract.result");
+        context.pendingReturn = {exit, slot};
+        contractBindings = context.NamedValues;
+        if (slot) contractBindings["result"] = slot;
     }
-
-    // Новая проверка для текущего блока
-    if (currentInsertionBlock && currentInsertionBlock != entryBlock && !currentInsertionBlock->getTerminator()) {
-        context.Builder.SetInsertPoint(currentInsertionBlock);
-        if (isMain) {
-            context.Builder.CreateRet(llvm::ConstantInt::get(returnLLVMType, 0));
-        } else if (returnLLVMType->isVoidTy()) {
-            context.Builder.CreateRetVoid();
-        } else {
-            // Семантика уже проверила что return есть на всех путях, сюда код не дойдёт
-            context.Builder.CreateUnreachable();
-        }
+    if (node.body) node.body->accept(*this);
+    if (auto block = builder.GetInsertBlock(); block && !block->getTerminator()) {
+        if (returnLLVMType->isVoidTy()) context.emitReturn();
+        else if (isMain) context.emitReturn(llvm::ConstantInt::get(returnLLVMType, 0));
+        else builder.CreateUnreachable();
     }
-
+    if (!node.contracts.post.empty()) {
+        auto handler = context.pendingReturn;
+        context.pendingReturn = {};
+        builder.SetInsertPoint(handler.block);
+        context.NamedValues = std::move(contractBindings);
+        for (auto& post : node.contracts.post) check(post, "ensures");
+        context.emitReturn(handler.slot ? builder.CreateLoad(returnLLVMType, handler.slot) : nullptr);
+    }
 
     // Восстанавливаем старую таблицу символов
     context.NamedValues = oldNamedValues;

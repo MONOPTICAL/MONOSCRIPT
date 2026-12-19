@@ -32,6 +32,8 @@ private:
     std::vector<std::vector<Token>> lines; // вектор токенов
     std::string moduleName; // имя модуля
     bool foreign = false;
+    FunctionContracts* activeContract = nullptr;
+    bool inPostcondition = false, inSnapshot = false;
     bool isLibrary() const { return foreign; }
     int lineIndex; // индекс текущей строки токенов
     int tokenIndex; // индекс текущего токена в строке

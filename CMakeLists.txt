@@ -35,6 +35,7 @@ add_library(ms_frontend STATIC
     src/CLI/ui.cpp
     src/CLI/ast_tools.cpp
     src/CLI/symantic.cpp
+    src/visitors/Effects.cpp
     src/CLI/test_runner.cpp
     src/CLI/process.cpp
     src/errors/ErrorEngine.cpp
@@ -140,6 +141,7 @@ if(LLVM_FOUND)
 
   add_executable(ms # Create an executable target named ms
       src/main.cpp
+      src/CLI/verify.cpp
       src/runtime/codegen/Foreign.cpp
       src/runtime/ASTGen.cpp
       src/runtime/CodeGenContext.cpp
@@ -155,6 +157,15 @@ if(LLVM_FOUND)
       src/CLI/lineedit.cpp
       src/CLI/compile.cpp
   )
+
+  option(MS_MONOSAFE "Build optional MONOSAFE contract analysis when Z3 is available" ON)
+  if(MS_MONOSAFE)
+    add_subdirectory(monosafe)
+    if(TARGET monosafe)
+      target_link_libraries(ms PRIVATE monosafe)
+      set_source_files_properties(src/CLI/verify.cpp PROPERTIES COMPILE_DEFINITIONS MS_MONOSAFE)
+    endif()
+  endif()
 
   # Добавляем библиотеку D
   add_dependencies(ms build_dlib)
@@ -180,6 +191,22 @@ if(LLVM_FOUND)
   # Раскладка зашита в loader.cpp: ms ищет файлы в <prefix>/lib/monoscript, поэтому не CMAKE_INSTALL_LIBDIR (там бывает lib64)
   # cmake --install build --prefix /usr/local  или  cmake --install build --prefix ~/.local
   set(MS_DATA_DIR lib/monoscript)
+  option(MS_BUNDLE_Z3 "Include the Linux Z3 shared library in the installation" OFF)
+  if(MS_BUNDLE_Z3)
+    if(NOT TARGET monosafe OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      message(FATAL_ERROR "MS_BUNDLE_Z3 requires a Linux MONOSAFE build")
+    endif()
+    execute_process(COMMAND "${CMAKE_OBJDUMP}" -p "${Z3_LIBRARY}"
+                    OUTPUT_VARIABLE z3_info COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT z3_info MATCHES "SONAME[ \t]+(libz3[.a-zA-Z0-9_-]+)")
+      message(FATAL_ERROR "Cannot determine Z3 shared library name")
+    endif()
+    set(z3_soname "${CMAKE_MATCH_1}")
+    file(REAL_PATH "${Z3_LIBRARY}" z3_runtime)
+    set_property(TARGET ms APPEND PROPERTY INSTALL_RPATH "$ORIGIN/../${MS_DATA_DIR}")
+    install(FILES "${z3_runtime}" DESTINATION ${MS_DATA_DIR} RENAME "${z3_soname}")
+    install(FILES /usr/share/doc/libz3-4/copyright DESTINATION ${MS_DATA_DIR} RENAME Z3-LICENSE OPTIONAL)
+  endif()
   install(TARGETS ms RUNTIME DESTINATION bin)
   install(FILES ${D_LIB} mono/mono.toml DESTINATION ${MS_DATA_DIR})
   if(WIN32)
@@ -199,6 +226,9 @@ endif()
 # ТЕСТЫ
 # ----------------------
 enable_testing()
+if(TARGET monosafe)
+  add_test(NAME monosafe-contracts COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/monosafe/check.py $<TARGET_FILE:ms>)
+endif()
 
 add_executable(ms_check tests/ms_check.cpp)
 target_link_libraries(ms_check PRIVATE ms_frontend)
@@ -223,6 +253,7 @@ endif()
 
 # Все сочетания типа, источника значения и контекста: около минуты на режим, поэтому отдельно от обычных тестов
 if(LLVM_FOUND)
+  add_test(NAME effects-cli COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/effects_cli.py $<TARGET_FILE:ms>)
   add_test(NAME cli-paths COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/cli_paths.py $<TARGET_FILE:ms>)
   add_custom_target(test-matrix
       COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/matrix.py $<TARGET_FILE:ms>

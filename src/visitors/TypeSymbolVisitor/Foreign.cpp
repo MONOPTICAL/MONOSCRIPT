@@ -34,6 +34,7 @@ bool TypeSymbolVisitor::checkFFI(CallNode& node) {
             fail("expected a named MONOSCRIPT function without captures");
         if (f->returnType->toString() != "void" && !isCScalar(f->returnType)) fail("unsupported C return type");
         for (const auto& param : f->parameters) if (!isCScalar(param.first)) fail("unsupported C parameter");
+        analysis.indirect(node, arg);
         node.inferredType = pointer(std::make_shared<SimpleTypeNode>("void"));
         return true;
     }

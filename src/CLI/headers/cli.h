@@ -3,6 +3,9 @@
 #include <vector>
 
 struct CLIOptions {
+    bool effects = false, effectsJson = false, effectsStrict = false, fixEffects = false;
+    bool verify = false;
+    bool verifyStrict = false;
     bool showTokens = false;
     bool showAST = false;
     bool showSymantic = false;
@@ -13,6 +16,7 @@ struct CLIOptions {
     bool runTests = false; // Тесты фронтенда, inputFile тогда работает как фильтр по имени
     bool verbose = false; // Подробный вывод тестов
     bool showTimings = false; // Сколько заняла каждая стадия компилятора
+    std::string target; // --target linux|windows: какие ветки comptime if target.os выбрать
     std::string ExecutableFile;
     std::string inputFile;
     std::vector<std::string> programArgs; // Всё после файла программы: ms run app.ms a b -> os.args() = [a, b]

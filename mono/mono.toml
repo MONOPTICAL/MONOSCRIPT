@@ -401,7 +401,6 @@ panic_context = true
 ret = "result<string>"
 args = ["array<u8>"]
 
-
 [[function]]
 name = "ms_bytes_read_uint"
 pure = true

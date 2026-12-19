@@ -1,0 +1,32 @@
+// Statement ids are unique across all functions in this compilation.
+.decl Entry(n:number)
+.input Entry
+.decl Edge(src:number, dst:number)
+.input Edge
+.decl Invoke(site:number, target:number)
+.input Invoke
+.decl Owner(n:number, fn:number)
+.input Owner
+.decl Inside(n:number, loop:number)
+.input Inside
+.decl Write(n:number, variable:number)
+.input Write
+.decl Read(n:number, variable:number)
+.input Read
+.decl Reach(n:number)
+Reach(n) :- Entry(n).
+Reach(b) :- Reach(a), Edge(a,b).
+.output Reach
+.decl Calls(fn:number, callee:number)
+Calls(f,g) :- Reach(n), Owner(n,f), Invoke(n,g).
+.output Calls
+.decl Changed(loop:number, variable:number)
+Changed(l,v) :- Inside(n,l), Reach(n), Write(n,v).
+.output Changed
+// A definition reaches a use until the next assignment on that path.
+.decl LiveDef(origin:number, site:number, variable:number)
+LiveDef(a,b,v) :- Reach(a), Write(a,v), Edge(a,b).
+LiveDef(a,c,v) :- LiveDef(a,b,v), Edge(b,c), !Write(b,v).
+.decl Depends(site:number, origin:number)
+Depends(b,a) :- Read(b,v), LiveDef(a,b,v).
+.output Depends

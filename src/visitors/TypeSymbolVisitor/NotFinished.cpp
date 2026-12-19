@@ -59,7 +59,10 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
             auto varIt = contexts.back().variables.find(idNode->name);
             if (varIt != contexts.back().variables.end()) {
                 if (auto varAssign = std::dynamic_pointer_cast<VariableAssignNode>(varIt->second)) {
+                    if (!varAssign->isConst && contexts.front().variables.contains(idNode->name)
+                        && contexts.front().variables.at(idNode->name) == varAssign) analysis.add(node, "state.read");
                     currentType = varAssign->type;
+                    analysis.tableRef(node, varAssign, currentType);
                     idNode->inferredType = currentType; // С этого типа кодген начинает обход цепочки
                     checkFinalAssigned(varIt->second, idNode->name, node.shared_from_this());
                 }
@@ -203,6 +206,10 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                 for (const auto& argument : call->arguments) argument->accept(*this);
                 checkCallArguments(call->arguments, method->parameters, 1, "Method " + methodName);
 
+                // Explicit reinitialization operates on an existing receiver.
+                if (method->name == "init" || method->name.starts_with("init("))
+                    analysis.add(*call, "state.mutate");
+                analysis.call(*call, method.get(), call->arguments, 1);
                 currentType = method->returnType;
                 currentStructDef = registry.findStruct(currentType->toString());
                 memberLink->inferredType = currentType;
@@ -218,6 +225,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                     LogError("Field " + fieldName + " expects " + std::to_string(parameters.size()) + " arguments, got " + std::to_string(call->arguments.size()), accessNode);
                 for (const auto& argument : call->arguments) argument->accept(*this);
                 checkCallArguments(call->arguments, parameters, 0, "Field " + fieldName);
+                analysis.add(*call, "unknown");
                 call->functionValueType = fieldFunc;
                 currentType = fieldFunc->typeParameters.back();
                 currentStructDef = registry.findStruct(currentType->toString());
@@ -227,6 +235,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
             else if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(*fieldIt)) {
                 if (!memberLink->nextAccess) node.lateField = var->isLate;
                 currentType = var->type;
+                analysis.tableRef(node, var, currentType);
                 if (var->fixedCount) {
                     if (memberLink->notation != "[]" || !memberLink->nextAccess)
                         LogError("Fixed C array requires an index", memberLink);
@@ -323,7 +332,17 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
 }
 
 void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, bool shallowCopy) {
-    if (!checkLabels("@pure") || !expr) return;
+    if (checkLabels("@pure") && borrowedReference(expr, shallowCopy, false))
+        LogError("Pure function cannot create a new reference to object passed to it; copy only detaches the outer object", expr);
+}
+
+void TypeSymbolVisitor::trackMutation(ASTNode& site, const std::shared_ptr<ASTNode>& expr) {
+    if (!borrowedReference(expr, false, true)) return;
+    analysis.add(site, "state.mutate");
+}
+
+bool TypeSymbolVisitor::borrowedReference(const std::shared_ptr<ASTNode>& expr, bool shallowCopy, bool globals) {
+    if (!expr) return false;
     std::function<bool(const std::shared_ptr<TypeNode>&)> mutableType;
     mutableType = [&](const std::shared_ptr<TypeNode>& type) {
         if (!type) return false;
@@ -348,7 +367,7 @@ void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, boo
         return false;
     };
     // copyInto переносит элементы, но не сам массив-источник.
-    if (shallowCopy && !nestedReferences(expr->inferredType)) return;
+    if (shallowCopy && !nestedReferences(expr->inferredType)) return false;
     std::set<const ASTNode*> visiting;
     std::function<bool(const std::shared_ptr<ASTNode>&)> borrowed;
     borrowed = [&](const std::shared_ptr<ASTNode>& value) -> bool {
@@ -363,7 +382,8 @@ void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, boo
                 auto it = contexts.back().variables.find(id->name);
                 if (it != contexts.back().variables.end())
                     if (auto variable = std::dynamic_pointer_cast<VariableAssignNode>(it->second))
-                        result = !variable->expression || borrowed(variable->expression);
+                        result = !variable->expression || (globals && contexts.front().variables.contains(id->name)
+                            && contexts.front().variables.at(id->name) == variable) || borrowed(variable->expression);
             } else if (auto access = std::dynamic_pointer_cast<AccessExpression>(value)) {
                 result = borrowed(access->expression);
             } else if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(value)) {
@@ -381,8 +401,7 @@ void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, boo
         visiting.erase(value.get());
         return result;
     };
-    if (borrowed(expr))
-        LogError("Pure function cannot create a new reference to object passed to it; copy only detaches the outer object", expr);
+    return borrowed(expr);
 }
 
 void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
@@ -424,6 +443,8 @@ void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
             if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(it->second); var && var->isConst)
                 LogError("Cannot reassign constant variable: " + target->name, node.shared_from_this());
     }
+    if (!access->nextAccess) analysis.add(node, "state.mutate");
+    else trackMutation(node, access->expression);
     checkPureAlias(access->expression);
     auto targetType = access->inferredType;
     if (!targetType)
@@ -442,6 +463,7 @@ void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
     if (std::dynamic_pointer_cast<BlockNode>(node.expression)) {
         node.expression->accept(*this);
         validateCollectionElements(targetType, node.expression, false);
+        analysis.tableValue(access, node.expression, targetType);
         node.inferredType = targetType;
         return;
     }
@@ -449,6 +471,8 @@ void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
     node.expression->accept(*this);
     checkPureAlias(node.expression);
     checkConversion(node.expression, targetTypeStr);
+    if (targetTypeStr.starts_with("func<")) analysis.tableWrite(access, node.expression);
+    else analysis.tableValue(access, node.expression, targetType);
 
     node.inferredType = targetType;
 }

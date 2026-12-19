@@ -80,7 +80,7 @@ comptime if target.os == "linux"
 |   |   u32 ip = 0
 |   |   unsafe
 |   |   |   ip = netos.ntohl(address.ip)
-|   |   return cstr((ip / 16777216)->i32) + "." + cstr((ip / 65536 % 256)->i32) + "." + cstr((ip / 256 % 256)->i32) + "." + cstr((ip % 256)->i32)
+|   |   return cstr((ip shr 24)->i32) + "." + cstr((ip shr 16 band 255)->i32) + "." + cstr((ip shr 8 band 255)->i32) + "." + cstr((ip band 255)->i32)
 |
 |   // "127.0.0.1:8080"
 |   [string]format(NetAddress: address)

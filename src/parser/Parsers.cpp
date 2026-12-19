@@ -1,4 +1,5 @@
 #include "headers/Parser.h"
+#include "headers/EffectNames.h"
 #include "../visitors/headers/TomlType.h"
 /*
 Ну а тут уже парсеры для всех действий в языке
@@ -50,12 +51,46 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
     {
         advance(); // Переходим к следующему токену
         std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters; // Вектор параметров функции
+        using Effects = std::set<std::string>;
+        std::map<std::string, Effects> bounds;
+        Effects pureCallbacks, callbacks;
+        auto parseEffects = [&](bool allowParameters) {
+            Effects names;
+            consume(TokenType::LeftParen, "Expected '(' after @effects");
+            if (!check(TokenType::RightParen)) do {
+                if (isEndOfLine() || !check(TokenType::Identifier))
+                    throwError("Expected effect name");
+                std::string name = current().value;
+                advance();
+                if (match(TokenType::Dot)) {
+                    if (isEndOfLine()) throwError("Expected effect after '.'");
+                    name += "." + current().value;
+                    advance();
+                }
+                Effects expanded;
+                if (name.ends_with(".*")) {
+                    for (auto& e : effectNames)
+                        if (e.starts_with(name.substr(0, name.size()-1))) expanded.insert(e);
+                } else if (effectNames.contains(name)) expanded.insert(name);
+                else if (allowParameters && callbacks.contains(name)) expanded.insert("$" + name);
+                if (expanded.empty()) throwError("Unknown effect '" + name + "'");
+                for (auto& e : expanded)
+                    if (!names.insert(e).second) throwError("Duplicate effect '" + e + "'");
+            } while (match(TokenType::Comma));
+            consume(TokenType::RightParen, "Expected ')' after effects");
+            return names;
+        };
         int lambdaCounter = 0; // Счётчик лямбд
 
         if (!check(TokenType::RightParen)) // Если следующий токен - это не правая скобка, то это функция с параметрами
         {
             do
             {
+                bool pure = check(TokenType::Label) && current().value == "@pure";
+                bool bounded = check(TokenType::Label) && current().value == "@effects";
+                if (pure || bounded) advance();
+                Effects bound;
+                if (bounded) bound = parseEffects(false);
                 std::shared_ptr<TypeNode> paramType = getFullType(); // Получаем полный тип параметра функции
                 consume(TokenType::Colon, "Expected ':' after parameter type"); // Проверяем наличие двоеточия после типа параметра функции
                 if (!foreignLibrary.empty() && paramType->toString() == "cstr")
@@ -108,41 +143,54 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
 
                     parameters.push_back({paramType, paramName}); // Добавляем параметр в вектор параметров функции
                 }
-            } while (match(TokenType::Comma)); // Пока следующий токен - это запятая, продолжаем добавлять параметры функции
+                const auto& [type, name] = parameters.back();
+                if (type->toString().starts_with("func<")) {
+                    if (pure) pureCallbacks.insert(name);
+                    if (bounded || pure) bounds[name] = bound;
+                    else callbacks.insert(name);
+                } else if (bounded || pure) throwError("Effect bound requires a func parameter");
+            } while (match(TokenType::Comma));
         }
 
         consume(TokenType::RightParen, "Expected ')' after function parameters"); // Проверяем наличие правой скобки после параметров функции
         
-        if (!foreignLibrary.empty()) {
-            if (functionName == "main" || functionName.starts_with("ms_") || functionName.starts_with("__ms_"))
-                throwError("Reserved runtime symbol in extern declaration");
-            // @pure is the only label: the author vouches the C function has no side effects
-            std::vector<std::string> foreignLabels;
-            while (check(TokenType::Label)) {
-                if (current().value != "@pure") throwError("Only @pure is allowed on an extern declaration");
-                foreignLabels.push_back(current().value);
-                consume(TokenType::Label, "Expected label");
-            }
-            if (!typeParameters.empty() || !isEndOfLine()) throwError("Expected a plain C signature without a body");
-            auto fn = std::make_shared<FunctionNode>(functionName, "", returnType, parameters, foreignLabels, nullptr);
-            fn->foreignLibrary = foreignLibrary;
-            fn->foreignSymbol = functionName;
-            fn->line = line; fn->column = token;
-            return fn;
-        }
+        Effects declared;
+        bool annotated = false;
         std::vector<std::string> labels; // Вектор меток функции
         while (check(TokenType::Label))
         {
             std::string label = current().value;
             consume(TokenType::Label, "Expected label"); // Проверяем наличие метки функции
 
+            if (label == "@effects") {
+                if (annotated) throwError("Duplicate @effects declaration");
+                annotated = true;
+                declared = parseEffects(true);
+            }
+            if (!foreignLibrary.empty() && label != "@effects" && label != "@pure")
+                throwError("Only @pure and @effects are allowed on an extern declaration");
             labels.push_back(label);
         }
-        
+        if (!foreignLibrary.empty()) {
+            if (functionName == "main" || functionName.starts_with("ms_") || functionName.starts_with("__ms_"))
+                throwError("Reserved runtime symbol in extern declaration");
+            if (!typeParameters.empty() || !isEndOfLine()) throwError("Expected a plain C signature without a body");
+            auto fn = std::make_shared<FunctionNode>(functionName, "", returnType, parameters, labels, nullptr);
+            fn->effectsDeclared = annotated;
+            fn->declaredEffects = std::move(declared);
+            if (annotated && std::find(labels.begin(),labels.end(),"@pure") != labels.end())
+                throwError("Use either @pure or @effects on an extern declaration");
+            fn->library = isLibrary();
+            fn->foreignLibrary = foreignLibrary;
+            fn->foreignSymbol = functionName;
+            fn->line = line; fn->column = token;
+            return fn;
+        }
         int expectedIndent = getIndentLevel(lines[lineIndex]) + 1; // Уровень отступа для блока if
         
 
-        std::shared_ptr<BlockNode> body = nullptr; 
+        FunctionContracts contracts;
+        std::shared_ptr<BlockNode> body = nullptr;
         
         {
             const int declIndent = getIndentLevel(lines[lineIndex]);
@@ -155,7 +203,24 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
 
             if (getIndentLevel(lines[lineIndex]) == expectedIndent)
             {
+                while (!isEndOfFile() && getIndentLevel(lines[lineIndex]) == expectedIndent) {
+                    tokenIndex = expectedIndent;
+                    if (!check(TokenType::Identifier) || (current().value != "requires" && current().value != "ensures"))
+                        break;
+                    inPostcondition = advance().value == "ensures";
+                    if (!inPostcondition && !contracts.post.empty())
+                        throwError("requires must precede ensures");
+                    if (isEndOfLine()) throwError("Expected a contract expression");
+                    activeContract = &contracts;
+                    auto condition = parseExpression();
+                    activeContract = nullptr;
+                    if (!condition || !isEndOfLine()) throwError("Expected a contract expression");
+                    (inPostcondition ? contracts.post : contracts.pre).push_back(condition);
+                    nextLine();
+                }
                 body = parseBlock(expectedIndent);
+                if (body->statements.empty() && (!contracts.pre.empty() || !contracts.post.empty()))
+                    throwError("Expected a function body after contracts");
                 lineIndex--; 
             }
             else
@@ -166,6 +231,11 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
 
         auto func = std::make_shared<FunctionNode>(functionName, association, returnType, parameters, labels, body); // Создаём узел функции
         func->line = line; func->column = token; // Устанавливаем строку и колонку для узла
+        func->effectsDeclared = annotated;
+        func->declaredEffects = std::move(declared);
+        func->callbackBounds = std::move(bounds);
+        func->pureCallbacks = std::move(pureCallbacks);
+        func->contracts = std::move(contracts);
         func->library = isLibrary();
 
         // При разборе копии подстановка уже сделана, это обычная функция
@@ -270,7 +340,8 @@ std::shared_ptr<ASTNode> Parser::parseIf()
             if (isEndOfLine()) throwError("Expected a statement after ':'");
             if (check(TokenType::LeftBracket) || (check(TokenType::Keyword) &&
                 current().value != "return" && current().value != "break" &&
-                current().value != "continue" && current().value != "unset" && current().value != "const" && current().value != "final"))
+                current().value != "continue" && current().value != "unset" && current().value != "const" && current().value != "final" &&
+                !(current().value == "panic" && peek().type == TokenType::LeftParen)))
                 throwError("Inline if/else requires a single simple statement");
             auto body = std::make_shared<BlockNode>();
             body->line = lineIndex; body->column = tokenIndex;
@@ -802,8 +873,11 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
         structNode->typeParameters = typeParameters;
         auto source = sharedLines;
         const std::string module = moduleName;
-        structNode->instantiate = [source, module, line, token](const std::map<std::string, std::string>& types) {
-            Parser copy(*source, module);
+        const bool isForeign = foreign;
+        const std::string path = sourcePath;
+        structNode->instantiate = [source, module, line, token, isForeign, path](const std::map<std::string, std::string>& types) {
+            Parser copy(*source, module, line, isForeign);
+            copy.sourcePath = path;
             copy.typeSubstitution = types;
             copy.lineIndex = line;
             copy.tokenIndex = token;

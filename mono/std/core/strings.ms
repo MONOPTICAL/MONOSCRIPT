@@ -18,8 +18,15 @@
 |   |   self.buffer = toArray(text)
 |
 |   [void]append(string: text)
-|   |   for c in text
-|   |   |   push(self.buffer, c)
+|   |   i32 start = len(self.buffer)
+|   |   i32 count = len(text)
+|   |   if count == 0: return
+|   |   if count > 2147483647 - start
+|   |   |   panic("StringBuilder: string too long")
+|   |   resize(self.buffer, start + count)
+|   |   // data(string) это ptr<char>, а copyInto принимает только массив. Копируем байты напрямую.
+|   |   unsafe
+|   |   |   ms_strings_libc.memcpy(ptrAdd(data(self.buffer), start), data(text), count->usize)
 |   
 |   [void]append(char: c)
 |   |   push(self.buffer, c)
@@ -129,8 +136,7 @@
 |
 |   // Non-overlapping split; an empty separator is a panic
 |   [array<string>]split(string: text, string: separator) @pure
-|   |   if len(separator) == 0
-|   |   |   panic("split: empty delimiter")
+|   |   if len(separator) == 0: panic("split: empty delimiter")
 |   |   array<string> parts = []
 |   |   i32 start = 0
 |   |   unsafe

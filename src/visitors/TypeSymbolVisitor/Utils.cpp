@@ -88,6 +88,9 @@ std::string TypeSymbolVisitor::autoHint(const std::string& message) {
 }
 
 std::string TypeSymbolVisitor::hintVariable(const std::string& name) {
+    // Глобальная есть, но скрыта: @pure и контракты видят только скалярные константы и строки
+    if (checkLabels("@pure") && contexts[0].variables.contains(name))
+        return "@pure functions and contracts can read only global constants of scalar types and strings";
     std::vector<std::string> names;
     for (const auto& [variable, node] : contexts.back().variables) names.push_back(variable);
     const std::string close = closestName(name, names);

@@ -322,12 +322,7 @@ void Lexer::tokenize()
                 row[indent+4].value != "os" || (row[indent+5].value != "==" && row[indent+5].value != "!=") ||
                 row[indent+6].type != TokenType::String)
                 fail("Expected comptime if target.os == a quoted platform", "");
-#ifdef _WIN32
-            const std::string os = "windows";
-#else
-            const std::string os = "linux";
-#endif
-            bool matches = row.back().value == "\"" + os + "\"";
+            bool matches = row.back().value == "\"" + targetOS + "\"";
             branches.emplace_back(indent, matches == (row[indent+5].value == "=="));
             continue;
         }
@@ -445,7 +440,7 @@ TokenType Lexer::IsKeyword(const std::string &value) const
     };
 
     std::vector<std::string> labels = {
-        "@strict",
+        "@effects", "@strict",
         "@pure",
         "@entry",
         "@public",

@@ -8,6 +8,7 @@
 #include "../../loader/headers/loader.h"
 #include "../../includes/ic.hpp"
 #include "Register.h"
+#include "Effects.h"
 #include "BuiltIn.h"
 #include <fstream>
 #include <string>
@@ -43,6 +44,9 @@ inline bool isFloatType(const std::string& type) {
 class TypeSymbolVisitor : public ASTNodeVisitor {
 
 private:
+    EffectAnalysis analysis;
+    bool borrowedReference(const std::shared_ptr<ASTNode>& expr, bool shallowCopy, bool globals);
+    void trackMutation(ASTNode&, const std::shared_ptr<ASTNode>&);
     std::unique_ptr<ErrorEngine>                                    errorEngine;
 
     std::vector<Context>                                            contexts;
@@ -209,6 +213,7 @@ private:
     std::shared_ptr<TypeNode>                                       infer_collection_type_revised(std::shared_ptr<BlockNode> block);
 
 public:
+    EffectAnalysis& effectsAnalysis() { return analysis; }
                                                                     TypeSymbolVisitor()
                                                                     {
                                                                         // Инициализация контекста

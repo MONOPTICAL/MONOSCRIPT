@@ -143,8 +143,12 @@ void TypeSymbolVisitor::visit(IdentifierNode& node)
     }
 
     std::shared_ptr<ASTNode> varAssign = contexts.back().variables[node.name];
+    if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(varAssign);
+        var && !var->isConst && contexts.front().variables.contains(node.name)
+        && contexts.front().variables.at(node.name) == var) analysis.add(node, "state.read");
     checkFinalAssigned(varAssign, node.name, node.shared_from_this());
     auto result = checkForIdentifier(varAssign);
+    analysis.tableRef(node, varAssign, result);
 
     if(varAssign->implicitCastTo)
     {

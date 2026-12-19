@@ -121,6 +121,7 @@ void TypeSymbolVisitor::visit(StructNode& node) {
 #endif
     contexts.push_back(structContext);
 
+    auto effectScope = analysis.enter(analysis.initializer(node));
     registry.addStruct(fullName, std::static_pointer_cast<StructNode>(node.shared_from_this()));
 
     // Обрабатываем тело структуры

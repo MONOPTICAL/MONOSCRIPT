@@ -1,4 +1,4 @@
-// expect-error: Only @pure is allowed on an extern declaration
+// expect-error: Only @pure and @effects are allowed on an extern declaration
 [extern]c("c")
 |   [usize]strlen(cstr: text) @strict
 

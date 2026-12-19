@@ -17,6 +17,8 @@
 //   // expect-quiet                на успехе компилятор ничего не печатает
 //   // xfail: причина              известный баг: падение не ломает прогон
 //   // args: a b                    аргументы программы для запуска (os.args), через пробел
+//   // target: windows              проверить для другой ОС: ветки comptime if target.os выбираются под неё,
+//                                  программа не запускается, поэтому только с expect: ok или expect-error
 //
 // Тесты с запуском выполняются дважды: через JIT и через --compile. Код выхода и вывод должны совпасть с ожидаемым.
 //
@@ -122,12 +124,25 @@ int checkMain(int argc, char* argv[])
 {
     try
     {
+        // --target OS выбирает ветки comptime, как у основного ms
+        if (argc >= 3 && std::string(argv[1]) == "--target")
+        {
+            if (!Lexer::knownOS(argv[2]))
+            {
+                std::cerr << "--target expects linux or windows" << std::endl;
+                return 2;
+            }
+            Lexer::targetOS = argv[2];
+            argv += 2;
+            argc -= 2;
+        }
+
         if (argc == 3 && std::string(argv[1]) == "--parse-only")
             return parseOnly(argv[2]);
 
         if (argc != 2)
         {
-            std::cerr << "Usage: " << argv[0] << " [--parse-only] FILE" << std::endl;
+            std::cerr << "Usage: " << argv[0] << " [--target OS] [--parse-only] FILE" << std::endl;
             return 2;
         }
 
@@ -157,6 +172,7 @@ struct TestCase
     bool quiet = false;
     std::string xfail;
     std::vector<std::string> args; // // args: a b
+    std::string target;            // // target: windows, только для проверки без запуска
 };
 
 struct RunResult
@@ -238,6 +254,8 @@ static bool loadTest(const fs::path& path, TestCase& test)
             test.quiet = true;
         else if (startsWith(line, "// xfail: "))
             test.xfail = trim(line.substr(10));
+        else if (startsWith(line, "// target: "))
+            test.target = trim(line.substr(11));
         else if (startsWith(line, "// args: "))
         {
             std::istringstream words(line.substr(9));
@@ -257,6 +275,7 @@ static RunResult runInTestDir(const std::vector<std::string>& command, const Tes
 static RunResult runCheck(const std::vector<std::string>& command_, const TestCase& test)
 {
     std::vector<std::string> command = command_;
+    if (!test.target.empty()) { command.push_back("--target"); command.push_back(test.target); }
     if (test.expect == "parse") command.push_back("--parse-only");
     command.push_back(test.path.filename().string());
     // Аргументы программы идут после файла и только при запуске: без run ms принял бы их за ещё один файл

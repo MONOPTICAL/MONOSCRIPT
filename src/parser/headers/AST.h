@@ -185,9 +185,20 @@ inline bool isCScalar(const std::shared_ptr<TypeNode>& type) {
            name == "float" || name == "f64" || name == "char" || name.starts_with("ptr<");
 }
 
+struct FunctionContracts {
+    using Expr = std::shared_ptr<ASTNode>;
+    std::vector<Expr> pre, post;
+    std::vector<std::pair<std::string, Expr>> snapshots;
+};
+
 class FunctionNode : public ASTNode {
     public:
         std::string foreignLibrary, foreignSymbol;
+        FunctionContracts contracts;
+        bool effectsDeclared = false;
+        std::set<std::string> declaredEffects, inferredEffects;
+        std::map<std::string, std::set<std::string>> callbackBounds;
+        std::set<std::string> pureCallbacks;
         FunctionNode() = default;
         FunctionNode(const std::string& name, const std::string& associated, std::shared_ptr<TypeNode> returnType, const std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters, const std::vector<std::string> labels, std::shared_ptr<ASTNode> body) 
             : name(name), associated(associated), returnType(returnType), parameters(parameters), labels(labels), body(body) {}

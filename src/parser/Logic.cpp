@@ -305,6 +305,12 @@ std::shared_ptr<ASTNode> Parser::parseUnary()
         const int line = lineIndex, column = tokenIndex;
         advance(); // Переходим к следующему токену
         auto right = parseUnary(); // Рекурсивно разбираем правую часть выражения
+        // A bare 1 fits i1, but -1 needs a signed representation even without a target type.
+        if (currentToken.value == "-") {
+            auto number = std::dynamic_pointer_cast<NumberNode>(right);
+            if (number && number->value == 1 && !number->isBoolLiteral && !number->isCharLiteral && !number->implicitCastTo)
+                number->type = std::make_shared<SimpleTypeNode>("i8");
+        }
         auto node = std::make_shared<UnaryOpNode>(currentToken.value, right); // Создаём новый узел унарной операции
         node->line = line; node->column = column;
         return node; // Возвращаем узел унарной операции
@@ -317,6 +323,7 @@ std::shared_ptr<ASTNode> Parser::parsePostfix(std::shared_ptr<ASTNode> expressio
     while (check(TokenType::Operator) && current().value == "?") {
         const int line = lineIndex, column = tokenIndex;
         advance();
+        if (activeContract) throwError("Cannot propagate errors from a contract");
         auto unwrap = std::make_shared<UnaryOpNode>("try", expression);
         expression = unwrap;
         expression->line = line; expression->column = column;
@@ -395,6 +402,18 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
     }
     if (current().type == TokenType::LineString) return parseLineString();
     Token currentToken = current();
+    if (activeContract && currentToken.value == "old" && peek().type == TokenType::LeftParen) {
+        if (!inPostcondition || inSnapshot) throwError("old() is only allowed directly in ensures");
+        advance(); advance();
+        if (check(TokenType::RightParen)) throwError("Expected one argument to old()");
+        inSnapshot = true;
+        auto value = parseExpression();
+        inSnapshot = false;
+        consume(TokenType::RightParen, "Expected one argument to old()");
+        auto name = "$old." + std::to_string(activeContract->snapshots.size());
+        activeContract->snapshots.emplace_back(name, value);
+        return std::make_shared<IdentifierNode>(name);
+    }
     if (pipeStage && (currentToken.type == TokenType::Dot ||
                       (currentToken.type == TokenType::Identifier && currentToken.value == "_"))) {
         pipeStage->explicitInput = true;

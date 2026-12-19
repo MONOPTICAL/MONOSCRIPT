@@ -109,6 +109,23 @@ try {
     Expand-Archive -Path $zip -DestinationPath $unpacked
     if (-not (Test-Path (Join-Path $unpacked "bin\ms.exe"))) { Fail "$Asset has no bin\ms.exe" }
 
+    # Проверяем DLL и MONOSAFE до замены старой установки, включая поддержку старых архивов.
+    $candidate = Join-Path $unpacked "bin\ms.exe"
+    $helpText = & $candidate --help
+    if ($LASTEXITCODE -ne 0) { Fail "Cannot start ms.exe, check the DLLs in the release archive" }
+    if ($helpText -match "--verify-strict") {
+        $check = Join-Path $temp "check.ms"
+        "[i32]main()`n|   ensures result == 0`n|   return 0`n" | Set-Content -Encoding Ascii $check
+        $log = Join-Path $temp "check.log"
+        $proc = Start-Process -FilePath $candidate -NoNewWindow -Wait -PassThru `
+            -ArgumentList @("--verify-strict", ('"' + $check + '"')) -RedirectStandardError $log
+        if ($proc.ExitCode -ne 0) {
+            Get-Content $log | Write-Host
+            Fail "MONOSAFE self-test failed, keeping the current installation"
+        }
+        Write-Host "MONOSAFE self-test passed"
+    }
+
     # Старую версию убираем целиком: иначе в std останутся модули, которых в новой уже нет
     Remove-Installation
     New-Item -ItemType Directory -Force -Path (Split-Path $InstallDir) | Out-Null

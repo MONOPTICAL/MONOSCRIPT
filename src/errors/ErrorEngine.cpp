@@ -130,10 +130,21 @@ static std::string displayPath(const std::string& file) {
     return text.starts_with("..") ? file : text;
 }
 
-void ErrorEngine::print(const Diagnostic& diagnostic) {
-    ui::pipelineStop();
-    const bool isError = diagnostic.kind != "warning";
-    const std::string kindColor = ui::style(stderr, ui::BOLD) + ui::style(stderr, isError ? ui::RED : ui::YELLOW);
+void ErrorEngine::note(const std::string& message, int line, int column) {
+    auto d = line < 0 ? Diagnostic{} : fromNode(line, column);
+    d.kind = "note";
+    d.message = message;
+    print(d);
+}
+
+std::string ErrorEngine::location(int line) const {
+    auto d = fromNode(line, 0);
+    return (d.file.empty() ? "line " : displayPath(d.file) + ":") + std::to_string(displayLine(line));
+}
+
+static void renderDiagnostic(const Diagnostic& diagnostic, const std::vector<std::string>* source) {
+    const bool isError = diagnostic.kind == "error";
+    const std::string kindColor = ui::style(stderr, ui::BOLD) + ui::style(stderr, isError ? ui::RED : diagnostic.kind == "note" ? ui::CYAN : ui::YELLOW);
     const std::string reset = ui::style(stderr, ui::RESET);
     const std::string dim = ui::style(stderr, ui::DIM);
     const std::string accent = ui::style(stderr, ui::ACCENT);
@@ -143,7 +154,7 @@ void ErrorEngine::print(const Diagnostic& diagnostic) {
 
     // Текст строки: из файла, а в REPL склеенный из токенов
     std::string code;
-    if (const auto* source = sourceOf(diagnostic.file); source && diagnostic.line >= 1 && diagnostic.line <= static_cast<int>(source->size()))
+    if (source && diagnostic.line >= 1 && diagnostic.line <= static_cast<int>(source->size()))
         code = (*source)[diagnostic.line - 1];
     else
         code = diagnostic.fallbackSource;
@@ -174,4 +185,9 @@ void ErrorEngine::print(const Diagnostic& diagnostic) {
         std::cerr << gutter << ui::style(stderr, ui::CYAN) << bold << "= hint: " << reset << diagnostic.hint << "\n";
     }
     std::cerr.flush();
+}
+
+void ErrorEngine::print(const Diagnostic& diagnostic) {
+    if (diagnostic.kind == "error") ui::pipelineStop();
+    ui::withDiagnostic([&] { renderDiagnostic(diagnostic, sourceOf(diagnostic.file)); });
 }
