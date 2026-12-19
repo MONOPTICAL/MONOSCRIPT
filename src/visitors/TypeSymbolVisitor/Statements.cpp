@@ -691,8 +691,9 @@ void TypeSymbolVisitor::visit(BlockNode &node)
         statement->accept(*this);
 
         // Забытая проверка ошибки: write_text(...) без чтения результата молча теряет ошибку
+        auto pipe = std::dynamic_pointer_cast<BinaryOpNode>(statement);
         if (std::dynamic_pointer_cast<CallNode>(statement) || std::dynamic_pointer_cast<AccessExpression>(statement) ||
-            std::dynamic_pointer_cast<UnaryOpNode>(statement)) {
+            std::dynamic_pointer_cast<UnaryOpNode>(statement) || (pipe && pipe->op == "|>")) {
             const std::string type = statement->inferredType ? statement->inferredType->toString() : "";
             if (type.starts_with("result"))
                 LogError("The result is not used: check it, or write _ ^= ... to ignore it on purpose", statement);
@@ -706,7 +707,9 @@ static std::string getType(std::shared_ptr<ASTNode> expression, std::string type
     if (auto num = std::dynamic_pointer_cast<NumberNode>(expression)) 
         return num->inferredType->toString();
     else if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(expression)) 
-        if (bin->op == "and" || bin->op == "or" || bin->op == "==" || bin->op == "!=" || bin->op.rfind("icmp_", 0) == 0 || bin->op.rfind("fcmp_", 0) == 0)
+        if (bin->op == "|>")
+            return type;
+        else if (bin->op == "and" || bin->op == "or" || bin->op == "==" || bin->op == "!=" || bin->op.rfind("icmp_", 0) == 0 || bin->op.rfind("fcmp_", 0) == 0)
             return "i1";
         else
             return type;

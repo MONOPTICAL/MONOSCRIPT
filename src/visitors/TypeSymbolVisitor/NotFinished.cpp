@@ -365,6 +365,8 @@ void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, boo
                 // Flat copies own all mutable storage. Nested copies still share it.
                 if (!builtinCopy || nestedReferences(value->inferredType))
                     for (const auto& argument : call->arguments) result = borrowed(argument) || result;
+            } else if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(value); bin && bin->op == "|>") {
+                result = borrowed(bin->pipe);
             }
         }
         visiting.erase(value.get());

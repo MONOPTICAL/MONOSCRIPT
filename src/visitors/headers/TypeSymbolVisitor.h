@@ -262,6 +262,7 @@ public:
     void                                                            visit(ReturnNode& node) override;
     void                                                            visit(CallNode& node) override;
     void                                                            visit(BinaryOpNode& node) override;
+    void                                                            lowerPipe(BinaryOpNode& node); // x |> f(...) -> f(x, ...)
     void                                                            visit(UnaryOpNode& node) override;
     void                                                            visit(IdentifierNode& node) override;
     void                                                            visit(NumberNode& node) override;

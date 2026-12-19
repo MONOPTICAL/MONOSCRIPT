@@ -9,7 +9,7 @@ The full tour: types, syntax, error handling and the native ABI. For the short p
 |Imperative|`if`, `for`, `while`, mutable variables, step-by-step execution.|
 |Modular|`use`, `@private` and `@overwrite`.|
 |Structural|Custom `struct`s, no class inheritance.|
-|Functional|Pure functions with `@pure`, lambdas with closures. Pipes are planned.|
+|Functional|Pure functions with `@pure`, lambdas with closures, pipes with `|>`.|
 
 ## Data Types
 
@@ -132,6 +132,24 @@ The return type goes in square brackets, and the parameter type goes before its 
 |`== != > < >= <=`|Comparison of numbers and strings|
 |`and or !`|Logical operations|
 |`->`|Cast|
+|`|>`|Pipe: pass the left value as the first argument of the call on the right|
+
+`|>` binds looser than comparison and tighter than `and`. It groups from the left: `x |> f |> g` is `(x |> f) |> g`. The right side is a function name, a call, a lambda or a `func` value. A bare name is a call with one argument; a call keeps its own arguments after the piped value:
+
+```go
+[i32]add(i32: a, i32: b)
+|   return a + b
+
+[i32]twice(i32: x)
+|   return x * 2
+
+[i32]main()
+|   echo(cstr(3 |> add(4)))          // add(3, 4)
+|   echo(cstr(5 |> twice |> add(1))) // add(twice(5), 1)
+|   return 0
+```
+
+A chain can continue on the next line when that line starts with `|>`. Postfix `?` on the right applies after the call: `s |> parse.int32()?`. Methods stay on `.`: `user.describe()` is not `user |> describe`.
 
 ### Control Structures
 
@@ -208,6 +226,8 @@ A function can be passed by name to a parameter of type `func`. Together with ge
 ```
 
 A named function can only be passed as an argument. `push(a, x)` and `pop(a)` grow and shrink an array.
+
+Pipes call the same functions without nesting: `xs |> arrays.filter(isEven) |> arrays.mapped(twice)`.
 
 ### Array length and capacity
 

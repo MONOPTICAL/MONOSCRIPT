@@ -223,7 +223,7 @@ MONOSCRIPT is young and the syntax can still change. Here's where it stands:
 - [x] JIT and native executables
 - [ ] Standard library (mono)
 - [x] Lambdas with closures, enums, overloading, generic structs, namespaces
-- [ ] Pipes (`|>`)
+- [x] Pipes (`|>`)
 - [ ] Null safety
 - [ ] Embedding and sandboxing
 

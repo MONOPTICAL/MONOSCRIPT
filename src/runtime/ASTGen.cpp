@@ -1186,6 +1186,17 @@ void ASTGen::visit(BinaryOpNode& node) {
             {Arrays::emitValue(context, node.left, parameters[0].first), Arrays::emitValue(context, node.right, parameters[1].first)});
         return;
     }
+    if (node.op == "|>") { // x |> f: семантика уже собрала вызов f(x)
+        if (!node.pipe) {
+            result = nullptr;
+            return;
+        }
+        node.pipe->accept(*this);
+        result = getResult();
+        if (result && node.implicitCastTo)
+            result = TypeConversions::applyImplicitCast(context, result, node.implicitCastTo, "pipe", TypeConversions::isUnsignedNode(node.pipe));
+        return;
+    }
     // a + b + c + ...: одна склейка scat_n вместо цепочки scat с промежуточными строками
     if (node.op == "scat") {
         std::vector<ASTNode*> parts;

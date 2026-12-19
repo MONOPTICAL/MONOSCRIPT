@@ -12,6 +12,12 @@ bool isLiteralExpression(const std::shared_ptr<ASTNode>& node) {
 }
 
 void TypeSymbolVisitor::visit(BinaryOpNode& node) {
+    // Правая часть пайпа это функция, а не значение: sum нельзя обойти как переменную, sum(2) нельзя звать без x
+    if (node.op == "|>") {
+        lowerPipe(node);
+        return;
+    }
+
     node.left->accept(*this);
     node.right->accept(*this);
 
@@ -174,10 +180,79 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         finish();
         return;
     }
+}
 
-    // Синтаксис есть, а работы с ним пока нет
-    if (node.op == "|>")
-        LogError("Operator '" + node.op + "' is not implemented yet", node.right);
+// Последнее звено strings.trim или user.describe: туда подставляется вызов
+static std::shared_ptr<AccessExpression> lastAccessLink(const std::shared_ptr<AccessExpression>& access) {
+    auto last = access;
+    while (auto next = std::dynamic_pointer_cast<AccessExpression>(last->nextAccess)) last = next;
+    return last;
+}
+
+static std::shared_ptr<CallNode> pipeCall(const std::shared_ptr<ASTNode>& calleeValue, const std::shared_ptr<ASTNode>& argument) {
+    auto call = std::make_shared<CallNode>();
+    call->calleeValue = calleeValue;
+    call->arguments.push_back(argument);
+    call->line = calleeValue->line;
+    call->column = calleeValue->column;
+    return call;
+}
+
+void TypeSymbolVisitor::lowerPipe(BinaryOpNode& node) {
+    if (node.pipe) return;
+    if (!node.left || !node.right)
+        LogError("Pipe expects a value on the left and a function on the right", node.shared_from_this());
+
+    // x |> f()? : сначала вызвать f(x), потом развернуть result
+    std::shared_ptr<ASTNode> core = node.right;
+    std::vector<std::shared_ptr<UnaryOpNode>> unwraps;
+    while (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(core)) {
+        if (unary->op != "try") break;
+        unwraps.push_back(unary);
+        core = unary->operand;
+    }
+
+    std::shared_ptr<ASTNode> applied;
+    if (auto call = std::dynamic_pointer_cast<CallNode>(core)) {
+        call->arguments.insert(call->arguments.begin(), node.left);
+        applied = call;
+    } else if (auto id = std::dynamic_pointer_cast<IdentifierNode>(core)) {
+        auto call = std::make_shared<CallNode>(id->name, std::vector<std::shared_ptr<ASTNode>>{node.left});
+        call->line = id->line;
+        call->column = id->column;
+        applied = call;
+    } else if (std::dynamic_pointer_cast<LambdaNode>(core)) {
+        applied = pipeCall(core, node.left);
+    } else if (auto access = std::dynamic_pointer_cast<AccessExpression>(core)) {
+        auto last = lastAccessLink(access);
+        if (auto call = std::dynamic_pointer_cast<CallNode>(last->expression)) {
+            call->arguments.insert(call->arguments.begin(), node.left);
+            applied = access;
+        } else if (auto id = std::dynamic_pointer_cast<IdentifierNode>(last->expression)) {
+            auto call = std::make_shared<CallNode>(id->name, std::vector<std::shared_ptr<ASTNode>>{node.left});
+            call->line = id->line;
+            call->column = id->column;
+            last->expression = call;
+            if (last->baseName.empty()) last->baseName = id->name;
+            applied = access;
+        } else {
+            applied = pipeCall(core, node.left);
+        }
+    } else {
+        applied = pipeCall(core, node.left);
+    }
+
+    std::shared_ptr<ASTNode> lowered = applied;
+    for (auto it = unwraps.rbegin(); it != unwraps.rend(); ++it) {
+        (*it)->operand = lowered;
+        lowered = *it;
+    }
+
+    auto savedCast = node.implicitCastTo;
+    lowered->accept(*this);
+    node.pipe = lowered;
+    node.inferredType = lowered->inferredType;
+    node.implicitCastTo = savedCast ? savedCast : lowered->implicitCastTo;
 }
 
 void TypeSymbolVisitor::visit(UnaryOpNode& node) {

@@ -128,6 +128,21 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
         advance();
         return continueNode;
     }
+    // x |> f, "7" |> parse.int32, foo.bar() |> f: оператор целиком выражение. Присваивание само разберёт пайп справа
+    else if ([&] {
+        for (size_t i = static_cast<size_t>(tokenIndex); i < lines[lineIndex].size(); ++i)
+            if (lines[lineIndex][i].type == TokenType::PipeArrow) return true;
+        return false;
+    }())
+    {
+        if (currentToken.type == TokenType::Type) return parseAssignment(false);
+        if (currentToken.type == TokenType::Identifier && peek().type == TokenType::Operator
+            && (peek().value == "=" || peek().value == "^=" || isCompoundAssignment(peek().value)))
+            return parseAssignment(false);
+        if (currentToken.type == TokenType::Keyword && (currentToken.value == "const" || currentToken.value == "final"))
+            return parseAssignment(true);
+        return parseExpression();
+    }
     // Переменная с типом из namespace: Xyi.x p = Xyi.x()
     else if (currentToken.type == TokenType::Identifier && peek().type == TokenType::Dot
              && tokenIndex + 3 < lines[lineIndex].size()

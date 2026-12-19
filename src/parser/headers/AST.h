@@ -387,6 +387,7 @@ class BinaryOpNode : public ASTNode {
         std::shared_ptr<ASTNode> left;
         std::shared_ptr<ASTNode> right;
         std::shared_ptr<FunctionNode> overload; // Метод op_add левой структуры: кодген вызывает его вместо операции
+        std::shared_ptr<ASTNode> pipe; // x |> f: вызов, в который семантика подставила x первым аргументом
 
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);
