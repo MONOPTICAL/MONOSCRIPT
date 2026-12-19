@@ -17,6 +17,7 @@
 namespace lineedit {
 
 std::vector<std::string> words;
+std::vector<std::string> modules;
 
 // Слова из грамматики MONOSCRIPT-vscode (syntaxes/ms.tmLanguage.json)
 static const std::set<std::string> KEYWORDS = {"if", "else", "while", "for", "in", "return", "break", "continue", "and", "or", "not", "is",
@@ -26,7 +27,7 @@ static const std::set<std::string> TYPES = {"i1", "i8", "i16", "i32", "i64", "fl
     "array", "map", "func", "result"};
 static const std::set<std::string> BUILTINS = {"echo", "eecho", "print", "input", "scat", "substr", "strfind", "startsWith", "count",
     "isNumeric", "isSpace", "strim", "split", "reverse", "lower", "upper", "toInt", "toString_int", "toString_char", "toString_bool",
-    "toString_float", "toString_f64", "toString_long", "toArray", "toString_char_array", "gc_collect", "len", "push", "pop", "copy", "cstr",
+    "toString_float", "toString_f64", "toString_long", "toArray", "toString_char_array", "gc_collect", "len", "make", "capacity", "reserve", "resize", "copyInto", "push", "pop", "copy", "cstr",
     "del", "has", "ok", "err", "range", "sort", "indexOf", "mapped", "swapInArray"};
 
 static const char* const C_KEYWORD = "\033[38;5;141m";
@@ -241,22 +242,48 @@ void addHistory(const std::string& line) {
 
 // --- Tab ---
 
+// Строка импорта: `use ...` или `|> ...` в блоке use. Тут дополняются имена модулей с точками
+static bool importLine(const std::string& line) {
+    const size_t at = line.find_first_not_of(" \t");
+    if (at == std::string::npos) return false;
+    const std::string code = line.substr(at);
+    return code.rfind("|>", 0) == 0 || code.rfind("use ", 0) == 0;
+}
+
 static void complete(const std::string& prompt, std::string& line, size_t& cursor) {
+    const bool importing = importLine(line);
+    auto partOfName = [&](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || (importing && c == '.'); };
     size_t start = cursor;
-    while (start > 0 && (std::isalnum(static_cast<unsigned char>(line[start - 1])) || line[start - 1] == '_')) start--;
+    while (start > 0 && partOfName(line[start - 1])) start--;
     const std::string prefix = line.substr(start, cursor - start);
-    if (prefix.empty()) {
+    if (prefix.empty() && !importing) {
         line.insert(cursor, "    ");
         cursor += 4;
         return;
     }
 
     std::set<std::string> matches;
-    for (const auto* list : {&KEYWORDS, &TYPES, &BUILTINS, &CONSTANTS})
-        for (const auto& word : *list)
+    if (importing) {
+        // "bytes" тоже находит mono.core.bytes: полное имя помнить не нужно
+        for (const auto& name : modules)
+            if (name.rfind(prefix, 0) == 0) matches.insert(name);
+        if (matches.empty() && !prefix.empty())
+            for (const auto& name : modules) {
+                const size_t dot = name.rfind('.');
+                if (name.compare(dot + 1, prefix.size(), prefix) == 0) matches.insert(name);
+            }
+        if (matches.size() == 1 && matches.begin()->rfind(prefix, 0) != 0) {
+            line.replace(start, prefix.size(), *matches.begin());
+            cursor = start + matches.begin()->size();
+            return;
+        }
+    } else {
+        for (const auto* list : {&KEYWORDS, &TYPES, &BUILTINS, &CONSTANTS})
+            for (const auto& word : *list)
+                if (word.rfind(prefix, 0) == 0) matches.insert(word);
+        for (const auto& word : words)
             if (word.rfind(prefix, 0) == 0) matches.insert(word);
-    for (const auto& word : words)
-        if (word.rfind(prefix, 0) == 0) matches.insert(word);
+    }
     if (matches.empty()) return;
 
     // Общее начало всех вариантов

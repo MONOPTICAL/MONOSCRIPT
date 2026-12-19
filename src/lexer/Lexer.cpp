@@ -92,7 +92,8 @@ void Lexer::tokenize()
             TokenType type = IdentifyTokenType(y);
             TokenType keywordCheck;
 
-            if ((y == ' ' && y != '.') && (currentTokenType != TokenType::String)) // По какой то причине C++ перенаправляет . сюда 
+            // Закрываем предыдущий токен и перед пайпом без пробела: x|>f.
+            if (y == ' ' || type == TokenType::Pipe)
             {
                 if(currentTokenValue!="")
                 {
@@ -102,6 +103,7 @@ void Lexer::tokenize()
                     
                     resetValues();
                 }
+                if (type == TokenType::Pipe) addToken(type, "|");
                 continue;
             }
 
@@ -188,10 +190,8 @@ void Lexer::tokenize()
 
             if (type == TokenType::Operator && currentTokenType == TokenType::None)
             {
-                /*
-                TODO: Проверь що всё намана ёпт
-                */
-                if ( y == '>' && !currentTokens.empty() && currentTokens.back().type == TokenType::Pipe )
+                if (y == '>' && currentIndex > 0 && x[currentIndex - 1] == '|' &&
+                    !currentTokens.empty() && currentTokens.back().type == TokenType::Pipe)
                 {
                     currentTokenValue = "|>";
                     currentTokens.pop_back();
@@ -206,6 +206,13 @@ void Lexer::tokenize()
             }
             else if (type == TokenType::Operator && currentTokenType == TokenType::Operator)
             {
+                if (y == '>' && currentTokenValue == "!" && currentIndex >= 2 &&
+                    x[currentIndex - 2] == '|' && !currentTokens.empty() && currentTokens.back().type == TokenType::Pipe) {
+                    currentTokens.pop_back();
+                    addToken(TokenType::PipeArrow, "|!>");
+                    resetValues();
+                    continue;
+                }
                 currentTokenValue += y;
 
                 // Просто скипает */
@@ -300,6 +307,29 @@ void Lexer::tokenize()
 
     }
     removeEmpty();
+    // Select target branches before imports and template bodies are parsed.
+    std::vector<std::vector<Token>> selected;
+    std::vector<std::pair<size_t, bool>> branches;
+    for (auto& row : allTokens) {
+        size_t indent = 0;
+        while (indent < row.size() && row[indent].type == TokenType::Pipe) ++indent;
+        while (!branches.empty() && indent <= branches.back().first) branches.pop_back();
+        if (!branches.empty() && !branches.back().second) continue;
+        if (indent < row.size() && row[indent].value == "comptime") {
+            currentLine = row[indent].line;
+            if (row.size() != indent + 7 || row[indent+1].value != "if" ||
+                row[indent+2].value != "target" || row[indent+3].value != "." ||
+                row[indent+4].value != "os" || (row[indent+5].value != "==" && row[indent+5].value != "!=") ||
+                row[indent+6].type != TokenType::String)
+                fail("Expected comptime if target.os == a quoted platform", "");
+            bool matches = row.back().value == "\"" + targetOS + "\"";
+            branches.emplace_back(indent, matches == (row[indent+5].value == "=="));
+            continue;
+        }
+        row.erase(row.begin(), row.begin() + branches.size());
+        selected.push_back(std::move(row));
+    }
+    allTokens = std::move(selected);
 }
 
 const std::vector<std::vector<Token>> &Lexer::getTokens() const
@@ -330,6 +360,8 @@ void Lexer::addToken(TokenType type, const std::string &value)
         return;
     char first = trimmed[0]; if(first-0 < 33) return; // ёбанный компилятор сука
     //IC(trimmed);
+    if (type == TokenType::Type && trimmed == "usize") trimmed = sizeof(void*) == 8 ? "u64" : "u32";
+    if (type == TokenType::Type && trimmed == "isize") trimmed = sizeof(void*) == 8 ? "i64" : "i32";
     Token token = {type, trimmed, currentLine, currentIndex};
     currentTokens.push_back(token);
 }
@@ -380,7 +412,7 @@ TokenType Lexer::IsKeyword(const std::string &value) const
         "and", // Logical AND
         "or", // Logical OR
         "else",  // Else statement
-        "attempt", "panic",
+        "attempt", "panic", "finally",
         "namespace",
         "while",  // While loop
         "for",  // For loop
@@ -400,21 +432,21 @@ TokenType Lexer::IsKeyword(const std::string &value) const
         "private", // Private access modifier
         "this", // Class access
         "none", // None value
-        "defined" // Defined keyword
+        "defined", "late", "unset", "unsafe", "extern"
     }; 
 
     std::vector<std::string> builtinTypes = {
-        "i1", "i8", "i16","i32", "i64", "u8", "u16", "u32", "u64", "string", "void", "array", "map", "float", "f64", "char", "struct", "func"
+        "usize", "isize", "ptr", "i1", "i8", "i16","i32", "i64", "u8", "u16", "u32", "u64", "string", "void", "array", "map", "float", "f64", "char", "struct", "func"
     };
 
     std::vector<std::string> labels = {
-        "@strict",
+        "@effects", "@strict",
         "@pure",
         "@entry",
         "@public",
         "@private",
         "@test",
-        "@overwrite"
+        "@repr", "@overwrite"
     };
 
     std::string trimmedValue = ParsingFunctions::trim(value);

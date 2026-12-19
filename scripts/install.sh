@@ -80,6 +80,21 @@ tar -xzf "$tmp/$ASSET" -C "$tmp/unpacked"
 [ -x "$tmp/unpacked/bin/ms" ] || fail "$ASSET has no bin/ms"
 [ -d "$tmp/unpacked/lib/monoscript" ] || fail "$ASSET has no lib/monoscript"
 
+# Проверяем новый комплект до замены старого. В ранних релизах MONOSAFE ещё не было.
+candidate="$tmp/unpacked/bin/ms"
+"$candidate" --version >/dev/null || fail "cannot start ms. Check the package libraries and install Boehm GC (Debian/Ubuntu: libgc1, Fedora/Arch: gc)"
+help_text="$("$candidate" --help)" || fail "cannot read ms --help"
+case "$help_text" in
+    *--verify-strict*)
+        printf '[i32]main()\n|   ensures result == 0\n|   return 0\n' > "$tmp/check.ms"
+        if ! "$candidate" --verify-strict "$tmp/check.ms" >"$tmp/check.log" 2>&1; then
+            cat "$tmp/check.log" >&2
+            fail "MONOSAFE self-test failed, keeping the current installation"
+        fi
+        say "MONOSAFE self-test passed"
+        ;;
+esac
+
 mkdir -p "$PREFIX/bin" "$PREFIX/lib" 2>/dev/null || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
 [ -w "$PREFIX/bin" ] && [ -w "$PREFIX/lib" ] || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
 

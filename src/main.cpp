@@ -1,4 +1,5 @@
 #include "CLI/headers/cli.h"
+#include "lexer/headers/Lexer.h"
 #include "CLI/headers/ast_tools.h"
 #include "CLI/headers/runner.h"
 #include "CLI/headers/symantic.h"
@@ -13,6 +14,8 @@
 #include <iostream>
 #include <chrono>
 #include <filesystem>
+
+void verifyContracts(const ProgramNode& program, const CLIOptions& options);
 
 int main(int argc, char* argv[]) {
     // Сборщик мусора запускается первым, до любого выделения памяти программой
@@ -32,8 +35,17 @@ int main(int argc, char* argv[]) {
         CLIOptions options = parseArgs(argc, argv);
         setProgramArguments(options.inputFile, options.programArgs);
         CodeGenContext::TestMode = options.testMode;
+        if (!options.target.empty()) Lexer::targetOS = options.target;
+        // Пока --target только проверяет: рантайм и сборщик мусора собраны под хост
+        if (Lexer::targetOS != Lexer::hostOS() && (options.runJIT || options.compileExecutable || options.runTests)) {
+            std::cerr << "Error: --target " << Lexer::targetOS << " only checks the program on " << Lexer::hostOS()
+                      << "; running and building for another OS is not supported yet." << std::endl;
+            return 1;
+        }
 
         // Тесты фронтенда
+        if (options.verify && (options.runTests || (options.inputFile.empty() && ui::isTerminal(stdin))))
+            ErrorEngine::getInstance().fail({.message = "--verify expects a program file or piped source"});
         if (options.runTests) {
             std::string self = loader::getExecutableDir() + "/" + std::filesystem::path(argv[0]).filename().string();
             return runFrontendTests({self, "--check-file"}, {self, "run"}, loader::findTestsPath(), options.verbose, options.inputFile);
@@ -46,7 +58,7 @@ int main(int argc, char* argv[]) {
 
         // Сколько всего стадий, зависит от режима: см. вызовы ui::stage
         const int stageCount = options.runJIT ? 8 : options.compileExecutable ? 9 : 5;
-        ui::pipelineBegin(stageCount, options.compileExecutable);
+        ui::pipelineBegin(stageCount + (options.verify ? 3 : 0), options.compileExecutable);
         if (options.showTimings) ui::printTimingsAtExit();
 
         // Чтение кода
@@ -59,7 +71,8 @@ int main(int argc, char* argv[]) {
         auto combinedAST = parseAndLinkModules(tokens, options.inputFile, options.showAST);
 
         // Семантический анализ
-        combinedAST = symanticParseModule(combinedAST, options.showSymantic);
+        combinedAST = symanticParseModule(combinedAST, options.showSymantic, options);
+        if (options.verify) verifyContracts(*combinedAST, options);
         
         // Выполнение только если указан флаг --run или run
         if (options.runJIT) {
@@ -82,6 +95,7 @@ int main(int argc, char* argv[]) {
         
         ui::pipelineStop();
 
+        if (options.effectsJson || options.effects || options.fixEffects) return 0;
         // Если --run не указан, просто завершаем работу после анализа
         std::cout << ui::style(stdout, ui::ACCENT) << "Analysis finished." << ui::style(stdout, ui::RESET)
                   << " Use run to execute the program." << std::endl;

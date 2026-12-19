@@ -8,6 +8,7 @@
 #include "../../loader/headers/loader.h"
 #include "../../includes/ic.hpp"
 #include "Register.h"
+#include "Effects.h"
 #include "BuiltIn.h"
 #include <fstream>
 #include <string>
@@ -22,6 +23,7 @@ struct Context {
     std::string currentFunctionName;
     std::string currentNamespace;
     std::shared_ptr<TypeNode> returnType;
+    int unsafeDepth = 0;
     int resultHandlerDepth = 0;
     bool returnedValue = false;
     bool isStruct = false; // Контекст полей структуры
@@ -42,6 +44,9 @@ inline bool isFloatType(const std::string& type) {
 class TypeSymbolVisitor : public ASTNodeVisitor {
 
 private:
+    EffectAnalysis analysis;
+    bool borrowedReference(const std::shared_ptr<ASTNode>& expr, bool shallowCopy, bool globals);
+    void trackMutation(ASTNode&, const std::shared_ptr<ASTNode>&);
     std::unique_ptr<ErrorEngine>                                    errorEngine;
 
     std::vector<Context>                                            contexts;
@@ -99,7 +104,7 @@ private:
     void                                                            collectDeclarations(ProgramNode& node);
 
     // В @pure нельзя завести новую ссылку на объект, который передали снаружи
-    void                                                            checkPureAlias(const std::shared_ptr<ASTNode>& expr);
+    void                                                            checkPureAlias(const std::shared_ptr<ASTNode>& expr, bool shallowCopy = false);
     // В @pure локальная func получает только лямбду (она тоже @pure), func-параметр или @pure функцию: тогда её вызов чистый
     void                                                            checkPureFuncSource(const std::shared_ptr<ASTNode>& expr, const std::string& name);
 
@@ -208,6 +213,7 @@ private:
     std::shared_ptr<TypeNode>                                       infer_collection_type_revised(std::shared_ptr<BlockNode> block);
 
 public:
+    EffectAnalysis& effectsAnalysis() { return analysis; }
                                                                     TypeSymbolVisitor()
                                                                     {
                                                                         // Инициализация контекста
@@ -260,8 +266,10 @@ public:
     void                                                            visit(ForNode& node) override;
     void                                                            visit(WhileNode& node) override;
     void                                                            visit(ReturnNode& node) override;
+    bool checkFFI(CallNode& node);
     void                                                            visit(CallNode& node) override;
     void                                                            visit(BinaryOpNode& node) override;
+    void                                                            lowerPipe(BinaryOpNode& node); // x |> f(...) -> f(x, ...)
     void                                                            visit(UnaryOpNode& node) override;
     void                                                            visit(IdentifierNode& node) override;
     void                                                            visit(NumberNode& node) override;

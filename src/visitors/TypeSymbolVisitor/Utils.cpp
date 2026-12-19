@@ -88,6 +88,9 @@ std::string TypeSymbolVisitor::autoHint(const std::string& message) {
 }
 
 std::string TypeSymbolVisitor::hintVariable(const std::string& name) {
+    // Глобальная есть, но скрыта: @pure и контракты видят только скалярные константы и строки
+    if (checkLabels("@pure") && contexts[0].variables.contains(name))
+        return "@pure functions and contracts can read only global constants of scalar types and strings";
     std::vector<std::string> names;
     for (const auto& [variable, node] : contexts.back().variables) names.push_back(variable);
     const std::string close = closestName(name, names);
@@ -107,7 +110,7 @@ std::string TypeSymbolVisitor::hintFunction(const std::string& name) {
     for (const auto& [function, node] : contexts.back().functions) add(function);
     for (const auto& [function, node] : declaredFunctions) add(function);
     for (const auto& [function, nodes] : registry.builtinFunctions) add(function);
-    for (const char* builtin : {"echo", "len", "push", "pop", "has", "del", "copy", "cstr", "range", "spawn", "wait", "send", "recv", "close", "chan", "typeof"})
+    for (const char* builtin : {"echo", "len", "make", "capacity", "reserve", "resize", "copyInto", "push", "pop", "has", "del", "copy", "cstr", "range", "spawn", "wait", "send", "recv", "close", "chan", "typeof"})
         names.push_back(builtin);
     for (const auto& full : namespaced)
         if (full.substr(full.rfind('.') + 1) == name) return "it is in a namespace: call it as " + full + "(...)";
@@ -289,6 +292,12 @@ void TypeSymbolVisitor::castAllNumbersToType(const std::shared_ptr<ASTNode>& nod
             unary->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
         return;
     }
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && (bin->op == "|>" || bin->op == "ptrdiff")) {
+        if (!bin->implicitCastTo && bin->inferredType && bin->inferredType->toString() != targetType &&
+            getTypeRank(bin->inferredType->toString()) > 0)
+            bin->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
+        return;
+    }
     if (auto num = std::dynamic_pointer_cast<NumberNode>(node)) {
         if (num->isCharLiteral) return;
         std::string fromType = num->inferredType ? num->inferredType->toString() : (num->type ? num->type->toString() : "");
@@ -368,6 +377,12 @@ void TypeSymbolVisitor::castAndValidate(const std::shared_ptr<ASTNode>& node, co
             unary->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
         return;
     }
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && (bin->op == "|>" || bin->op == "ptrdiff")) {
+        if (!bin->implicitCastTo && bin->inferredType && bin->inferredType->toString() != targetType &&
+            getTypeRank(bin->inferredType->toString()) > 0)
+            bin->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
+        return;
+    }
     if (auto number = std::dynamic_pointer_cast<FloatNumberNode>(node)) {
         if (isFloatType(targetType)) number->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
         return;
@@ -424,6 +439,13 @@ std::string TypeSymbolVisitor::resolveExprType(const std::shared_ptr<ASTNode>& n
     if (std::dynamic_pointer_cast<FloatNumberNode>(node)) return "float";
 
     if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node)) {
+        if (bin->op == "|>" || bin->op == "ptrdiff") {
+            if (!bin->inferredType) {
+                LogError("Cannot infer expression type", node);
+                return "";
+            }
+            return bin->inferredType->toString();
+        }
         if (bin->overload) return bin->overload->returnType->toString();
         if (isBooleanOperator(bin->op)) return "i1";
         if (bin->op == "scat") return "string";
@@ -496,6 +518,8 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
         return;
 
     const std::string sourceType = resolveExprType(node);
+    if (targetType.starts_with("ptr<") && (sourceType == "null" ||
+        (targetType == "ptr<void>" && sourceType.starts_with("ptr<")))) return;
     const int targetRank = getTypeRank(targetType);
     auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node);
 
@@ -530,7 +554,7 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
     if (targetRank == 0) return; // Строки и коллекции приводить не к чему
 
     // Явный каст: операнды приводим друг к другу, сам каст оставляем
-    if (node->implicitCastTo && bin && !(bin->op == "and" || bin->op == "or")) {
+    if (node->implicitCastTo && bin && bin->op != "|>" && !(bin->op == "and" || bin->op == "or")) {
         auto cast = node->implicitCastTo;
         auto inferred = node->inferredType;
 
@@ -572,6 +596,11 @@ void TypeSymbolVisitor::findMaxRank(const std::shared_ptr<ASTNode>& node, int& m
     if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node); unary && unary->op == "try") {
         auto type = unary->implicitCastTo ? unary->implicitCastTo : unary->inferredType;
         maxRank = std::max(maxRank, getTypeRank(type->toString()));
+        return;
+    }
+    if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && (bin->op == "|>" || bin->op == "ptrdiff")) {
+        auto type = bin->implicitCastTo ? bin->implicitCastTo : bin->inferredType;
+        if (type) maxRank = std::max(maxRank, getTypeRank(type->toString()));
         return;
     }
     if (auto num = std::dynamic_pointer_cast<NumberNode>(node)) {

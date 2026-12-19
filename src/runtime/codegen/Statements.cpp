@@ -20,14 +20,14 @@ namespace Statements {
         
         // В void-функции return без значения: выражение там это NullNode
         if (context.Builder.GetInsertBlock()->getParent()->getReturnType()->isVoidTy()) {
-            return context.Builder.CreateRetVoid();
+            return context.emitReturn();
         }
 
         if (!result) {
             {
                 codeGen.LogWarning("Не удалось сгенерировать значение для return");
                 llvm::Value* null = context.getNullValue();
-                return context.Builder.CreateRet(null);
+                return context.emitReturn(null);
             }
         } else {
             // Переменную загружаем, а ссылка на объект в куче останется как есть
@@ -36,7 +36,7 @@ namespace Statements {
             result = TypeConversions::convertNodeValue(context, result,
                      context.Builder.GetInsertBlock()->getParent()->getReturnType(), node.expression, context.CurrentReturnType);
             
-            return context.Builder.CreateRet(result);
+            return context.emitReturn(result);
         }
     }
 }

@@ -31,8 +31,9 @@ llvm::Function* CodeGenContext::getOrDeclareFunction(const std::string& name, ll
     llvm::Function* func = TheModule->getFunction(name); // Получаем функцию с модуля
     if (!func) // Проверяем существует ли уже эта самая функция
     { // Если функция не найдена в модуле, создаём её 
-        const bool checked = name == "ms_panic_index" || name == "ms_panic_result" ||
-            name == "ms_str_at" || name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next" || name == "scat_n" ||
+        const bool checked = name == "ms_array_ensure" || name == "ms_array_make" || name == "ms_array_resize" ||
+            name == "ms_panic_index" || name == "ms_panic_result" ||
+            name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next" || name == "scat_n" ||
             name == "ms_chan_new" || name == "ms_chan_send" || name == "ms_chan_recv" || name == "ms_chan_close";
             
         // Если функция является одной из проверяемых, добавляем дополнительный аргумент для контекста паники
@@ -146,7 +147,7 @@ llvm::Value* CodeGenContext::createArray(llvm::Type* elementType, llvm::Value* s
 
     // Маленький массив одним блоком: данные сразу за заголовком, data указывает внутрь блока.
     // Пустой [] получает место под первые элементы (до 16 байт), литерал — ровно под свои.
-    // Вырастет — ms_array_reserve переселит данные в отдельный блок, как раньше.
+    // Вырастет — ms_array_ensure переселит данные в отдельный блок, как раньше.
     // Большие литералы без ссылок остаются отдельным atomic-блоком: сборщику незачем их просматривать
     constexpr uint64_t INLINE_EMPTY_BYTES = 16;
     constexpr uint64_t INLINE_LITERAL_BYTES = 64;
@@ -196,46 +197,41 @@ llvm::Value* CodeGenContext::getArrayLength(llvm::Value* array) {
     return Builder.CreateLoad(llvm::Type::getInt32Ty(TheContext), field, "array_len");
 }
 
-llvm::Value* CodeGenContext::getArrayElementPtr(llvm::Value* array, llvm::Type* elementType, llvm::Value* index, int line) {
-    llvm::Type* i64Type = llvm::Type::getInt64Ty(TheContext); // Получаем тип i64, чтобы не вызывать llvm::Type::getInt64Ty каждый раз
-    llvm::Type* i32Type = llvm::Type::getInt32Ty(TheContext); // Тут одно и тоже только теперь для i32
+// Для массивов и строк индекс уже расширен до i64, длина в языке имеет тип i32.
+// Беззнаковое сравнение отсекает и отрицательные индексы.
+void CodeGenContext::checkIndex(llvm::Value* wideIndex, llvm::Value* length, int line) {
+    auto* function = Builder.GetInsertBlock()->getParent();
+    auto* failBlock = llvm::BasicBlock::Create(TheContext, "bounds.fail", function);
+    auto* okBlock = llvm::BasicBlock::Create(TheContext, "bounds.ok", function);
+    auto* limit = Builder.CreateZExt(length, Builder.getInt64Ty());
+    Builder.CreateCondBr(Builder.CreateICmpUGE(wideIndex, limit), failBlock, okBlock);
 
-    // Если индекс у нас i1(0 и 1 в семантике получают i1, почему? потому что проект мой и я делаю чё хочу блять)
-    // То расширяем его в i64, чтобы корректно сравнивать с длиной массива, а если нет то всё равно расширяем в i64 просто методы разные для этих операций.
-    llvm::Value* wideIndex = index->getType()->isIntegerTy(1)
-        ? Builder.CreateZExt(index, i64Type, "index")
-        : Builder.CreateSExt(index, i64Type, "index");
-
-    // Получаем длину массива, благо это не проблема, просто берём size из {ptr, i32, i32}(data,size,capacity)
-    llvm::Value* length = getArrayLength(array); // Метод getArrayLength сверху этого если чё
-
-    llvm::Function* function = Builder.GetInsertBlock()->getParent(); // Получаем текущую функцию, чтобы в правильный блок поставить а не хуй пойми куда
-
-    // А теперь наш любимый error-handling
-    // Как ещё дохуя других действий мы можем получить по еблу от компилятора, например тот же OUT_OF_RANGE
-    // Так чтобы такие вещи ловить мы делаем два блока, bounds.fail и bounds.ok, и в зависимости от условия переходим в один из них
-    llvm::BasicBlock* failBlock = llvm::BasicBlock::Create(TheContext, "bounds.fail", function);
-    llvm::BasicBlock* okBlock = llvm::BasicBlock::Create(TheContext, "bounds.ok", function);
-
-    Builder.CreateCondBr(Builder.CreateICmpUGE(wideIndex, Builder.CreateZExt(length, i64Type)), failBlock, okBlock);
-    // Теперь чтобы понять пошло ли у нас всё по пизде мы сравниваем индекс с длиной массива оператором чтобы понять является ли индекс больше или равен размеру
-    // Если индекс больше или равен длине массива, то переходим в failBlock, а если нет то тогда заебись и мы переходим в okBlock
-    // okBlock теперь является блоком в котором мы продолжаем все дальнейшие действия в функции до пока не перейдём в другой блок или не завершится функция
-
-    // Ну а теперь надо этот failBlock чем-то заполнить, в нём особо нихуя и нет кроме вызова ms_panic_index который прописан в rt.d
     Builder.SetInsertPoint(failBlock);
-
-    // Создаём или получаем объявление функции ms_panic_index(long index, int length, int line, MsPanicContext* panic) 
-    llvm::Function* panic = getOrDeclareFunction("ms_panic_index",
-        llvm::FunctionType::get(llvm::Type::getVoidTy(TheContext), {i64Type, i32Type, i32Type}, false));
-
-    // Вызываем чисто эту самую функцию 
+    auto* panic = getOrDeclareFunction("ms_panic_index", llvm::FunctionType::get(Builder.getVoidTy(),
+        {Builder.getInt64Ty(), Builder.getInt32Ty(), Builder.getInt32Ty()}, false));
     Builder.CreateCall(panic, {wideIndex, length, Builder.getInt32(sourceLine(line)), PanicContext});
-    propagatePanic(); // И также как и для любого другого call'а, мы должны обработать панику после вызова функции
-    
-    // Потом переходим в okBlock
-    Builder.SetInsertPoint(okBlock); 
+    propagatePanic();
+    Builder.SetInsertPoint(okBlock);
+}
+
+llvm::Value* CodeGenContext::getArrayElementPtr(llvm::Value* array, llvm::Type* elementType, llvm::Value* index, int line) {
+    auto* wideIndex = index->getType()->isIntegerTy(1)
+        ? Builder.CreateZExt(index, Builder.getInt64Ty(), "index")
+        : Builder.CreateSExt(index, Builder.getInt64Ty(), "index");
+    checkIndex(wideIndex, getArrayLength(array), line);
     return Builder.CreateGEP(elementType, getArrayData(array), wideIndex, "element_ptr");
+}
+
+llvm::Value* CodeGenContext::getStringLength(llvm::Value* text) {
+    // createString и newString возвращают адрес первого байта сразу после заголовка u64.
+    auto* header = Builder.CreateConstGEP1_64(Builder.getInt64Ty(), text, -1, "string.header");
+    auto* length = Builder.CreateLoad(Builder.getInt64Ty(), header, "string.bytes");
+    return Builder.CreateTrunc(length, Builder.getInt32Ty(), "string.length");
+}
+
+llvm::Value* CodeGenContext::getStringElementPtr(llvm::Value* text, llvm::Value* wideIndex, int line) {
+    checkIndex(wideIndex, getStringLength(text), line);
+    return Builder.CreateGEP(Builder.getInt8Ty(), text, wideIndex, "char_ptr");
 }
 
 // Вызывает панику
@@ -265,7 +261,15 @@ llvm::StructType* CodeGenContext::getPanicStruct() {
     return llvm::StructType::get(TheContext, {Builder.getInt8Ty(), Builder.getInt32Ty(), Builder.getPtrTy(), Builder.getPtrTy()});
 }
 
-// Наполняет вертку panic.propagate которая обрабатывает что делать с истерикой
+llvm::Value* CodeGenContext::emitReturn(llvm::Value* value) {
+    if (pendingReturn.block) {
+        if (value) Builder.CreateStore(value, pendingReturn.slot);
+        return Builder.CreateBr(pendingReturn.block);
+    }
+    if (value) return Builder.CreateRet(value);
+    return Builder.CreateRetVoid();
+}
+
 void CodeGenContext::propagatePanic() {
     if (!PanicHandlers.empty()) { // attempt создаёт panic handler и если он есть значит вызов был внутри attempt
         Builder.CreateBr(PanicHandlers.back()); // Переходим в panic info

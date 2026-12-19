@@ -1,10 +1,11 @@
 #include "headers/Parser.h"
+#include "headers/EffectNames.h"
 #include "../visitors/headers/TomlType.h"
 /*
 Ну а тут уже парсеры для всех действий в языке
 */
 
-std::shared_ptr<FunctionNode> Parser::parseFunction()
+std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLibrary)
 {
     /*
     Function declaration:
@@ -50,14 +51,50 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
     {
         advance(); // Переходим к следующему токену
         std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters; // Вектор параметров функции
+        using Effects = std::set<std::string>;
+        std::map<std::string, Effects> bounds;
+        Effects pureCallbacks, callbacks;
+        auto parseEffects = [&](bool allowParameters) {
+            Effects names;
+            consume(TokenType::LeftParen, "Expected '(' after @effects");
+            if (!check(TokenType::RightParen)) do {
+                if (isEndOfLine() || !check(TokenType::Identifier))
+                    throwError("Expected effect name");
+                std::string name = current().value;
+                advance();
+                if (match(TokenType::Dot)) {
+                    if (isEndOfLine()) throwError("Expected effect after '.'");
+                    name += "." + current().value;
+                    advance();
+                }
+                Effects expanded;
+                if (name.ends_with(".*")) {
+                    for (auto& e : effectNames)
+                        if (e.starts_with(name.substr(0, name.size()-1))) expanded.insert(e);
+                } else if (effectNames.contains(name)) expanded.insert(name);
+                else if (allowParameters && callbacks.contains(name)) expanded.insert("$" + name);
+                if (expanded.empty()) throwError("Unknown effect '" + name + "'");
+                for (auto& e : expanded)
+                    if (!names.insert(e).second) throwError("Duplicate effect '" + e + "'");
+            } while (match(TokenType::Comma));
+            consume(TokenType::RightParen, "Expected ')' after effects");
+            return names;
+        };
         int lambdaCounter = 0; // Счётчик лямбд
 
         if (!check(TokenType::RightParen)) // Если следующий токен - это не правая скобка, то это функция с параметрами
         {
             do
             {
+                bool pure = check(TokenType::Label) && current().value == "@pure";
+                bool bounded = check(TokenType::Label) && current().value == "@effects";
+                if (pure || bounded) advance();
+                Effects bound;
+                if (bounded) bound = parseEffects(false);
                 std::shared_ptr<TypeNode> paramType = getFullType(); // Получаем полный тип параметра функции
                 consume(TokenType::Colon, "Expected ':' after parameter type"); // Проверяем наличие двоеточия после типа параметра функции
+                if (!foreignLibrary.empty() && paramType->toString() == "cstr")
+                    paramType = std::make_shared<SimpleTypeNode>("string");
                 if (paramType->toString() == "func") // Если тип параметра не определён, выбрасываем исключение
                 {
                     /*
@@ -106,24 +143,54 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
 
                     parameters.push_back({paramType, paramName}); // Добавляем параметр в вектор параметров функции
                 }
-            } while (match(TokenType::Comma)); // Пока следующий токен - это запятая, продолжаем добавлять параметры функции
+                const auto& [type, name] = parameters.back();
+                if (type->toString().starts_with("func<")) {
+                    if (pure) pureCallbacks.insert(name);
+                    if (bounded || pure) bounds[name] = bound;
+                    else callbacks.insert(name);
+                } else if (bounded || pure) throwError("Effect bound requires a func parameter");
+            } while (match(TokenType::Comma));
         }
 
         consume(TokenType::RightParen, "Expected ')' after function parameters"); // Проверяем наличие правой скобки после параметров функции
         
+        Effects declared;
+        bool annotated = false;
         std::vector<std::string> labels; // Вектор меток функции
         while (check(TokenType::Label))
         {
             std::string label = current().value;
             consume(TokenType::Label, "Expected label"); // Проверяем наличие метки функции
 
+            if (label == "@effects") {
+                if (annotated) throwError("Duplicate @effects declaration");
+                annotated = true;
+                declared = parseEffects(true);
+            }
+            if (!foreignLibrary.empty() && label != "@effects" && label != "@pure")
+                throwError("Only @pure and @effects are allowed on an extern declaration");
             labels.push_back(label);
         }
-        
+        if (!foreignLibrary.empty()) {
+            if (functionName == "main" || functionName.starts_with("ms_") || functionName.starts_with("__ms_"))
+                throwError("Reserved runtime symbol in extern declaration");
+            if (!typeParameters.empty() || !isEndOfLine()) throwError("Expected a plain C signature without a body");
+            auto fn = std::make_shared<FunctionNode>(functionName, "", returnType, parameters, labels, nullptr);
+            fn->effectsDeclared = annotated;
+            fn->declaredEffects = std::move(declared);
+            if (annotated && std::find(labels.begin(),labels.end(),"@pure") != labels.end())
+                throwError("Use either @pure or @effects on an extern declaration");
+            fn->library = isLibrary();
+            fn->foreignLibrary = foreignLibrary;
+            fn->foreignSymbol = functionName;
+            fn->line = line; fn->column = token;
+            return fn;
+        }
         int expectedIndent = getIndentLevel(lines[lineIndex]) + 1; // Уровень отступа для блока if
         
 
-        std::shared_ptr<BlockNode> body = nullptr; 
+        FunctionContracts contracts;
+        std::shared_ptr<BlockNode> body = nullptr;
         
         {
             const int declIndent = getIndentLevel(lines[lineIndex]);
@@ -136,7 +203,24 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
 
             if (getIndentLevel(lines[lineIndex]) == expectedIndent)
             {
+                while (!isEndOfFile() && getIndentLevel(lines[lineIndex]) == expectedIndent) {
+                    tokenIndex = expectedIndent;
+                    if (!check(TokenType::Identifier) || (current().value != "requires" && current().value != "ensures"))
+                        break;
+                    inPostcondition = advance().value == "ensures";
+                    if (!inPostcondition && !contracts.post.empty())
+                        throwError("requires must precede ensures");
+                    if (isEndOfLine()) throwError("Expected a contract expression");
+                    activeContract = &contracts;
+                    auto condition = parseExpression();
+                    activeContract = nullptr;
+                    if (!condition || !isEndOfLine()) throwError("Expected a contract expression");
+                    (inPostcondition ? contracts.post : contracts.pre).push_back(condition);
+                    nextLine();
+                }
                 body = parseBlock(expectedIndent);
+                if (body->statements.empty() && (!contracts.pre.empty() || !contracts.post.empty()))
+                    throwError("Expected a function body after contracts");
                 lineIndex--; 
             }
             else
@@ -147,6 +231,11 @@ std::shared_ptr<FunctionNode> Parser::parseFunction()
 
         auto func = std::make_shared<FunctionNode>(functionName, association, returnType, parameters, labels, body); // Создаём узел функции
         func->line = line; func->column = token; // Устанавливаем строку и колонку для узла
+        func->effectsDeclared = annotated;
+        func->declaredEffects = std::move(declared);
+        func->callbackBounds = std::move(bounds);
+        func->pureCallbacks = std::move(pureCallbacks);
+        func->contracts = std::move(contracts);
         func->library = isLibrary();
 
         // При разборе копии подстановка уже сделана, это обычная функция
@@ -219,7 +308,7 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
     if(check(TokenType::Type))
     {
         std::string typeName = current().value; // Сохраняем имя типа
-        if(typeName != "array" && typeName != "func" && typeName != "string" && typeName != "struct" && typeName != "map" && typeName != "void")
+        if(typeName != "ptr" && typeName != "array" && typeName != "func" && typeName != "string" && typeName != "struct" && typeName != "map" && typeName != "void")
         {
             advance(); // Переходим к следующему токену
         }
@@ -251,7 +340,8 @@ std::shared_ptr<ASTNode> Parser::parseIf()
             if (isEndOfLine()) throwError("Expected a statement after ':'");
             if (check(TokenType::LeftBracket) || (check(TokenType::Keyword) &&
                 current().value != "return" && current().value != "break" &&
-                current().value != "continue" && current().value != "const" && current().value != "final"))
+                current().value != "continue" && current().value != "unset" && current().value != "const" && current().value != "final" &&
+                !(current().value == "panic" && peek().type == TokenType::LeftParen)))
                 throwError("Inline if/else requires a single simple statement");
             auto body = std::make_shared<BlockNode>();
             body->line = lineIndex; body->column = tokenIndex;
@@ -466,7 +556,7 @@ std::shared_ptr<ASTNode> Parser::parseAssignment(bool isConst)
         advance();                                                 // Переходим к следующему токену
     }
 
-    if(current().type == TokenType::Type && (current().value != "array" && current().value != "map" && current().value != "func"))                       // Проверяем наличие типа
+    if(current().type == TokenType::Type && (current().value != "ptr" && current().value != "array" && current().value != "map" && current().value != "func"))                       // Проверяем наличие типа
     {
         type = std::make_shared<SimpleTypeNode>(current().value); // Сохраняем тип переменной   
         type->line = lineIndex; type->column = tokenIndex; // Устанавливаем строку и колонку для узла
@@ -714,6 +804,7 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
     std::string name = current().value; // Сохраняем имя структуры
     consume(TokenType::Identifier, "Expected identifier"); // Проверяем наличие идентификатора структуры
 
+    if (current().value == "@repr") return parseCStruct(name);
     // Шаблон: [struct]Stack<T>
     std::vector<std::string> typeParameters;
     if (check(TokenType::Operator) && current().value == "<") {
@@ -782,8 +873,11 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
         structNode->typeParameters = typeParameters;
         auto source = sharedLines;
         const std::string module = moduleName;
-        structNode->instantiate = [source, module, line, token](const std::map<std::string, std::string>& types) {
-            Parser copy(*source, module);
+        const bool isForeign = foreign;
+        const std::string path = sourcePath;
+        structNode->instantiate = [source, module, line, token, isForeign, path](const std::map<std::string, std::string>& types) {
+            Parser copy(*source, module, line, isForeign);
+            copy.sourcePath = path;
             copy.typeSubstitution = types;
             copy.lineIndex = line;
             copy.tokenIndex = token;
@@ -796,17 +890,16 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
 std::shared_ptr<ASTNode> Parser::parseUse()
 {
     std::map<std::vector<std::string>, std::string> paths;
-    std::string alias;
     int line = lineIndex; int token = tokenIndex; // Запоминаем строку и токен
-    std::vector<std::string> path;
 
     consume(TokenType::Keyword, "Expected 'use' keyword"); // Проверяем наличие ключевого слова use
-    nextLine();
 
-    while (!isEndOfFile() && check(TokenType::PipeArrow))
-    {
-        consume(TokenType::PipeArrow, "Expected '|>' at start of import entry");
-    
+    // Один импорт: mono.core.math, mono.core.math -> sqrt, mono.core.math -> pow : power.
+    // inlineForm: запись в строке use, там импорты разделяет запятая
+    const auto parseEntry = [&](bool inlineForm) {
+        std::vector<std::string> path;
+        std::string alias;
+        const auto endsEntry = [&]() { return current().value.empty() || (inlineForm && check(TokenType::Comma)); };
         do {
             path.push_back(current().value);
             consume(TokenType::Identifier, "Expected identifier in import path");
@@ -815,27 +908,45 @@ std::shared_ptr<ASTNode> Parser::parseUse()
                 path.back() += "." + current().value;
                 consume(TokenType::Identifier, "Expected identifier after '.' in module name");
             }
-            if (!current().value.empty() && !(check(TokenType::Arrow) || check(TokenType::Colon)))
-                throwError("Import path must be a single word without spaces");
+            if (!endsEntry() && !(check(TokenType::Arrow) || check(TokenType::Colon)))
+                throwError(inlineForm ? "Imports in one line are separated by ','" : "Import path must be a single word without spaces");
         } while (match(TokenType::Arrow));
-    
+
+        if (check(TokenType::Colon) && path.size() == 1)
+            // Семантика переименовывает только одну функцию: alias модуля молча терялся бы
+            throwError("An alias renames one imported function, for example: use " + path[0] + " -> name : other. "
+                       "A whole module keeps its own name");
         if (match(TokenType::Colon)) {
             alias = current().value;
             consume(TokenType::Identifier, "Expected alias name after ':'");
-            if (!current().value.empty())
+            if (!endsEntry())
                 throwError("Alias must be a single word without spaces");
         }
-    
-        paths.insert({path, alias}); // Добавляем путь в мапу
-        path.clear(); // Очищаем путь для следующего импорта
-        alias.clear(); // Очищаем алиас для следующего импорта
+        paths.insert({path, alias});
+    };
 
-        // Только если не конец файла — переходи к следующей строке
-        if (!isEndOfFile())
-            nextLine();
+    // use mono.core.strings, mono.core.math -> sqrt
+    if (!isEndOfLine()) {
+        do parseEntry(true);
+        while (match(TokenType::Comma));
+        if (!isEndOfLine())
+            throwError("Expected ',' or end of line after import");
     }
 
-    lineIndex--; // Без этого он скипает 2 линии а не одну
+    // use
+    // |> mono.core.strings
+    // Разбор заканчивается в конце последней строки импорта, дальше строку переключает parse()
+    const auto importOnNextLine = [&]() {
+        const size_t next = static_cast<size_t>(lineIndex) + 1;
+        return next < lines.size() && !lines[next].empty() && lines[next][0].type == TokenType::PipeArrow && lines[next][0].value == "|>";
+    };
+    while (importOnNextLine())
+    {
+        nextLine();
+        consume(TokenType::PipeArrow, "Expected '|>' at start of import entry");
+        parseEntry(false);
+    }
+
     auto importNode = std::make_shared<ImportNode>(paths);
     importNode->line = line; importNode->column = token; // Устанавливаем строку и колонку для узла
     return importNode; // Возвращаем узел импорта
@@ -848,7 +959,7 @@ std::shared_ptr<BlockNode> Parser::parseInlineHandler() {
         if (isEndOfLine()) throwError("Expected statement in local error handler");
         if (check(TokenType::LeftBracket) || (check(TokenType::Keyword) &&
             current().value != "return" && current().value != "break" &&
-            current().value != "continue" && current().value != "const" && current().value != "final"))
+            current().value != "continue" && current().value != "unset" && current().value != "const" && current().value != "final"))
             throwError("Local error handler requires simple statements");
         const int line = lineIndex;
         body->statements.push_back(parseStatement());
@@ -873,7 +984,14 @@ std::shared_ptr<ASTNode> Parser::parseAttempt() {
     while (!isEndOfFile() && getIndentLevel(lines[lineIndex]) == indent) {
         tokenIndex = indent;
         const std::string kind = current().value;
-        if (kind != "else" && kind != "panic") break;
+        if (kind == "panic" && peek().type == TokenType::LeftParen) break;
+        if (kind != "else" && kind != "panic" && kind != "finally") break;
+        if (node->finallyBody) throwError("finally must be the last block of an attempt");
+        if (kind == "finally") {
+            advance();
+            node->finallyBody = body();
+            continue;
+        }
         advance();
         std::string name = current().value;
         consume(TokenType::Identifier, "Expected error binding after '" + kind + "'");
@@ -885,7 +1003,8 @@ std::shared_ptr<ASTNode> Parser::parseAttempt() {
             node->panicName = name; node->panicBody = body();
         }
     }
-    if (!node->errorBody && !node->panicBody) throwError("attempt requires an else or panic handler");
+    if (!node->errorBody && !node->panicBody && !node->finallyBody)
+        throwError("attempt requires an else or panic handler, or a finally block");
     --lineIndex;
     tokenIndex = lines[lineIndex].size();
     return node;

@@ -178,8 +178,27 @@ class NamespaceNode: public ASTNode {
         }
 };
     
+inline bool isCScalar(const std::shared_ptr<TypeNode>& type) {
+    const auto name = type->toString();
+    return name == "i8" || name == "i16" || name == "i32" || name == "i64" ||
+           name == "u8" || name == "u16" || name == "u32" || name == "u64" ||
+           name == "float" || name == "f64" || name == "char" || name.starts_with("ptr<");
+}
+
+struct FunctionContracts {
+    using Expr = std::shared_ptr<ASTNode>;
+    std::vector<Expr> pre, post;
+    std::vector<std::pair<std::string, Expr>> snapshots;
+};
+
 class FunctionNode : public ASTNode {
     public:
+        std::string foreignLibrary, foreignSymbol;
+        FunctionContracts contracts;
+        bool effectsDeclared = false;
+        std::set<std::string> declaredEffects, inferredEffects;
+        std::map<std::string, std::set<std::string>> callbackBounds;
+        std::set<std::string> pureCallbacks;
         FunctionNode() = default;
         FunctionNode(const std::string& name, const std::string& associated, std::shared_ptr<TypeNode> returnType, const std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> parameters, const std::vector<std::string> labels, std::shared_ptr<ASTNode> body) 
             : name(name), associated(associated), returnType(returnType), parameters(parameters), labels(labels), body(body) {}
@@ -225,6 +244,7 @@ class LambdaNode : public ASTNode {
 
 class StructNode : public ASTNode {
     public:
+        bool reprC = false;
         StructNode() = default;
         StructNode(const std::string& name, std::shared_ptr<ASTNode> body) : name(name), body(body) {}
         std::string name;
@@ -240,6 +260,7 @@ class StructNode : public ASTNode {
 
 class BlockNode : public ASTNode {
     public:
+        bool unsafeBlock = false;
         BlockNode() = default;
         BlockNode(const std::vector<std::shared_ptr<ASTNode>>& statements) : statements(statements) {}
         std::vector<std::shared_ptr<ASTNode>> statements;
@@ -257,6 +278,8 @@ class VariableAssignNode : public ASTNode {
         std::string name;
         std::shared_ptr<TypeNode> type;
         bool isConst;
+        unsigned fixedCount = 0;
+        bool isLate = false;
         bool isDeferred = false; // final без значения: присвоить можно ровно один раз, позже
         bool isCaptured = false; // Копия в лямбде: присвоить нельзя, а объект менять можно
         std::shared_ptr<ASTNode> expression;
@@ -268,6 +291,7 @@ class VariableAssignNode : public ASTNode {
 
 class ReassignMemberNode : public ASTNode {
     public:
+        bool isUnset = false;
         ReassignMemberNode() = default;
         ReassignMemberNode(std::shared_ptr<ASTNode> accessExpression, std::shared_ptr<ASTNode> expression) 
             : accessExpression(accessExpression), expression(expression) {}
@@ -311,6 +335,7 @@ public:
     std::shared_ptr<BlockNode> body;
     std::shared_ptr<BlockNode> errorBody;
     std::shared_ptr<BlockNode> panicBody;
+    std::shared_ptr<BlockNode> finallyBody;
     std::string errorName;
     std::string panicName;
     void accept(ASTNodeVisitor& visitor) override { visitor.visit(*this); }
@@ -357,11 +382,14 @@ class ReturnNode : public ASTNode {
     
 class CallNode : public ASTNode {
     public:
+        std::shared_ptr<TypeNode> ffiType;
+        std::string ffiBuiltin;
         CallNode() = default;
         CallNode(const std::string& callee, const std::vector<std::shared_ptr<ASTNode>>& arguments) 
             : callee(callee), arguments(arguments) {}
         std::string callee;
         std::vector<std::shared_ptr<ASTNode>> arguments;
+        std::shared_ptr<TypeNode> makeElementType; // make<T>(length[, capacity])
         std::shared_ptr<TypeNode> functionValueType; // Вызов параметра типа func: keep(x)
         std::shared_ptr<ASTNode> calleeValue; // table["k"](3): func берётся из выражения, а не из переменной callee
         std::string init; // P(args): имя выбранного init, init(string,u16) у перегрузки
@@ -386,6 +414,10 @@ class BinaryOpNode : public ASTNode {
         std::shared_ptr<ASTNode> left;
         std::shared_ptr<ASTNode> right;
         std::shared_ptr<FunctionNode> overload; // Метод op_add левой структуры: кодген вызывает его вместо операции
+        bool tap = false;
+        bool explicitInput = false;
+        std::string pipeBinding; // локальное имя входа для _ и |!>
+        std::shared_ptr<ASTNode> pipe; // x |> f: вызов, в который семантика подставила x первым аргументом
 
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);
@@ -519,6 +551,7 @@ class AccessExpression : public ASTNode {
         std::string notation;
         std::shared_ptr<ASTNode> expression;
         std::shared_ptr<ASTNode> nextAccess;
+        bool lateField = false;
 
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);

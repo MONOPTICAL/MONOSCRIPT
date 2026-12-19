@@ -48,6 +48,7 @@ llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node)
     const std::string symbol = node.associated.empty() ? node.name : node.associated + "." + node.name;
 
     if (llvm::Function* existing = context.TheModule->getFunction(symbol)) {
+        if (existing->hasFnAttribute("ms.ffi")) throw std::runtime_error("C symbol conflicts with MONOSCRIPT function: " + symbol);
         return existing; // Если функция уже объявлена, возвращаем её
     }
 
@@ -65,6 +66,39 @@ llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node)
         returnLLVMType = llvm::Type::getInt32Ty(context.TheContext);
     }
 
+    if (!node.foreignLibrary.empty()) {
+        auto type = llvm::FunctionType::get(returnLLVMType, paramTypes, false);
+        auto module = context.TheModule.get();
+        auto raw = module->getFunction(node.foreignSymbol);
+        if (raw && (!raw->hasFnAttribute("ms.ffi") || raw->getFunctionType() != type || !raw->isDeclaration() ||
+                    raw->getFnAttribute("ms.ffi").getValueAsString() != node.foreignLibrary))
+            throw std::runtime_error("Conflicting external declaration: " + node.foreignSymbol);
+        if (!raw) raw = llvm::Function::Create(type, llvm::Function::ExternalLinkage, node.foreignSymbol, module);
+        raw->addFnAttr("ms.ffi", node.foreignLibrary);
+        auto wrapper = llvm::Function::Create(type, llvm::Function::InternalLinkage, symbol, module);
+        llvm::IRBuilder<> builder(llvm::BasicBlock::Create(context.TheContext, "entry", wrapper));
+        std::vector<llvm::Value*> args;
+        for (auto& arg : wrapper->args()) args.push_back(&arg);
+        auto value = builder.CreateCall(raw, args);
+        // SysV promotes the ABI register for narrow C integers.
+        auto extend = [](const std::string& type) {
+            if (type == "i8" || type == "i16") return llvm::Attribute::SExt;
+            if (type == "u8" || type == "u16" || type == "char") return llvm::Attribute::ZExt;
+            return llvm::Attribute::None;
+        };
+        if (auto attr = extend(node.returnType->toString()); attr != llvm::Attribute::None) {
+            raw->addRetAttr(attr);
+            value->addRetAttr(attr);
+        }
+        for (unsigned i = 0; i < node.parameters.size(); ++i)
+            if (auto attr = extend(node.parameters[i].first->toString()); attr != llvm::Attribute::None) {
+                raw->addParamAttr(i, attr);
+                value->addParamAttr(i, attr);
+            }
+        if (returnLLVMType->isVoidTy()) builder.CreateRetVoid();
+        else builder.CreateRet(value);
+        return wrapper;
+    }
     if (node.isLambda) paramTypes.push_back(context.Builder.getPtrTy()); // Объект замыкания
     paramTypes.push_back(context.Builder.getPtrTy());
     llvm::FunctionType* funcType = llvm::FunctionType::get(returnLLVMType, paramTypes, false);
@@ -259,6 +293,7 @@ void ASTGen::visit(ProgramNode& node) {
 }
 
 void ASTGen::visit(FunctionNode& node) {
+    if (!node.foreignLibrary.empty()) return;
     if (!node.typeParameters.empty()) return; // Генерируются только копии шаблона
     LogWarning("visit не полностью реализован для FunctionNode: " + node.name);
     ui::stageDetail(node.name); // Отображаем детали текущей стадии для функции
@@ -285,6 +320,10 @@ void ASTGen::visit(FunctionNode& node) {
     const bool outerLibrary = context.LibraryCode;
     context.LibraryCode = node.library; // Копия шаблона из mono.* генерируется в месте вызова, но строки паники всё равно прячет
     auto outerPanicContext = context.PanicContext;
+    auto outerReturn = context.pendingReturn;
+    context.pendingReturn = {};
+    auto outerLoopEnds = std::move(context.loopEndBlocks);
+    auto outerLoopConds = std::move(context.loopCondBlocks);
     auto outerResultHandlers = std::move(context.ResultHandlers);
     auto outerPanicHandlers = std::move(context.PanicHandlers);
 
@@ -339,46 +378,58 @@ void ASTGen::visit(FunctionNode& node) {
         context.Builder.SetInsertPoint(fine);
     }
 
-    // Генерируем тело функции, если оно есть
-    if (node.body) {
-        node.body->accept(*this);
+    auto& builder = context.Builder;
+    auto check = [&](const auto& condition, const std::string& kind) {
+        context.CurrentLine = condition->line;
+        auto type = condition->implicitCastTo ? condition->implicitCastTo : condition->inferredType;
+        auto value = Arrays::emitValue(context, condition, type);
+        auto ok = llvm::BasicBlock::Create(context.TheContext, kind + ".ok", func);
+        auto fail = llvm::BasicBlock::Create(context.TheContext, kind + ".failed", func);
+        builder.CreateCondBr(value, ok, fail);
+        builder.SetInsertPoint(fail);
+        context.emitPanic(kind + " failed in " + node.name, condition->line);
+        builder.SetInsertPoint(ok);
+    };
+    for (auto& pre : node.contracts.pre) check(pre, "requires");
+    for (auto& [name, expr] : node.contracts.snapshots) {
+        auto type = expr->implicitCastTo ? expr->implicitCastTo : expr->inferredType;
+        auto value = Arrays::emitValue(context, expr, type);
+        auto slot = context.createEntryAlloca(value->getType(), name);
+        builder.CreateStore(value, slot);
+        context.NamedValues[name] = slot;
     }
-
-    // Добавляем return, если его нет
-    llvm::BasicBlock* currentInsertionBlock = context.Builder.GetInsertBlock();
-    LogWarning("Текущий блок не имеет терминирующей инструкции: " + currentInsertionBlock->getName().str());
-    if (!entryBlock->getTerminator()) { // Если текущий блок - это entryBlock
-#if DEBUG
-        context.TheModule->print(llvm::outs(), nullptr);
-#endif
-        if (isMain) {
-            // main всегда возвращает 0, если пользователь не указал return
-            context.Builder.CreateRet(llvm::ConstantInt::get(returnLLVMType, 0));
-        } else if (returnLLVMType->isVoidTy()) {
-            context.Builder.CreateRetVoid();
-        } 
-        // TODO: Добавить тут обработки если надо
+    // Normal returns, including propagated errors, reach this block after all finally handlers.
+    decltype(context.NamedValues) contractBindings;
+    if (!node.contracts.post.empty()) {
+        auto exit = llvm::BasicBlock::Create(context.TheContext, "ensures", func);
+        auto slot = returnLLVMType->isVoidTy() ? nullptr : context.createEntryAlloca(returnLLVMType, "contract.result");
+        context.pendingReturn = {exit, slot};
+        contractBindings = context.NamedValues;
+        if (slot) contractBindings["result"] = slot;
     }
-
-    // Новая проверка для текущего блока
-    if (currentInsertionBlock && currentInsertionBlock != entryBlock && !currentInsertionBlock->getTerminator()) {
-        context.Builder.SetInsertPoint(currentInsertionBlock);
-        if (isMain) {
-            context.Builder.CreateRet(llvm::ConstantInt::get(returnLLVMType, 0));
-        } else if (returnLLVMType->isVoidTy()) {
-            context.Builder.CreateRetVoid();
-        } else {
-            // Семантика уже проверила что return есть на всех путях, сюда код не дойдёт
-            context.Builder.CreateUnreachable();
-        }
+    if (node.body) node.body->accept(*this);
+    if (auto block = builder.GetInsertBlock(); block && !block->getTerminator()) {
+        if (returnLLVMType->isVoidTy()) context.emitReturn();
+        else if (isMain) context.emitReturn(llvm::ConstantInt::get(returnLLVMType, 0));
+        else builder.CreateUnreachable();
     }
-
+    if (!node.contracts.post.empty()) {
+        auto handler = context.pendingReturn;
+        context.pendingReturn = {};
+        builder.SetInsertPoint(handler.block);
+        context.NamedValues = std::move(contractBindings);
+        for (auto& post : node.contracts.post) check(post, "ensures");
+        context.emitReturn(handler.slot ? builder.CreateLoad(returnLLVMType, handler.slot) : nullptr);
+    }
 
     // Восстанавливаем старую таблицу символов
     context.NamedValues = oldNamedValues;
     context.CurrentReturnType = outerReturnType;
     context.LibraryCode = outerLibrary;
     context.PanicContext = outerPanicContext;
+    context.pendingReturn = outerReturn;
+    context.loopEndBlocks = std::move(outerLoopEnds);
+    context.loopCondBlocks = std::move(outerLoopConds);
     context.ResultHandlers = std::move(outerResultHandlers);
     context.PanicHandlers = std::move(outerPanicHandlers);
     
@@ -490,6 +541,17 @@ void ASTGen::visit(ReassignMemberNode& node) {
     if (!access)
         throw std::runtime_error("Codegen Error: assignment target is not an element or field");
 
+    if (node.isUnset) {
+        llvm::Type* type = nullptr;
+        llvm::Value* flag = nullptr;
+        auto slot = Arrays::emitElementPtr(context, *access, type, false, &flag);
+        if (!flag) throw std::runtime_error("Codegen Error: unset requires a late field");
+        context.Builder.CreateStore(llvm::Constant::getNullValue(type), slot);
+        context.Builder.CreateStore(context.Builder.getFalse(), flag);
+        result = nullptr;
+        return;
+    }
+
     // Как в Python: сначала значение, потом место, куда оно запишется
     llvm::Value* value = nullptr;
     if (Arrays::isLiteral(node.expression)) {
@@ -508,8 +570,10 @@ void ASTGen::visit(ReassignMemberNode& node) {
     }
 
     llvm::Type* elementType = nullptr;
-    llvm::Value* elementPtr = Arrays::emitElementPtr(context, *access, elementType, true);
+    llvm::Value* flag = nullptr;
+    llvm::Value* elementPtr = Arrays::emitElementPtr(context, *access, elementType, true, &flag);
     context.Builder.CreateStore(TypeConversions::convertNodeValue(context, value, elementType, node.expression, node.accessExpression->inferredType), elementPtr);
+    if (flag) context.Builder.CreateStore(context.Builder.getTrue(), flag);
     result = nullptr;
 }
 
@@ -859,6 +923,19 @@ void ASTGen::visit(ReturnNode& node) {
 }
 
 void ASTGen::visit(CallNode& node) {
+    if (!node.ffiBuiltin.empty()) {
+        result = emitForeign(node);
+        return;
+    }
+    if (node.callee == "defined") {
+        auto access = std::static_pointer_cast<AccessExpression>(node.arguments.at(0));
+        llvm::Type* type = nullptr;
+        llvm::Value* flag = nullptr;
+        Arrays::emitElementPtr(context, *access, type, false, &flag);
+        if (!flag) throw std::runtime_error("Codegen Error: defined requires a late field");
+        result = context.Builder.CreateLoad(context.Builder.getInt1Ty(), flag, "defined");
+        return;
+    }
     LogWarning("visit не реализован для CallNode: " + node.callee);
     // Сначала в модуле ищем хуйню
     llvm::Function* calleeFunc = context.TheModule->getFunction(node.callee);
@@ -877,14 +954,24 @@ void ASTGen::visit(CallNode& node) {
         return;
     }
 
+    if (!calleeFunc && node.callee == "copyInto") {
+        Arrays::emitCopyInto(context, node);
+        result = nullptr;
+        return;
+    }
+
+    if (node.makeElementType || (!calleeFunc && (node.callee == "capacity" || node.callee == "reserve" || node.callee == "resize"))) {
+        result = Arrays::emitSizing(context, node);
+        return;
+    }
+
     // Встроенная len(a). Функция с таким же именем важнее, семантика решила так же
     if (!calleeFunc && node.callee == "len") {
         node.arguments[0]->accept(*this);
         llvm::Value* collection = TypeConversions::loadValueIfPointer(context, getResult());
         auto lengthType = node.arguments[0]->inferredType;
         if (lengthType && lengthType->toString() == "string") {
-            result = context.Builder.CreateCall(context.getOrDeclareFunction("ms_str_len",
-                llvm::FunctionType::get(context.Builder.getInt32Ty(), {context.Builder.getPtrTy()}, false)), {collection}, "string_len");
+            result = context.getStringLength(collection);
         } else {
             result = Maps::isMap(lengthType) ? Maps::emitLen(context, collection) : context.getArrayLength(collection);
         }
@@ -937,10 +1024,9 @@ void ASTGen::visit(CallNode& node) {
 
         if (node.callee == "push") {
             llvm::Value* value = Arrays::emitValue(context, node.arguments[1], arrayType->typeParameters[0]);
-            const uint64_t elementSize = context.TheModule->getDataLayout().getTypeAllocSize(elementType);
-            context.Builder.CreateCall(context.getOrDeclareFunction("ms_array_reserve",
-                llvm::FunctionType::get(context.Builder.getVoidTy(), {context.Builder.getPtrTy(), context.Builder.getInt64Ty(), context.Builder.getInt32Ty()}, false)),
-                {array, context.Builder.getInt64(elementSize), context.Builder.getInt32(elementType->isPointerTy())});
+            auto& b = context.Builder;
+            auto needed = b.CreateAdd(b.CreateZExt(context.getArrayLength(array), b.getInt64Ty()), b.getInt64(1));
+            Arrays::ensureCapacity(context, array, elementType, needed, node.line);
 
             // Данные могли переехать: адрес берём после reserve
             llvm::Value* length = context.Builder.CreateLoad(context.Builder.getInt32Ty(), lengthField, "length");
@@ -1175,6 +1261,31 @@ void ASTGen::visit(BinaryOpNode& node) {
         const auto& parameters = node.overload->parameters;
         result = context.emitCall(declareUserFunction(context, *node.overload),
             {Arrays::emitValue(context, node.left, parameters[0].first), Arrays::emitValue(context, node.right, parameters[1].first)});
+        return;
+    }
+    if (node.op == "|>") { // x |> f: семантика уже собрала вызов f(x)
+        if (!node.pipe) {
+            result = nullptr;
+            return;
+        }
+        // Один снимок входа до любых эффектов справа, включая повторные _.
+        llvm::Value* input = nullptr;
+        if (!node.pipeBinding.empty()) {
+            auto type = node.left->implicitCastTo ? node.left->implicitCastTo : node.left->inferredType;
+            input = Arrays::emitValue(context, node.left, type);
+            auto slot = context.createEntryAlloca(input->getType(), "pipe.input");
+            context.Builder.CreateStore(input, slot);
+            context.NamedValues[node.pipeBinding] = slot;
+        }
+        node.pipe->accept(*this);
+        if (!node.pipeBinding.empty()) context.NamedValues.erase(node.pipeBinding);
+        if (node.tap) result = input;
+        else if (result && node.explicitInput) {
+            result = TypeConversions::loadValueIfPointer(context, result);
+            result = TypeConversions::applyImplicitCast(context, result, node.pipe->implicitCastTo, "pipe.value", TypeConversions::isUnsignedNode(node.pipe));
+        }
+        if (result && node.implicitCastTo)
+            result = TypeConversions::applyImplicitCast(context, result, node.implicitCastTo, "pipe", TypeConversions::isUnsignedNode(node.tap ? node.left : node.pipe));
         return;
     }
     // a + b + c + ...: одна склейка scat_n вместо цепочки scat с промежуточными строками
@@ -1479,7 +1590,96 @@ void ASTGen::visit(LambdaNode &node)
     result = closure;
 }
 
+// While handling a panic, calls must see a clear flag but keep the stack guard.
+static llvm::Value* takePanic(CodeGenContext& context) {
+    auto& b = context.Builder;
+    auto layout = context.getPanicStruct();
+    auto snapshot = b.CreateLoad(layout, context.PanicContext);
+    b.CreateStore(b.CreateInsertValue(llvm::Constant::getNullValue(layout),
+        b.CreateExtractValue(snapshot, 3), 3), context.PanicContext);
+    return snapshot;
+}
+
 void ASTGen::visit(AttemptNode& node) {
+    if (!node.finallyBody) return emitAttemptHandlers(node);
+
+    auto& b = context.Builder;
+    auto function = b.GetInsertBlock()->getParent();
+    auto block = [&](const char* name) {
+        return llvm::BasicBlock::Create(context.TheContext, name, function);
+    };
+    auto cleanup = block("finally");
+    auto done = block("finally.end");
+    auto returnExit = block("finally.return");
+    auto panicExit = block("finally.panic");
+    auto returnType = function->getReturnType();
+    auto returnSlot = returnType->isVoidTy() ? nullptr : context.createEntryAlloca(returnType, "finally.value");
+    auto outerReturn = context.pendingReturn;
+    auto outerError = context.ResultHandlers.empty() ? nullptr : context.ResultHandlers.back().block;
+    auto errorExit = outerError ? block("finally.error") : nullptr;
+    auto loopEnd = context.getCurrentLoopEndBlock();
+    auto loopCond = context.getCurrentLoopCondBlock();
+    auto breakExit = loopEnd ? block("finally.break") : nullptr;
+    auto continueExit = loopCond ? block("finally.continue") : nullptr;
+
+    // Local handlers take priority. Exits from those handlers also pass through cleanup.
+    context.pendingReturn = {returnExit, returnSlot};
+    context.PanicHandlers.push_back(panicExit);
+    if (errorExit) context.ResultHandlers.push_back({errorExit, context.ResultHandlers.back().slot});
+    if (loopEnd) context.pushLoopContext(continueExit, breakExit);
+    emitAttemptHandlers(node);
+    if (loopEnd) context.popLoopContext();
+    if (errorExit) context.ResultHandlers.pop_back();
+    context.PanicHandlers.pop_back();
+    context.pendingReturn = outerReturn;
+
+    // Emit the body once. A new transfer inside finally goes straight to the outer scope.
+    auto normal = b.GetInsertBlock();
+    b.SetInsertPoint(cleanup);
+    auto reason = b.CreatePHI(b.getInt32Ty(), 6, "finally.reason");
+    std::vector<llvm::BasicBlock*> destinations;
+    auto route = [&](llvm::BasicBlock* from, llvm::BasicBlock* to) {
+        if (!from) return;
+        b.SetInsertPoint(from);
+        reason->addIncoming(b.getInt32(destinations.size()), from);
+        destinations.push_back(to);
+        b.CreateBr(cleanup);
+    };
+    route(normal, done);
+    route(errorExit, outerError);
+    route(breakExit, loopEnd);
+    route(continueExit, loopCond);
+
+    auto resumeReturn = block("finally.resume.return");
+    route(returnExit, resumeReturn);
+    b.SetInsertPoint(resumeReturn);
+    context.emitReturn(returnSlot ? b.CreateLoad(returnType, returnSlot) : nullptr);
+
+    // Suspend the panic so calls in finally see a clear context with the same stack limit.
+    b.SetInsertPoint(panicExit);
+    auto layout = context.getPanicStruct();
+    auto saved = context.createEntryAlloca(layout, "finally.saved.panic");
+    b.CreateStore(takePanic(context), saved);
+    auto resumePanic = block("finally.resume.panic");
+    route(panicExit, resumePanic);
+    b.SetInsertPoint(resumePanic);
+    b.CreateStore(b.CreateLoad(layout, saved), context.PanicContext);
+    context.propagatePanic();
+
+    b.SetInsertPoint(cleanup);
+    auto names = context.NamedValues;
+    node.finallyBody->accept(*this);
+    context.NamedValues = names;
+    if (!b.GetInsertBlock()->getTerminator()) {
+        auto dispatch = b.CreateSwitch(reason, done, destinations.size() - 1);
+        for (unsigned i = 1; i < destinations.size(); ++i)
+            dispatch->addCase(b.getInt32(i), destinations[i]);
+    }
+    b.SetInsertPoint(done);
+    result = nullptr;
+}
+
+void ASTGen::emitAttemptHandlers(AttemptNode& node) {
     auto function = context.Builder.GetInsertBlock()->getParent();
     auto merge = llvm::BasicBlock::Create(context.TheContext, "attempt.end", function);
     auto error = node.errorBody ? llvm::BasicBlock::Create(context.TheContext, "attempt.error", function) : nullptr;
@@ -1505,11 +1705,7 @@ void ASTGen::visit(AttemptNode& node) {
         auto layout = context.getPanicStruct();
         // Copy before clearing: a retained info value survives later panics and recursion.
         auto info = context.allocateObject(context.Builder.getInt64(context.TheModule->getDataLayout().getTypeAllocSize(layout)), true, "panic.info");
-        auto snapshot = context.Builder.CreateLoad(layout, context.PanicContext);
-        context.Builder.CreateStore(snapshot, info);
-        // Clear the panic but keep the stack limit, or the overflow check turns off after the first catch.
-        context.Builder.CreateStore(context.Builder.CreateInsertValue(llvm::Constant::getNullValue(layout),
-            context.Builder.CreateExtractValue(snapshot, 3), 3), context.PanicContext);
+        context.Builder.CreateStore(takePanic(context), info);
         auto slot = context.createEntryAlloca(context.Builder.getPtrTy(), node.panicName);
         context.Builder.CreateStore(info, slot);
         context.NamedValues[node.panicName] = slot;

@@ -14,6 +14,17 @@
 class Lexer
 {
 public:
+    // Платформа для comptime if target.os. По умолчанию хост; --target windows проверяет чужие ветки
+    static std::string hostOS() {
+#ifdef _WIN32
+        return "windows";
+#else
+        return "linux";
+#endif
+    }
+    static inline std::string targetOS = hostOS();
+    static bool knownOS(const std::string& os) { return os == "linux" || os == "windows"; }
+
     Lexer(const std::string& sourceCode);
     std::string sourcePath; // Файл для сообщений об ошибках, пустой в REPL
     void tokenize();

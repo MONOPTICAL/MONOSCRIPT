@@ -7,11 +7,11 @@
   </picture>
 </a>
 
-**A secure, readable, plugin-oriented language for writing system and application scripts in Kubernetes, security and automation**
+**A small, statically typed language for scripts, plugins and automation. Checked before it runs, compiled with LLVM.**
 
-<img src=".github/readme/tagline.svg" alt="secure by default · reads like a script · runs like C" width="860">
+<img src=".github/readme/tagline.svg" alt="reads like a script · runs like C · fails gracefully" width="860">
 
-[Language examples](tests/frontend/examples) · [Quick start](#quick-start) · [Performance](#performance) · [Status](#status)
+[Install](#install) · [Quick start](#quick-start) · [Language guide](LANGUAGE.md) · [Performance](#performance) · [Status](#status)
 
 ![status](https://img.shields.io/badge/status-early%20development-ffb224?style=flat-square)
 ![LLVM](https://img.shields.io/badge/compiled%20with-LLVM-3f3f46?style=flat-square&logo=llvm)
@@ -29,12 +29,16 @@
 
 MONOSCRIPT is a small, statically typed language that **reads like a script and runs like C**. Write a plugin in a few minutes, run it instantly through the JIT, or compile it to a native executable. The compiler checks types, purity and narrowing before anything runs, so the bug in the branch nobody tested never makes it to production.
 
+The same program as the animation above is in [`tests/frontend/examples/restarts.ms`](tests/frontend/examples/restarts.ms).
+
 - **Script-short.** Type inference, no boilerplate, `ms run file.ms` and you're done.
 - **Checked before it runs.** Static types, no silent narrowing, `@pure` enforced by the compiler.
 - **Strict where it matters.** Turn on `@strict` for one function, not for the whole project.
 - **Fails gracefully.** Errors are values, and even runtime panics can be caught.
 - **Native speed.** LLVM backend: a JIT for development, real executables for deployment.
-- **Easy to extend.** Add native functions in **D** with one entry in a TOML file.
+- **Easy to extend.** Call C libraries from MONOSCRIPT with [extern and unsafe](LANGUAGE.md#c-ffi), or add runtime functions in D through TOML.
+
+The full tour of types, syntax, modules and the standard library is in [LANGUAGE.md](LANGUAGE.md).
 
 ## Why another language?
 
@@ -44,13 +48,84 @@ Python is great for the hurry and bad for the months: a typo in an untested bran
 
 MONOSCRIPT sits in between. You write it like a script, the compiler checks it like a systems language, and LLVM turns it into native code.
 
+## Install
+
+The fastest path is a [release build](https://github.com/MONOPTICAL/MONOSCRIPT/releases). You do not need LLVM or a D compiler for that.
+
+**Linux x86_64**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
+```
+
+The script installs into `~/.local` by default. Add `~/.local/bin` to `PATH` if the installer asks. `ms` needs the Boehm GC library: `sudo apt install libgc1` on Debian/Ubuntu, `gc` on Fedora and Arch.
+
+**Windows x64** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.ps1 | iex
+```
+
+`ms run` works after install. `ms --compile` needs `gcc` on `PATH`, for example from MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-gcc`.
+
+To remove a release install:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh -s -- --uninstall
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.ps1))) -Uninstall
+```
+
+## Quick start
+
+Write `hello.ms`:
+
+```go
+[i32]main()
+|   echo("hello from MONOSCRIPT")
+|   return 0
+```
+
+Run it through the JIT:
+
+```bash
+ms run hello.ms
+```
+
+Or build a native executable:
+
+```bash
+ms --compile hello hello.ms
+```
+
+On Linux, `ms --compile` needs `gcc`. The resulting binary uses `libm_std` and Boehm GC from the MONOSCRIPT install. On Windows, compiled programs are standalone `.exe` files.
+
+`ms` with no file opens a REPL. `ms test file.ms` runs `@test` functions. `ms --help` and `ms --version` print the rest.
+
+Everything after the file goes to the program (`ms run hello.ms a b`). Read those arguments with `os.args()` from `mono.core.os`. Compiler flags come first: `ms --timings run hello.ms` shows where the compile time goes.
+
+From a clone of this repository, run the restart checker from the top of this page:
+
+```bash
+ms run tests/frontend/examples/restarts.ms
+```
+
+```
+⚠ worker-2b1d restarted 14 times
+skip: expected a decimal integer
+```
+
+More working programs live in [`tests/frontend/examples`](tests/frontend/examples): packets, unit tests, generics.
+
 ## The compiler has your back
 
 <p align="center">
-  <img src=".github/readme/errors.svg" alt="Two real compiler errors: a @pure function calling echo, and an implicit i32 to i8 narrowing" width="860">
+  <img src=".github/readme/errors.svg" alt="Two compiler errors: a @pure function calling echo, and an implicit i32 to i8 narrowing" width="860">
 </p>
 
-These are real messages from `ms`. A few of the rules behind them:
+`ms` rejects both of these before the program runs. The current diagnostics also show the file, a caret and a hint; the rules are the same:
 
 **`@pure` is checked, not a comment.** A pure function can't print, can't touch globals and can't modify its arguments.
 
@@ -77,8 +152,10 @@ These are real messages from `ms`. A few of the rules behind them:
 A plugin that crashes on one bad line of input is a plugin nobody trusts. Something that can fail returns `result<T>`, and `?` lets you unwrap it, fall back or bail out. Runtime panics such as an out-of-bounds index can be caught too:
 
 ```go
+use mono.core.parse
+
 [i32]main()
-|   port ^= toInt("80x")? else 8080      // bad input, falls back to 8080
+|   port ^= parse.int32("80x")? else 8080      // bad input, falls back to 8080
 |
 |   attempt
 |   |   array<i32> rows = [port]
@@ -89,10 +166,33 @@ A plugin that crashes on one bad line of input is a plugin nobody trusts. Someth
 ```
 
 ```
-index 9 out of bounds (len 1) at line 6
+index 9 out of bounds (len 1) at line 7
 ```
 
+## What you get
 
+The language already has functions, modules, arrays, maps, structs, generics, lambdas, pipes, enums and `result<T>`. The standard library is usable and still settling:
+
+| Module | What it covers |
+|---|---|
+| `mono.core.strings`, `parse`, `math`, `bytes` | text, numbers, binary data |
+| `mono.core.fs`, `path`, `os`, `time` | files, paths, arguments, clocks |
+| `mono.core.arrays`, `maps`, `option` | collections and optional fields |
+| `mono.json` | parse and write JSON |
+| `mono.net.tcp`, `mono.net.udp` | blocking IPv4 sockets |
+| `mono.tests` | `assert`, `assert_eq`, `assert_panics` |
+
+Import a module with `use`, then call through its namespace. The public names are in [LANGUAGE.md](LANGUAGE.md#standard-library-modules).
+
+Unit tests live next to the code. From a clone of this repository:
+
+```bash
+ms test tests/frontend/examples/unit_tests.ms
+```
+
+C libraries are available through [`extern` and `unsafe`](LANGUAGE.md#c-ffi). Tasks and channels are in [LANGUAGE.md](LANGUAGE.md#tasks).
+
+The VS Code extension [MONOSCRIPT Language Support](https://github.com/MONOPTICAL/MONOSCRIPT-vscode) adds highlighting, `|` indentation, diagnostics, completion, hover, go to definition, rename, inlay hints, formatting and run/compile commands.
 
 ## How it works
 
@@ -100,106 +200,22 @@ index 9 out of bounds (len 1) at line 6
   <img src=".github/readme/pipeline.svg" alt="hello.ms goes through the lexer, parser, checks and LLVM, then either runs in the JIT or becomes a native executable" width="860">
 </p>
 
-The same front end feeds both modes: `ms run` JIT-compiles and runs in about 60 ms, and `ms --compile` produces a native executable. Memory is managed by a garbage collector (Boehm), and references are never null.
+The same front end feeds both modes: `ms run` JIT-compiles and runs, and `ms --compile` produces a native executable. Memory is managed by a garbage collector (Boehm), and references are never null.
 
+## Build from source
 
-
-## Performance
-
-**In short:** a compiled MONOSCRIPT program runs about **1.8× slower than C** on average. That's in the same league as Go, **1.7× faster than Node** and **10× faster than Python**.
-
-<p align="center">
-  <img src=".github/readme/bench-summary.svg" alt="Average time relative to C: Go 1.3×, MONOSCRIPT 1.8×, Node 3.1×, Python 18.6×" width="860">
-</p>
-
-### What is compared
-
-Thirteen small programs, each written the same way in every language: same algorithm, same input, same output. Before timing anything, the runner checks that all versions print exactly the same thing.
-
-| | Version | How it runs |
-|---|---|---|
-| **MONOSCRIPT** | this repo, LLVM 22 | native binary from `ms --compile` |
-| C | gcc 16.2 (and clang 21.1) | `-O2`, the 1× baseline |
-| Go | 1.27 | `go build` |
-| Node | 24.19 | V8 JIT |
-| Python | 3.14 | CPython |
-
-<p align="center">
-  <img src=".github/readme/bench-detail.svg" alt="Table of all 13 benchmarks: each cell shows how many times slower than C each language is, and its time" width="860">
-</p>
-
-### What this tells you
-
-- **Plain number crunching is basically C.** Loops, `mandelbrot`, `spectral` and `sort` land within 1.3× of C, and sometimes level with it. LLVM is doing its job.
-- **Strings, maps and allocation are where it falls behind.** `strings`, `mapstr`, `parse` and `bintree` run at 2–3× C, because every string and object goes through the garbage collector. This is where the work goes next.
-- **Calls have a small price.** Every call carries the panic channel and a stack-depth check, which is what lets `panic` handlers catch errors from deep inside. Recursion-heavy `fib` pays for that with 3.8×.
-
-<details>
-<summary><b>All numbers</b>: mean wall time in milliseconds</summary>
-
-<br>
-
-| Benchmark | What it does | MONOSCRIPT | C gcc | C clang | Go | Node | Python |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `fib` | `fib(32)`, recursive | **15** | 4.0 | 6.3 | 15 | 61 | 317 |
-| `loops` | 50M iterations of integer math | **137** | 142 | 114 | 237 | 2 209 | 11 211 |
-| `mandelbrot` | 1000×1000 grid, 200 iterations, `f64` | **203** | 203 | 197 | 205 | 242 | 6 591 |
-| `spectral` | spectral norm, n=1500 | **147** | 114 | 111 | 155 | 261 | 13 986 |
-| `matmul` | 400×400 `array<array<f64>>` | **81** | 36 | 25 | 61 | 140 | 2 791 |
-| `sort` | quicksort of 2M items | **216** | 186 | 178 | 219 | 474 | 4 397 |
-| `sieve` | primes up to 20M | **253** | 181 | 182 | 186 | 274 | 2 147 |
-| `structs` | 500k structs, methods, 40 passes | **148** | 81 | 84 | 119 | 848 | 2 646 |
-| `mapint` | `map<i64, i64>`: 1M inserts, 2M lookups | **380** | 191 | 182 | 369 | 632 | 1 158 |
-| `mapstr` | `map<string, i64>`: 1M increments | **267** | 105 | 104 | 126 | 272 | 496 |
-| `strings` | 2M string concatenations | **384** | 160 | 161 | 108 | 216 | 612 |
-| `parse` | 300k lines: `split` and `toInt` | **218** | 72 | 72 | 76 | 234 | 354 |
-| `bintree` | binary trees, depth 16 | **1 015** | 452 | 482 | 432 | 265 | 1 514 |
-
-Measured with [hyperfine](https://github.com/sharkdp/hyperfine): 2 warmup runs, at least 5 timed runs, process start included. Intel Core i5-1135G7, 16 GB RAM, Linux 7.2, November 2026, commit `174f6d4`. Averages are geometric means of the time relative to gcc.
-
-</details>
-
-
-
-## Quick start
-
-You'll need CMake 3.24+, a C++20 compiler, LLVM, `dmd`, `gcc` and `libgc-dev`.
+You'll need CMake 3.24+, a C++20 compiler, LLVM, `gcc` and Boehm GC. Linux also needs `dmd`; Windows source builds use MSYS2 UCRT64 and `ldc2`. The release workflow currently builds with LLVM 22.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
-```
-
-```bash
 cmake --build build
 ```
 
-Write `hello.ms`:
+The `ms` binary is written to the repository root, so use `./ms run hello.ms` until you install it. `cmake --install build --prefix ~/.local` lays out the same tree as the release scripts.
 
-```go
-[i32]main()
-|   echo("hello from MONOSCRIPT")
-|   return 0
-```
+For [MONOSAFE](monosafe/README.md), install the Z3 development files before configuring (Debian/Ubuntu `libz3-dev`). CMake uses Soufflé when available. Pass `-DMS_REQUIRE_SOUFFLE=ON` to require it. The release packages include Z3. Use `ms --verify FILE` for analysis alone, or `ms --verify-strict --timings run FILE` to check before running.
 
-Run it through the JIT:
-
-```bash
-./ms run hello.ms
-```
-
-Or build a native executable:
-
-```bash
-./ms --compile hello hello.ms
-```
-
-Everything after the file goes to the program (`./ms run hello.ms a b`, read with `os.args()`), so compiler flags come first: `./ms --timings run hello.ms` shows where the compile time goes. Run the test suite with `./ms --run_tests`.
-
-Native executables currently depend on the D runtime library (`libm_std.so`) and Boehm GC on the target system.
-
-### Testing
-
-After a full build, run `ctest --test-dir build --output-on-failure` to include the language suite, test-runner checks and CLI path tests. Runtime cases exercise JIT and native execution with and without optimization.
+After a full build, `ctest --test-dir build --output-on-failure` runs the language suite, test-runner checks and CLI path tests. You can also run `./ms --run_tests`. Runtime cases exercise JIT and native execution with and without optimization.
 
 To build and test only the frontend, without LLVM or a D compiler:
 
@@ -211,6 +227,66 @@ ctest --test-dir build-frontend --output-on-failure
 
 Runtime cases are skipped in this configuration. Test expectations are comments inside the `.ms` files; see [the test runner](src/CLI/test_runner.cpp) for supported directives.
 
+## Performance
+
+**In short:** a compiled MONOSCRIPT program runs about **1.4× slower than C** on average. That's in the same league as Go and **2.6× faster than Node**.
+
+<p align="center">
+  <img src=".github/readme/bench-summary.svg" alt="Average time relative to C: Go 1.4×, MONOSCRIPT 1.4×, Node 3.6×" width="860">
+</p>
+
+### What is compared
+
+Sixteen small programs, each written the same way in every language: same algorithm, same input, same output. Before timing anything, the runner checks that all versions print exactly the same thing.
+
+| | Version | How it runs |
+|---|---|---|
+| **MONOSCRIPT** | this repo, LLVM 22 | native binary from `ms --compile` |
+| C | gcc 16.2 (and clang 21.1) | `-O2`, the 1× baseline |
+| Go | 1.27 | `go build` |
+| Node | 24.19 | V8 JIT |
+
+<p align="center">
+  <img src=".github/readme/bench-detail.svg" alt="Table of all 16 benchmarks: each cell shows how many times slower than C each language is, and its time" width="860">
+</p>
+
+### What this tells you
+
+- **Plain number crunching is in C territory.** `loops`, `mandelbrot`, `sort` and `sieve` land near gcc and clang. LLVM is doing its job.
+- **Bounds checks, maps and allocation still cost.** `matmul`, `mapstr`, `parse`, `scan` and `bintree` stay behind C. Every array and string index is checked at runtime.
+- **Calls have a price.** Every call carries the panic channel and a stack-depth check, which is what lets `panic` handlers catch errors from deep inside. Recursion-heavy `fib` pays for that.
+- **`builder` is a library cost, not a language ceiling.** After `StringBuilder.append(string)` started copying bytes in a block, it sits at about 2.7× gcc instead of an order of magnitude behind.
+
+These numbers are from 19 December 2026, commit `bf11944` plus local changes, after the `StringBuilder` fix. The machine was noisy: treat ratios as the signal, not a tenth of a millisecond.
+
+<details>
+<summary><b>All numbers</b>: mean wall time in milliseconds</summary>
+
+<br>
+
+| Benchmark | What it does | MONOSCRIPT | C gcc | C clang | Go | Node |
+|---|---|---:|---:|---:|---:|---:|
+| `fib` | `fib(32)`, recursive | **49** | 13 | 17 | 33 | 161 |
+| `loops` | 50M iterations of integer math | **459** | 563 | 479 | 805 | 5 251 |
+| `strings` | 2M string concatenations | **252** | 573 | 611 | 571 | 871 |
+| `sort` | quicksort of 2M items | **465** | 526 | 406 | 437 | 1 038 |
+| `mandelbrot` | 1000×1000 grid, 200 iterations, `f64` | **381** | 398 | 358 | 397 | 451 |
+| `spectral` | spectral norm, n=1500 | **347** | 297 | 301 | 489 | 578 |
+| `matmul` | 400×400 `array<array<f64>>` | **170** | 86 | 56 | 128 | 434 |
+| `sieve` | primes up to 20M | **480** | 421 | 423 | 391 | 752 |
+| `mapint` | `map<i64, i64>`: 1M inserts, 2M lookups | **683** | 438 | 400 | 829 | 1 423 |
+| `mapstr` | `map<string, i64>`: 1M increments | **618** | 304 | 283 | 289 | 802 |
+| `bintree` | binary trees, depth 16 | **1 720** | 1 015 | 900 | 1 067 | 664 |
+| `structs` | 500k structs, methods, 40 passes | **251** | 175 | 175 | 254 | 1 754 |
+| `parse` | 300k lines: `strings.split` and `parse.int32` | **396** | 220 | 268 | 387 | 793 |
+| `scan` | 8 MiB string, 8 byte scans | **120** | 63 | 83 | 138 | 896 |
+| `builder` | 4 MiB through `StringBuilder` | **25** | 9.2 | 8.0 | 15 | 176 |
+| `copyinto` | overlapping `copyInto` of 1 MiB | **232** | 175 | 174 | 230 | 440 |
+
+Measured with [hyperfine](https://github.com/sharkdp/hyperfine): 2 warmup runs, at least 5 timed runs, process start included. Linux 7.2.15+kali-amd64, 19 December 2026, commit `bf11944` plus local changes. Averages are geometric means of the time relative to gcc.
+
+</details>
+
 ## Status
 
 MONOSCRIPT is young and the syntax can still change. Here's where it stands:
@@ -218,17 +294,18 @@ MONOSCRIPT is young and the syntax can still change. Here's where it stands:
 - [x] Numbers, strings, casts, `if` / `for` / `while`
 - [x] Functions, recursion, modules, `@strict`, `@pure`, `@entry`
 - [x] Arrays, maps, structs with methods
-- [x] Generics and passing functions by name
-- [x] `result<T>`, `?`, `? else`, `attempt` and panic handlers
+- [x] Generics, lambdas, pipes, enums, overloading, namespaces
+- [x] `result<T>`, `?`, `? else`, `attempt`, panic handlers and `finally`
 - [x] Garbage collection, runtime errors with line numbers
-- [x] JIT and native executables
-- [ ] Standard library (mono)
-- [x] Lambdas with closures, enums, overloading, generic structs, namespaces
-- [ ] Pipes (`|>`)
+- [x] JIT, native executables, REPL, `@test`
+- [x] C FFI (`extern`, `unsafe`)
+- [x] Tasks and channels
+- [x] Standard library: files, paths, JSON, TCP/UDP, time
+- [ ] Stable standard library API
 - [ ] Null safety
 - [ ] Embedding and sandboxing
 
-Explore the [language examples](tests/frontend/examples) and [standard-library registrations](mono/mono.toml) for working code and native function signatures.
+Sandboxing is still open. Until then, MONOSCRIPT is a checked scripting language.
 
 ## License
 

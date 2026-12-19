@@ -225,6 +225,13 @@ static void finishCurrentStage(Pipeline& state) {
     state.detail.clear();
 }
 
+void withDiagnostic(const std::function<void()>& print) {
+    auto& state = pipeline();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.running && state.animated) std::fputs("\r\033[K", stderr);
+    print();
+}
+
 void pipelineStop() {
     Pipeline& state = pipeline();
     {

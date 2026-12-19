@@ -180,7 +180,7 @@ std::shared_ptr<TypeNode> Parser::getFullType()
         // Копия generic-структуры (Stack<u8>) это простой тип с таким именем, а не array или map
         const std::string& value = substituted->second;
         const std::string base = value.substr(0, value.find('<'));
-        if (value.find('<') != std::string::npos && base != "array" && base != "map" && base != "result" && base != "task" && base != "chan" && base != "func") {
+        if (value.find('<') != std::string::npos && base != "ptr" && base != "array" && base != "map" && base != "result" && base != "task" && base != "chan" && base != "func") {
             auto type = std::make_shared<SimpleTypeNode>(value);
             type->line = lineIndex; type->column = tokenIndex;
             return type;
@@ -234,14 +234,13 @@ std::shared_ptr<TypeNode> Parser::getFullType()
 }
 
 /// @brief Получает приоритет токена
-/// @param token Токен, для которого нужно получить приоритет
-/// @return Все возможные приоритеты токенов: or - 1, and - 2, == - 3, + и - - 4, * и / - 5. Если токен не является оператором или ключевым словом, возвращает -1
+// Пайпы слабее or. -1 завершает разбор выражения.
 int Parser::getPrecedence(const Token &token) const
 {
     if (token.type != TokenType::Operator && token.type != TokenType::Keyword && token.type != TokenType::PipeArrow) return -1;
     if (token.value == "or") return 1; // keyword
     if (token.value == "and") return 2; // keyword
-    if (token.value == "|>") return 3; // keyword
+    if (token.type == TokenType::PipeArrow) return 0;
     if (token.value == "==" || token.value == "<" || token.value == ">" || token.value == "!=" || token.value == "<=" || token.value == ">=") return 4; // operator
     // Битовые выше сравнения, как в Python: x band 1 == 0 это (x band 1) == 0
     if (token.value == "bor") return 5; // keyword
@@ -259,54 +258,41 @@ std::shared_ptr<ASTNode> Parser::parseBinary(int precedence)
 {
     auto left = parseUnary(); // 2
     const int startLine = left ? left->line : lineIndex, startColumn = left ? left->column : tokenIndex; // Место начала a в a + b
-    int initialLine = lineIndex;  // Запоминаем начальную строку
-    int movedLine = 0; // Флаг для проверки, был ли сделан переход на следующую строку
-
-    while (true)
-    {
-        Token currentToken = current(); // + текущий токен, == текущий токен
-        int currentPrecedence = getPrecedence(currentToken); // Получаем приоритет текущего токена
-        // Если дошли до конца строки — пробуем перейти на следующую строку с pipe
-        if (currentToken.type == TokenType::None)
-        {
-            // Проверяем, что следующая строка существует
-            if (!isEndOfFile() && lineIndex + 1 < lines.size())
-            {
-                // Получаем уровень отступа следующей строки
-                int nextIndent = getIndentLevel(lines[lineIndex + 1]);
-
-                if (nextIndent < lines[lineIndex + 1].size() &&
-                    lines[lineIndex + 1][nextIndent].type == TokenType::PipeArrow)
-                {
-                    nextLine();
-                    movedLine++;
-
-                    tokenIndex = getIndentLevel(lines[lineIndex]); // Перепрыгиваем через пайпы/отступы
-
-                    isPipe = true;
-                    currentToken = current();
-                    currentPrecedence = getPrecedence(currentToken);
-                }
-                else
-                {
-                    break; // Нет pipe — выходим из цикла, не переходим на строку
-                }
-            }
-            else
-            {
-                break; // Конец файла — выходим из цикла
+    while (true) {
+        // Только внешний уровень забирает продолжение, в том числе после ? else.
+        if (current().type == TokenType::None && precedence == 0 && lineIndex + 1 < lines.size()) {
+            const auto& next = lines[lineIndex + 1];
+            const size_t indent = getIndentLevel(next);
+            if (indent < next.size() && next[indent].type == TokenType::PipeArrow) {
+                nextLine();
+                tokenIndex = indent;
             }
         }
-        if (currentPrecedence < precedence) break; // Если текущий приоритет меньше, чем заданный, выходим из цикла
-
-        advance(); // Переходим к следующему токену
-        // +1 чтобы 10 - 3 - 2 было (10 - 3) - 2. Степень наоборот: 2 ** 3 ** 2 это 2 ** (3 ** 2)
-        auto right = parseBinary(currentToken.value == "**" ? currentPrecedence : currentPrecedence + 1);
-
-        left = std::make_shared<BinaryOpNode>(left, currentToken.value, right); // Создаём новый узел бинарной операции
-        left->line = startLine; left->column = startColumn;
+        const Token op = current();
+        int rank = getPrecedence(op);
+        if (rank < precedence) break;
+        const int opLine = lineIndex, opColumn = tokenIndex;
+        advance();
+        if (op.type == TokenType::PipeArrow) {
+            auto stage = std::make_shared<BinaryOpNode>(left, "|>", nullptr);
+            stage->tap = op.value == "|!>";
+            stage->line = opLine;
+            stage->column = opColumn;
+            stage->pipeBinding = "$pipe" + std::to_string(opLine) + "_" + std::to_string(opColumn);
+            auto outer = pipeStage;
+            pipeStage = stage.get();
+            if (isEndOfLine()) throwError("Expected an expression after " + op.value);
+            stage->right = parseBinary(1);
+            pipeStage = outer;
+            if (!stage->explicitInput && !stage->tap) stage->pipeBinding.clear();
+            left = stage;
+        } else {
+            auto right = parseBinary(op.value == "**" ? rank : rank + 1);
+            left = std::make_shared<BinaryOpNode>(left, op.value, right);
+            left->line = startLine;
+            left->column = startColumn;
+        }
     }
-
     return left; // Возвращаем разобранное выражение
 }
 
@@ -319,6 +305,12 @@ std::shared_ptr<ASTNode> Parser::parseUnary()
         const int line = lineIndex, column = tokenIndex;
         advance(); // Переходим к следующему токену
         auto right = parseUnary(); // Рекурсивно разбираем правую часть выражения
+        // A bare 1 fits i1, but -1 needs a signed representation even without a target type.
+        if (currentToken.value == "-") {
+            auto number = std::dynamic_pointer_cast<NumberNode>(right);
+            if (number && number->value == 1 && !number->isBoolLiteral && !number->isCharLiteral && !number->implicitCastTo)
+                number->type = std::make_shared<SimpleTypeNode>("i8");
+        }
         auto node = std::make_shared<UnaryOpNode>(currentToken.value, right); // Создаём новый узел унарной операции
         node->line = line; node->column = column;
         return node; // Возвращаем узел унарной операции
@@ -331,13 +323,14 @@ std::shared_ptr<ASTNode> Parser::parsePostfix(std::shared_ptr<ASTNode> expressio
     while (check(TokenType::Operator) && current().value == "?") {
         const int line = lineIndex, column = tokenIndex;
         advance();
+        if (activeContract) throwError("Cannot propagate errors from a contract");
         auto unwrap = std::make_shared<UnaryOpNode>("try", expression);
         expression = unwrap;
         expression->line = line; expression->column = column;
         if (current().value == "else") {
             advance();
             if (match(TokenType::Colon)) unwrap->errorBody = parseInlineHandler();
-            else unwrap->fallback = parseExpression();
+            else unwrap->fallback = parseBinary(1);
             break;
         }
         if (check(TokenType::Arrow)) expression = parseCast(expression);
@@ -409,6 +402,49 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
     }
     if (current().type == TokenType::LineString) return parseLineString();
     Token currentToken = current();
+    if (activeContract && currentToken.value == "old" && peek().type == TokenType::LeftParen) {
+        if (!inPostcondition || inSnapshot) throwError("old() is only allowed directly in ensures");
+        advance(); advance();
+        if (check(TokenType::RightParen)) throwError("Expected one argument to old()");
+        inSnapshot = true;
+        auto value = parseExpression();
+        inSnapshot = false;
+        consume(TokenType::RightParen, "Expected one argument to old()");
+        auto name = "$old." + std::to_string(activeContract->snapshots.size());
+        activeContract->snapshots.emplace_back(name, value);
+        return std::make_shared<IdentifierNode>(name);
+    }
+    if (pipeStage && (currentToken.type == TokenType::Dot ||
+                      (currentToken.type == TokenType::Identifier && currentToken.value == "_"))) {
+        pipeStage->explicitInput = true;
+        currentToken.value = pipeStage->pipeBinding;
+        if (currentToken.type == TokenType::Dot || peek().type == TokenType::Dot || peek().type == TokenType::LeftBracket) {
+            if (currentToken.type != TokenType::Dot) advance();
+            auto root = std::make_shared<AccessExpression>();
+            root->baseName = currentToken.value;
+            root->expression = std::make_shared<IdentifierNode>(root->baseName);
+            return parseAccessChain(root);
+        }
+    }
+    if ((currentToken.value == "sizeof" || currentToken.value == "alignof") && peek().type == TokenType::LeftParen) {
+        advance(); advance();
+        auto call = std::make_shared<CallNode>();
+        call->callee = currentToken.value;
+        call->ffiType = getFullType();
+        consume(TokenType::RightParen, "Expected ')' after ABI type");
+        return call;
+    }
+    // make остаётся обычным именем в выражениях вроде make < limit.
+    auto isMakeCall = [&]() {
+        if (currentToken.value != "make" || peek().value != "<") return false;
+        const auto& tokens = lines[lineIndex];
+        int depth = 0;
+        for (size_t i = tokenIndex + 1; i + 1 < tokens.size(); ++i) {
+            if (tokens[i].value == "<") ++depth;
+            if (tokens[i].value == ">" && --depth == 0) return tokens[i + 1].type == TokenType::LeftParen;
+        }
+        return false;
+    };
     if (currentToken.type == TokenType::Number) // Если токен - число
     {
         advance(); // Переходим к следующему токену
@@ -544,43 +580,38 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
         
         return stringNode; // Возвращаем узел строки
     }
-    else if (currentToken.type == TokenType::Identifier && peek().type == TokenType::LeftParen) // Если токен - идентификатор
+    else if (currentToken.type == TokenType::Identifier &&
+             (peek().type == TokenType::LeftParen || isMakeCall()))
     {
-        advance(); // Переходим к следующему токену
-        if (check(TokenType::LeftParen))
-        {
-            advance(); // Переходим к следующему токену
-            
-            std::vector<std::shared_ptr<ASTNode>> arguments; // Вектор аргументов функции
-            if (!check(TokenType::RightParen))
-            {
-                do
-                { 
-                    arguments.push_back(parseExpression()); // Если аргумент разобран, добавляем его в вектор
-                } while (match(TokenType::Comma));
-            }
-
-                
-            consume(TokenType::RightParen, "Expected ')' after function arguments"); // Проверяем наличие правой скобки
-            
-            auto ASTnode = std::make_shared<CallNode>(currentToken.value, arguments); 
-            ASTnode->line = lineIndex; ASTnode->column = tokenIndex;
-
-            // divide(4, 2).value, mk()[1]
-            if (check(TokenType::Dot) || check(TokenType::LeftBracket)) {
-                auto root = std::make_shared<AccessExpression>();
-                root->line = ASTnode->line; root->column = ASTnode->column;
-                root->baseName = ASTnode->callee;
-                root->expression = ASTnode;
-                return parseAccessChain(root);
-            }
-            
-            if(check(TokenType::Arrow)) return parseCast(ASTnode); // Если есть каст, то кастим
-
-           
-            
-            return ASTnode; // Возвращаем узел вызова функции
+        advance();
+        std::shared_ptr<TypeNode> element;
+        if (current().value == "<") {
+            advance();
+            element = getFullType();
+            if (current().value != ">") throwError("Expected '>' after make element type");
+            advance();
+            if (!check(TokenType::LeftParen)) throwError("Expected '(' after make<T>");
         }
+        consume(TokenType::LeftParen, "Expected '(' after function name");
+        std::vector<std::shared_ptr<ASTNode>> arguments;
+        if (!check(TokenType::RightParen)) {
+            do {
+                arguments.push_back(parseExpression());
+            } while (match(TokenType::Comma));
+        }
+        consume(TokenType::RightParen, "Expected ')' after function arguments");
+        auto call = std::make_shared<CallNode>(currentToken.value, arguments);
+        call->makeElementType = element;
+        call->line = lineIndex; call->column = tokenIndex;
+        if (check(TokenType::Dot) || check(TokenType::LeftBracket)) {
+            auto root = std::make_shared<AccessExpression>();
+            root->line = call->line; root->column = call->column;
+            root->baseName = call->callee;
+            root->expression = call;
+            return parseAccessChain(root);
+        }
+        if (check(TokenType::Arrow)) return parseCast(call);
+        return call;
     }
     else if (currentToken.type == TokenType::Identifier && peek().type == TokenType::LeftBracket)
     {
@@ -592,7 +623,13 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
     }
     else if (currentToken.type == TokenType::LeftBracket && (peek().type == TokenType::Type || isLambdaHeader()))
     {
-        // [i8]func(i8: a) -> a*a
+        // У лямбды своя область видимости. Внешний _ в неё не протекает.
+        struct RestoreStage {
+            BinaryOpNode*& slot;
+            BinaryOpNode* outer;
+            ~RestoreStage() { slot = outer; }
+        } restore{pipeStage, pipeStage};
+        pipeStage = nullptr;
         advance(); // [
 
         std::shared_ptr<TypeNode> returnType = getFullType();
@@ -620,7 +657,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
         if(check(TokenType::Arrow))
         {
             advance(); // Переходим к следующему токену
-            auto expression = parseExpression();
+            auto expression = parseBinary(restore.outer ? 1 : 0);
             // Тело-выражение сразу становится блоком с return: литерал [1, 2] и {..} тоже BlockNode, семантика спутала бы их с телом
             std::shared_ptr<ASTNode> statement = expression;
             if (returnType->toString() != "void") statement = std::make_shared<ReturnNode>(expression);
@@ -777,7 +814,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             auto call = std::make_shared<CallNode>();
             call->line = lineIndex; call->column = tokenIndex; // Устанавливаем строку и колонку для узла
             call->callee = "defined";
-            call->arguments.push_back(parseExpression());
+            call->arguments.push_back(parseUnary());
             return call;
         }
     }

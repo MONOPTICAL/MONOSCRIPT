@@ -24,6 +24,7 @@ struct StructLayout {
     llvm::StructType*                                type = nullptr;
     llvm::Function*                                  constructor = nullptr;
     std::map<std::string, unsigned>                  fieldIndex;
+    std::map<std::string, unsigned>                  lateFlags;
     std::vector<std::shared_ptr<VariableAssignNode>> fields;
     std::map<std::string, std::shared_ptr<FunctionNode>> methods;
     bool                                             hasReferences = false; // Иначе память без ссылок: сборщику просматривать незачем
@@ -118,6 +119,9 @@ public:
 
     struct ResultHandler { llvm::BasicBlock* block; llvm::Value* slot; };
     std::vector<ResultHandler> ResultHandlers;
+    struct ReturnHandler { llvm::BasicBlock* block; llvm::Value* slot; };
+    ReturnHandler pendingReturn{};
+    llvm::Value* emitReturn(llvm::Value* value = nullptr);
     std::vector<llvm::BasicBlock*> PanicHandlers;
     llvm::Value* PanicContext = nullptr;
     llvm::StructType* getPanicStruct();
@@ -141,9 +145,12 @@ public:
     llvm::Value*                        createArray(llvm::Type* elementType, llvm::Value* size);
     llvm::Value*                        getArrayData(llvm::Value* array);
     llvm::Value*                        getArrayLength(llvm::Value* array);
+    llvm::Value*                        getStringLength(llvm::Value* text);
+    llvm::Value*                        getStringElementPtr(llvm::Value* text, llvm::Value* wideIndex, int line);
     // Адрес элемента с проверкой границ, line для сообщения об ошибке
     llvm::Value*                        getArrayElementPtr(llvm::Value* array, llvm::Type* elementType, llvm::Value* index, int line);
 
+    void checkIndex(llvm::Value* wideIndex, llvm::Value* length, int line);
 
     CodeGenContext(const std::string& moduleName = "ms_module", llvm::LLVMContext* externalContext = nullptr)
         : OwnedContext(externalContext ? nullptr : std::make_unique<llvm::LLVMContext>()),

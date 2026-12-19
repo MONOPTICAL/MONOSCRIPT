@@ -16,4 +16,5 @@ namespace lineedit {
 
     std::string highlight(const std::string& code);
     extern std::vector<std::string> words;      // Имена сессии для Tab, сверх ключевых слов и встроенных функций
+    extern std::vector<std::string> modules;    // Модули std для Tab после use и |>, REPL обновляет список сам
 }

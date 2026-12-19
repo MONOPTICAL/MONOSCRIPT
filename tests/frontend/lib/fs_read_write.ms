@@ -5,18 +5,22 @@
 // expect-output: 0
 // expect-output: привет 12
 
+use
+|> mono.core.fs
+|> mono.core.strings
+
 [result<void>]run()
 |   string path = "ms_test_fs_read_write.txt"
-|   writeFile(path, "hello\n")?
-|   appendFile(path, "world\n")?
-|   string text = readFile(path)?
-|   for line in split(strim(text), "\n")
+|   fs.writeFile(path, "hello\n")?
+|   fs.appendFile(path, "world\n")?
+|   string text = fs.readFile(path)?
+|   for line in strings.split(strings.trim(text), "\n")
 |   |   echo(line)
-|   echo(cstr(len(text)) + " " + cstr(endsWith(text, "\n")))
-|   writeFile(path, "")?
-|   echo(cstr(len(readFile(path)?)))
-|   writeFile(path, "привет")?
-|   string ru = readFile(path)?
+|   echo(cstr(len(text)) + " " + cstr(strings.endsWith(text, "\n")))
+|   fs.writeFile(path, "")?
+|   echo(cstr(len(fs.readFile(path)?)))
+|   fs.writeFile(path, "привет")?
+|   string ru = fs.readFile(path)?
 |   echo(ru + " " + cstr(len(ru)))
 |   return ok()
 

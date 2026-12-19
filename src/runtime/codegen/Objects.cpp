@@ -30,7 +30,10 @@ namespace Objects
     {
         if (!node || isPlainLiteral(node)) return true;
         if (auto identifier = std::dynamic_pointer_cast<IdentifierNode>(node)) return identifier->name != "self";
-        if (auto binary = std::dynamic_pointer_cast<BinaryOpNode>(node)) return avoidsSelf(binary->left, layout) && avoidsSelf(binary->right, layout);
+        if (auto binary = std::dynamic_pointer_cast<BinaryOpNode>(node)) {
+            if (binary->op == "|>") return (binary->pipeBinding.empty() || avoidsSelf(binary->left, layout)) && avoidsSelf(binary->pipe, layout);
+            return avoidsSelf(binary->left, layout) && avoidsSelf(binary->right, layout);
+        }
         if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) return avoidsSelf(unary->operand, layout);
         if (auto block = std::dynamic_pointer_cast<BlockNode>(node)) {
             for (const auto& element : block->statements) if (!avoidsSelf(element, layout)) return false;
@@ -87,11 +90,18 @@ namespace Objects
                 if (!field) continue;
 
                 llvm::Type* type = context.getLLVMType(fieldType(*field), context.TheContext);
+                if (field->fixedCount) type = llvm::ArrayType::get(type, field->fixedCount);
                 layout.fieldIndex[field->name] = fieldTypes.size();
                 layout.fields.push_back(field);
                 layout.hasReferences = layout.hasReferences || type->isPointerTy();
                 fieldTypes.push_back(type);
             }
+        }
+        // Флаги после данных сохраняют обычные индексы пользовательских полей.
+        for (const auto& field : layout.fields) {
+            if (!field->isLate) continue;
+            layout.lateFlags[field->name] = fieldTypes.size();
+            fieldTypes.push_back(context.Builder.getInt1Ty());
         }
         layout.type = llvm::StructType::create(context.TheContext, fieldTypes, "ms_struct_" + node.name);
 
@@ -143,7 +153,11 @@ namespace Objects
         for (size_t i = 0; i < layout.fields.size(); i++) {
             context.CurrentLine = layout.fields[i]->line;
             llvm::Value* field = context.Builder.CreateStructGEP(layout.type, object, i);
-            if (skipped.count(layout.fields[i]->name)) { // atomic-память не обнулена: ноль пишем сами
+            if (layout.fields[i]->isLate) {
+                auto flag = context.Builder.CreateStructGEP(layout.type, object, layout.lateFlags.at(layout.fields[i]->name));
+                context.Builder.CreateStore(context.Builder.getFalse(), flag);
+            }
+            if (layout.node->reprC || layout.fields[i]->isLate || skipped.count(layout.fields[i]->name)) { // atomic-память не обнулена: ноль пишем сами
                 context.Builder.CreateStore(llvm::Constant::getNullValue(layout.type->getElementType(i)), field);
                 continue;
             }
@@ -254,7 +268,19 @@ namespace Objects
             for (const auto& field : layout.fields)
                 if (llvm::Function* inner = deepCopyFunction(context, fieldType(*field))) {
                     llvm::Value* slot = b.CreateStructGEP(layout.type, copy, layout.fieldIndex.at(field->name));
+                    llvm::BasicBlock* done = nullptr;
+                    if (field->isLate) {
+                        auto flag = b.CreateStructGEP(layout.type, copy, layout.lateFlags.at(field->name));
+                        auto present = llvm::BasicBlock::Create(context.TheContext, "copy.present", function);
+                        done = llvm::BasicBlock::Create(context.TheContext, "copy.next", function);
+                        b.CreateCondBr(b.CreateLoad(b.getInt1Ty(), flag), present, done);
+                        b.SetInsertPoint(present);
+                    }
                     b.CreateStore(b.CreateCall(inner, {b.CreateLoad(ptr, slot)}), slot);
+                    if (done) {
+                        b.CreateBr(done);
+                        b.SetInsertPoint(done);
+                    }
                 }
         }
         b.CreateRet(copy);

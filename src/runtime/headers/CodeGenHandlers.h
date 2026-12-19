@@ -17,12 +17,15 @@ namespace Declarations {
 };
 
 namespace Arrays {
+    void                            emitCopyInto(CodeGenContext& context, CallNode& node);
+    llvm::Value*                    emitSizing(CodeGenContext& context, CallNode& node);
+    void                            ensureCapacity(CodeGenContext& context, llvm::Value* array, llvm::Type* element, llvm::Value* requested, int line);
     bool                            isLiteral(const std::shared_ptr<ASTNode>& expression);
     llvm::Value*                    emitValue(CodeGenContext& context, const std::shared_ptr<ASTNode>& expression, const std::shared_ptr<TypeNode>& type);
     llvm::Value*                    emitLiteral(CodeGenContext& context, const std::shared_ptr<ASTNode>& literal, const std::shared_ptr<TypeNode>& arrayType);
     llvm::Value*                    handleArrayInitialization(CodeGenContext& context, VariableAssignNode& node, llvm::Type* varType, const std::shared_ptr<TypeNode>& arrayType);
     // Адрес элемента, на который указывает цепочка a[i][j], и его тип
-    llvm::Value*                    emitElementPtr(CodeGenContext& context, AccessExpression& root, llvm::Type*& elementType, bool forWrite = false);
+    llvm::Value*                    emitElementPtr(CodeGenContext& context, AccessExpression& root, llvm::Type*& elementType, bool forWrite = false, llvm::Value** lateFlag = nullptr);
     // Вызов значения func<..., R>: closure это объект замыкания, первое поле адрес функции. nullptr, если R это void
     llvm::Value*                    emitClosureCall(CodeGenContext& context, llvm::Value* closure, const std::shared_ptr<TypeNode>& funcType,
                                                     const std::vector<std::shared_ptr<ASTNode>>& arguments);

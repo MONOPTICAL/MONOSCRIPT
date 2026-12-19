@@ -64,6 +64,8 @@ public:
     // Печать готовой ошибки и остановка: так ошибаются парсер и линкер, у которых ещё нет общей таблицы
     [[noreturn]] void fail(const Diagnostic& diagnostic);
     void print(const Diagnostic& diagnostic);
+    void note(const std::string& message, int line = -1, int column = -1);
+    std::string location(int line) const;
     // Место токена tokenIndex в строке lineTokens файла file: настоящая строка, колонка и ширина
     Diagnostic locate(const std::string& file, const std::vector<Token>& lineTokens, int tokenIndex) const;
 

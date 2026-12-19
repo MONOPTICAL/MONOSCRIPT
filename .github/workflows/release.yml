@@ -37,7 +37,14 @@ jobs:
           sudo apt-get update
           # zlib/zstd/libxml2/polly: на них ссылается LLVMConfig.cmake из этих пакетов, без них find_package падает
           sudo apt-get install -y llvm-$LLVM_VERSION llvm-$LLVM_VERSION-dev libpolly-$LLVM_VERSION-dev \
-            zlib1g-dev libzstd-dev libxml2-dev libgc-dev g++-12
+            zlib1g-dev libzstd-dev libxml2-dev libgc-dev libz3-dev g++-12
+
+      - name: Install Souffle for MONOSAFE
+        run: |
+          deb=x86_64-ubuntu-2204-souffle-2.5-Linux.deb
+          curl -fsSLO "https://github.com/souffle-lang/souffle/releases/download/2.5/$deb"
+          echo "c21e2f8153c140499f5b2aa30a148dddec7be5663e36071466cdc225a6682f9fe699b939241c7c28258ee96d1e2c2fe5585e9e8e6b74fb20172f06d2b40774da  $deb" | sha512sum -c -
+          sudo apt-get install -y "./$deb"
 
       # Не через dlang-community/setup-dlang: политика MONOPTICAL пускает только actions от GitHub,
       # самой организации или проверенные в Marketplace. Хеш закреплён, чтобы подменённый пакет не собрался
@@ -52,7 +59,7 @@ jobs:
       - name: Build
         # libstdc++ статически: иначе бинарник требует libstdc++ не старее, чем у gcc-12
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DMS_REQUIRE_SOUFFLE=ON -DMS_BUNDLE_Z3=ON \
             -DLLVM_DIR=/usr/lib/llvm-$LLVM_VERSION/lib/cmake/llvm \
             "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"
           cmake --build build -j"$(nproc)"
@@ -77,7 +84,8 @@ jobs:
           tar -czf "$ASSET" -C staging .
           sha256sum "$ASSET" > "$ASSET.sha256"
           echo "Needs glibc: $(objdump -T staging/bin/ms | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
-          ldd staging/bin/ms
+          ldd staging/bin/ms | grep 'libz3.*lib/monoscript/'
+          staging/bin/ms --verify-strict --verbose tests/monosafe/proven.ms 2>&1 | grep 'Souffle:'
 
       # Ставим архив тем же install.sh, что и пользователи, с подставным сервером вместо GitHub,
       # и запускаем программу без исходников рядом: так ловится и сломанный архив, и сломанный скрипт
@@ -125,7 +133,7 @@ jobs:
       - name: Install toolchain
         run: |
           pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-llvm22 mingw-w64-ucrt-x86_64-gc \
-            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-z3 mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python
           # LDC архивом, а не action: политика MONOPTICAL пускает только actions от GitHub
           curl -fsSL -o ldc.7z "https://github.com/ldc-developers/ldc/releases/download/v$LDC_VERSION/ldc2-$LDC_VERSION-windows-x64.7z"
           echo "$LDC_SHA256  ldc.7z" | sha256sum -c -
@@ -151,6 +159,7 @@ jobs:
         run: |
           ./ms.exe --run_tests
           python -I tests/cli_paths.py ./ms.exe
+          python -I tests/monosafe/check.py ./ms.exe
 
       - name: Package
         run: |
@@ -167,6 +176,12 @@ jobs:
                 queue="$queue staging/bin/$dll"
               fi
             done
+          done
+          mkdir -p staging/lib/monoscript/Z3-LICENSE
+          pacman -Qlq mingw-w64-ucrt-x86_64-z3 | while read -r path; do
+            if [[ "$path" == */licenses/* && -f "$path" ]]; then
+              cp "$path" staging/lib/monoscript/Z3-LICENSE/
+            fi
           done
           ls staging/bin
           (cd staging && "/c/Program Files/7-Zip/7z.exe" a -tzip -bd "../$ASSET" . >/dev/null)

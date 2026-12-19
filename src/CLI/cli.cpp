@@ -1,5 +1,6 @@
 #include "headers/cli.h"
 #include "headers/ui.h"
+#include "../lexer/headers/Lexer.h"
 #include <filesystem>
 #include <iostream>
 #include <fstream>
@@ -20,14 +21,23 @@ void printHelp(const char* programName) {
     option("--compile OUT FILE", "Build a native executable");
     option("test FILE", "Run the @test functions of a program");
     option("--offOptimization", "Run or build without LLVM optimization");
+    option("--target OS", "Check the program for linux or windows");
     option("--timings", "Show how long each compiler stage took");
     std::cout << "\n" << bold << "INSPECT" << reset << "\n";
+    option("--effects", "Show effect inference and missing declarations");
+    option("--effects-strict", "Require explicit effect declarations in the input file");
+    option("--effects-json", "Print machine-readable effects");
+    option("--fix-effects", "Add missing effect declarations to the input file");
+    option("--verify", "MONOSAFE: check contracts, loops and buffer bounds with CFG + Z3");
+    option("--verify-strict", "Also reject possible violations and unresolved checks");
+    std::cout << "  " << dim << "ms --verify run FILE   |   ms --verify --compile OUT FILE\n"
+              << "  --verbose lists findings, --timings shows the analysis stages" << reset << "\n";
     option("--tokens", "Show tokens");
     option("--ast", "Show AST");
     option("--semantic", "Show semantic analysis");
     std::cout << "\n" << bold << "TEST" << reset << "\n";
     option("--run_tests [FILTER]", "Run the test suite, FILTER selects tests by path");
-    option("--verbose", "Show every test");
+    option("--verbose", "Show every test or MONOSAFE finding");
     std::cout << "\n" << bold << "OTHER" << reset << "\n";
     option("--version", "Show the version");
     std::cout << "\n" << dim << "  Without FILE: an interactive session in a terminal, otherwise the source is read from standard input." << reset << "\n" << std::endl;
@@ -49,6 +59,20 @@ CLIOptions parseArgs(int argc, char* argv[]) {
         } else if (arg == "--version") {
             std::cout << "monoscript " << MS_VERSION << std::endl;
             exit(0);
+        } else if (arg == "--effects") {
+            options.effects = true;
+        } else if (arg == "--effects-strict") {
+            options.effectsStrict = true;
+        } else if (arg == "--effects-json") {
+            options.effectsJson = true;
+        } else if (arg == "--fix-effects") {
+            options.fixEffects = true;
+        } else if (arg == "--verify") {
+            options.verify = true;
+        } else if (arg == "--verify-strict") {
+            options.verifyStrict = options.verify = true;
+        } else if (arg == "--not-verify") {
+            options.verify = false;
         } else if (arg == "--tokens") {
             options.showTokens = true;
         } else if (arg == "--ast") {
@@ -67,6 +91,12 @@ CLIOptions parseArgs(int argc, char* argv[]) {
                 std::cerr << "Error: --compile requires an output file name." << std::endl;
                 exit(1);
             }
+        } else if (arg == "--target") {
+            if (i + 1 >= argc || !Lexer::knownOS(argv[i + 1])) {
+                std::cerr << "Error: --target expects linux or windows." << std::endl;
+                exit(1);
+            }
+            options.target = argv[++i];
         } else if (arg == "--offOptimization") {
             options.offOptimization = true;
         } else if (arg == "--timings") {
@@ -86,7 +116,13 @@ CLIOptions parseArgs(int argc, char* argv[]) {
     if (!options.showTokens && !options.showAST && !options.showSymantic) {
         options.showTokens = options.showAST = options.showSymantic = false;
     }
-    
+
+    if ((options.effectsJson || options.fixEffects) && (options.runJIT || options.compileExecutable ||
+        options.showTokens || options.showAST || options.showSymantic || options.runTests ||
+        (options.effectsJson && options.fixEffects)))
+        throw std::runtime_error("Use --effects-json or --fix-effects in standalone analysis mode");
+    if (options.fixEffects && options.inputFile.empty())
+        throw std::runtime_error("--fix-effects requires a file");
     return options;
 }
 

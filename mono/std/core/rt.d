@@ -30,7 +30,12 @@ enum CODE
     EXITS = 5, // Program exits
     IO_ERROR = 6, // Input/output error
     EOF = 7, // End of file
-    TIMEOUT = 8 // Operation timed out
+    TIMEOUT = 8, // Operation timed out
+    ALREADY_EXISTS = 9,
+    NOT_DIRECTORY = 10,
+    IS_DIRECTORY = 11,
+    DIRECTORY_NOT_EMPTY = 12,
+    NO_SPACE = 13
 }
 
 // line = 0 значит, что строка неизвестна
@@ -89,17 +94,76 @@ extern(C) const(char)* ms_str_at(const char* text, long index, int line, MsPanic
     return text + index;
 }
 
-// Место ещё под один элемент: при нехватке ёмкость удваивается, данные переезжают
+// ABI для ранее собранных программ: старый push запрашивал место под один элемент.
 extern(C) void ms_array_reserve(MsArray* array, size_t elementSize, int hasReferences) nothrow @nogc
 {
-    import core.stdc.string : memcpy;
-    if (array.length < array.capacity) return;
+    ms_array_ensure(array, cast(long)array.length + 1, elementSize, hasReferences, 0, null);
+}
 
-    const int capacity = array.capacity < 4 ? 4 : array.capacity * 2;
-    void* data = allocate(capacity * elementSize, hasReferences != 0);
-    memcpy(data, array.data, array.length * elementSize);
+// Считаем в long: и length + 1, и удвоение capacity могут выйти за пределы int.
+extern(C) void ms_array_ensure(MsArray* array, long requested, size_t elementSize,
+                               int hasReferences, int line, MsPanicContext* panic) nothrow @nogc
+{
+    import core.stdc.string : memcpy, memset;
+    if (requested < 0 || requested > int.max) {
+        ms_raise("array capacity out of range", line, panic);
+        return;
+    }
+    if (requested <= array.capacity) return;
+    long capacity = array.capacity < 4 ? 4L : 2L * array.capacity;
+    if (capacity > int.max) capacity = int.max;
+    if (capacity < requested) capacity = requested;
+    if (capacity > size_t.max / elementSize) {
+        ms_raise("array allocation overflow", line, panic);
+        return;
+    }
+    void* data = allocate(cast(size_t)capacity * elementSize, hasReferences != 0);
+    if (array.length > 0) {
+        memcpy(data, array.data, array.length * elementSize);
+        // Старый буфер может быть частью самого заголовка и остаться доступным GC.
+        if (hasReferences) memset(array.data, 0, array.length * elementSize);
+    }
     array.data = data;
-    array.capacity = capacity;
+    array.capacity = cast(int)capacity;
+}
+
+extern(C) MsArray* ms_array_make(int length, int capacity, size_t elementSize,
+                                 int hasReferences, int line, MsPanicContext* panic) nothrow @nogc
+{
+    import mono.std.core.abi : newArray;
+    if (length < 0 || capacity < length) {
+        ms_raise("make requires 0 <= length <= capacity", line, panic);
+        return null;
+    }
+    if (capacity > size_t.max / elementSize) {
+        ms_raise("array allocation overflow", line, panic);
+        return null;
+    }
+    auto array = newArray(elementSize, capacity, hasReferences != 0);
+    array.length = 0; // resize заполняет только видимую часть
+    return array;
+}
+
+extern(C) void ms_array_resize(MsArray* array, int length, size_t elementSize,
+                               int hasReferences, int line, MsPanicContext* panic) nothrow @nogc
+{
+    import core.stdc.string : memset;
+    if (length < 0) {
+        ms_raise("resize requires a non-negative length", line, panic);
+        return;
+    }
+    if (length > array.capacity) {
+        ms_array_ensure(array, length, elementSize, hasReferences, line, panic);
+        if (panic.pending) return;
+    }
+    if (length < array.length) {
+        if (hasReferences) memset(array.data + length * elementSize, 0, (array.length - length) * elementSize);
+    } else if (length > array.length) {
+        // Для ссылок кодген создаёт каждый объект отдельно и сам увеличивает length.
+        if (hasReferences) return;
+        memset(array.data + array.length * elementSize, 0, (length - array.length) * elementSize);
+    }
+    array.length = length;
 }
 
 extern(C) void ms_panic_result(const char* error, int line, MsPanicContext* panic) nothrow @nogc

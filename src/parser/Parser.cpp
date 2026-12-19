@@ -45,6 +45,37 @@ std::shared_ptr<ASTNode> Parser::parseStatement()
 std::shared_ptr<ASTNode> Parser::parseStatementBody()
 {
     Token currentToken = current();
+    if (currentToken.type == TokenType::Identifier && (currentToken.value == "requires" || currentToken.value == "ensures"))
+        throwError("Contracts must be at the beginning of a function");
+    if (currentToken.type == TokenType::Keyword && currentToken.value == "late") {
+        advance();
+        auto type = getFullType();
+        const auto name = current().value;
+        consume(TokenType::Identifier, "Expected field name after late type");
+        if (!isEndOfLine()) throwError("A late field cannot have an initializer");
+        auto field = std::make_shared<VariableAssignNode>(name, false, type, std::make_shared<NoneNode>());
+        field->isLate = true;
+        return field;
+    }
+    if (currentToken.type == TokenType::Keyword && currentToken.value == "unset") {
+        advance();
+        auto clear = std::make_shared<ReassignMemberNode>();
+        clear->isUnset = true;
+        clear->accessExpression = parseUnary();
+        return clear;
+    }
+    if (currentToken.type == TokenType::LeftBracket && peek().value == "extern") return parseExtern();
+    if (currentToken.type == TokenType::LeftBracket && peek().value == "struct") return parseStruct();
+    if (currentToken.type == TokenType::Keyword && currentToken.value == "unsafe") {
+        int indent = getIndentLevel(lines[lineIndex]);
+        advance();
+        if (!isEndOfLine() || !nextLine() || getIndentLevel(lines[lineIndex]) != indent + 1)
+            throwError("Expected an indented unsafe block");
+        auto block = parseBlock(indent + 1);
+        block->unsafeBlock = true;
+        --lineIndex;
+        return block;
+    }
     // Function declaration
         // [Type]functionName([Type]: variableName ...)
         // [array<i32>]bubbleSort(array<i32>: arr)
@@ -61,16 +92,6 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
     else if (currentToken.type == TokenType::Keyword && currentToken.value == "use")
     {
         return parseUse();
-    }
-    // Struct declaration
-        // [struct] User
-        // |> string name = "name"
-        // |> i32 age = 42
-        // |> bool isActive = true
-        // ↑ if we have left bracket and struct keyword, we have struct declaration
-    else if (currentToken.type == TokenType::LeftBracket && peek().value == "struct")
-    {
-        return parseStruct();
     }
     else if (currentToken.type == TokenType::LeftBracket && peek().value == "enum")
     {
@@ -127,6 +148,22 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
         continueNode->line = lineIndex; continueNode->column = tokenIndex;
         advance();
         return continueNode;
+    }
+    // Присваивание само разбирает пайп справа (в том числе у полей и индексов).
+    else if ([&] {
+        for (size_t i = tokenIndex; i < lines[lineIndex].size(); ++i) {
+            const auto& token = lines[lineIndex][i];
+            if (token.type == TokenType::Operator &&
+                (token.value == "=" || token.value == "^=" || isCompoundAssignment(token.value))) return false;
+            if (token.type == TokenType::PipeArrow) return true;
+        }
+        if (lineIndex + 1 >= lines.size()) return false;
+        const auto& next = lines[lineIndex + 1];
+        const size_t indent = getIndentLevel(next);
+        return indent < next.size() && next[indent].type == TokenType::PipeArrow;
+    }())
+    {
+        return parseExpression();
     }
     // Переменная с типом из namespace: Xyi.x p = Xyi.x()
     else if (currentToken.type == TokenType::Identifier && peek().type == TokenType::Dot

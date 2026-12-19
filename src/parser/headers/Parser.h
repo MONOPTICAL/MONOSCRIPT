@@ -32,11 +32,13 @@ private:
     std::vector<std::vector<Token>> lines; // вектор токенов
     std::string moduleName; // имя модуля
     bool foreign = false;
+    FunctionContracts* activeContract = nullptr;
+    bool inPostcondition = false, inSnapshot = false;
     bool isLibrary() const { return foreign; }
     int lineIndex; // индекс текущей строки токенов
     int tokenIndex; // индекс текущего токена в строке
     int currentIndent; // текущий уровень отступа
-    bool isPipe;
+    BinaryOpNode* pipeStage = nullptr; // ближайшая правая часть пайпа
     std::map<std::string, std::string> typeSubstitution; // При разборе копии шаблона: T -> конкретный тип
     std::shared_ptr<std::vector<std::vector<Token>>> sharedLines; // Токены для копий шаблонов, одни на весь файл
     std::shared_ptr<ASTNode> currentNode; // указатель на текущий узел AST
@@ -57,7 +59,9 @@ private:
     std::shared_ptr<ASTNode> parseStatement(); // Ставит узлу место его начала: ошибка подчёркивает строку оператора
     std::shared_ptr<ASTNode> parseStatementBody();
     std::shared_ptr<ASTNode> parseExpression();
-    std::shared_ptr<FunctionNode> parseFunction();
+    std::shared_ptr<FunctionNode> parseFunction(const std::string& foreignLibrary = {});
+    std::shared_ptr<ASTNode> parseExtern();
+    std::shared_ptr<ASTNode> parseCStruct(const std::string& name);
     std::shared_ptr<BlockNode> parseBlock(int);
     std::shared_ptr<ASTNode> parseAssignment(bool);
     std::shared_ptr<ASTNode> parseIf();

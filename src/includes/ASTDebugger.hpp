@@ -22,6 +22,9 @@ class ASTDebugger
                 else 
                     debug(func->returnType, 1);
 
+                for (auto& e : func->contracts.pre) { printIndent(indent + 2); std::cout << "[requires]\n"; debug(e, indent + 4); }
+                for (auto& [name, e] : func->contracts.snapshots) { printIndent(indent + 2); std::cout << name << "\n"; debug(e, indent + 4); }
+                for (auto& e : func->contracts.post) { printIndent(indent + 2); std::cout << "[ensures]\n"; debug(e, indent + 4); }
                 if (func->labels.size() > 0) {
                     printIndent(indent + 2); std::cout << "[Labels]: ";
                     for (const auto& label : func->labels) std::cout << label << " ";
@@ -62,6 +65,10 @@ class ASTDebugger
                 if (attempt->panicBody) {
                     printIndent(indent); std::cout << "[Panic] " << attempt->panicName << "\n";
                     debug(attempt->panicBody, indent + 2);
+                }
+                if (attempt->finallyBody) {
+                    printIndent(indent); std::cout << "[Finally]\n";
+                    debug(attempt->finallyBody, indent + 2);
                 }
             }
             else if(auto ifNode = std::dynamic_pointer_cast<IfNode>(node))

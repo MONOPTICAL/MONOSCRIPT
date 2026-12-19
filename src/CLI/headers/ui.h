@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdio>
+#include <functional>
 #include <string>
 
 // Оформление CLI. Цвет и анимация только в настоящем терминале: в конвейере и в тестах вывод остаётся простым текстом.
@@ -28,6 +29,7 @@ bool isTerminal(FILE* stream);
     // Стадии компилятора: живая полоса с названием стадии и замером времени.
     // Новый слой компилятора (безопасность, математические проверки) это один вызов stage и +1 в числе стадий у pipelineBegin.
     // keepLines: завершённые стадии остаются на экране строками с галочкой
+    void withDiagnostic(const std::function<void()>& print);
     void pipelineBegin(int totalStages, bool keepLines);
     void stage(const std::string& name);
     void stageDetail(const std::string& detail); // Что именно сейчас внутри стадии, например имя функции

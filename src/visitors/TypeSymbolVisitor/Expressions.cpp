@@ -12,6 +12,12 @@ bool isLiteralExpression(const std::shared_ptr<ASTNode>& node) {
 }
 
 void TypeSymbolVisitor::visit(BinaryOpNode& node) {
+    // Правая часть пайпа это функция, а не значение: sum нельзя обойти как переменную, sum(2) нельзя звать без x
+    if (node.op == "|>") {
+        lowerPipe(node);
+        return;
+    }
+
     node.left->accept(*this);
     node.right->accept(*this);
 
@@ -48,6 +54,7 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
                 if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(base->second); var && var->isConst)
                     LogError("Constant '" + baseId->name + "' can only call @pure methods, not " + methodName, node.shared_from_this());
         }
+        analysis.call(node, method.get(), call->arguments, 1);
         node.overload = method;
         node.inferredType = method->returnType;
         return;
@@ -110,7 +117,21 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
     }
 
     // "-"
-    if (node.op == "-" || node.op == "sub" || node.op == "fsub") {
+    if (node.op == "-" || node.op == "ptrdiff" || node.op == "sub" || node.op == "fsub") {
+        auto ptr = std::dynamic_pointer_cast<GenericTypeNode>(leftType);
+        if (ptr && ptr->baseName == "ptr") {
+            if (!contexts.back().unsafeDepth)
+                LogError("Pointer subtraction requires unsafe", node.shared_from_this());
+            if (leftType->toString() != rightType->toString() || ptr->typeParameters.front()->toString() == "void")
+                LogError("Pointer subtraction requires matching non-void pointer types", node.shared_from_this());
+            auto element = ptr->typeParameters.front();
+            auto record = registry.findStruct(element->toString());
+            if (!isCScalar(element) && !(record && record->reprC))
+                LogError("Pointer subtraction requires a C element type", node.shared_from_this());
+            node.op = "ptrdiff";
+            node.inferredType = registry.findType(sizeof(void*) == 8 ? "i64" : "i32");
+            return;
+        }
         handleMinusOperator(root, leftType, rightType);
         finish();
         return;
@@ -161,6 +182,12 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         return "";
     };
 
+    // Сравнение, уже опущенное в icmp_/fcmp_/strcmp_: аргументы вызова обходятся повторно, тип остаётся i1
+    if (node.op.starts_with("icmp_") || node.op.starts_with("fcmp_") || node.op.starts_with("strcmp_")) {
+        node.inferredType = registry.findType("i1");
+        return;
+    }
+
     // "==", "!=", "<", ">", "<=", ">="
     if (getCmpOp(node.op) != "") {
         handleCompareOperator(root, leftType, rightType);
@@ -174,10 +201,113 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         finish();
         return;
     }
+}
 
-    // Синтаксис есть, а работы с ним пока нет
-    if (node.op == "|>")
-        LogError("Operator '" + node.op + "' is not implemented yet", node.right);
+// Последнее звено strings.trim или user.describe: туда подставляется вызов
+static std::shared_ptr<AccessExpression> lastAccessLink(const std::shared_ptr<AccessExpression>& access) {
+    auto last = access;
+    while (auto next = std::dynamic_pointer_cast<AccessExpression>(last->nextAccess)) last = next;
+    return last;
+}
+
+static std::shared_ptr<CallNode> pipeCall(const std::shared_ptr<ASTNode>& calleeValue, const std::shared_ptr<ASTNode>& argument) {
+    auto call = std::make_shared<CallNode>();
+    call->calleeValue = calleeValue;
+    call->arguments.push_back(argument);
+    call->line = calleeValue->line;
+    call->column = calleeValue->column;
+    return call;
+}
+
+void TypeSymbolVisitor::lowerPipe(BinaryOpNode& node) {
+    if (node.pipe) return;
+    if (!node.left || !node.right)
+        LogError("Pipe expects a value on the left and a function on the right", node.shared_from_this());
+
+    // Обычный вызов сохраняет контекстную типизацию аргументов.
+    // Для tap и _ тип входа нужен до проверки правой части.
+    auto input = node.left;
+    std::shared_ptr<TypeNode> sourceType;
+    if (!node.pipeBinding.empty()) {
+        node.left->accept(*this);
+        sourceType = node.left->implicitCastTo ? node.left->implicitCastTo : node.left->inferredType;
+        if (!sourceType || sourceType->toString() == "void")
+            LogError("Pipe input must have a value", node.left);
+        bool constant = false;
+        auto origin = node.left;
+        while (auto stage = std::dynamic_pointer_cast<BinaryOpNode>(origin)) {
+            if (!stage->tap) break;
+            origin = stage->left;
+        }
+        if (auto id = std::dynamic_pointer_cast<IdentifierNode>(origin)) {
+            auto it = contexts.back().variables.find(id->name);
+            if (it != contexts.back().variables.end())
+                if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(it->second))
+                    constant = var->isConst;
+        }
+        auto var = std::make_shared<VariableAssignNode>(node.pipeBinding, constant, sourceType, node.left);
+        var->inferredType = sourceType;
+        contexts.back().variables[node.pipeBinding] = var;
+        input = std::make_shared<IdentifierNode>(node.pipeBinding);
+        input->line = node.left->line;
+        input->column = node.left->column;
+    }
+
+    // x |> f()? : сначала вызвать f(x), потом развернуть result
+    std::shared_ptr<ASTNode> core = node.right;
+    std::vector<std::shared_ptr<UnaryOpNode>> unwraps;
+    while (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(core)) {
+        if (unary->op != "try") break;
+        unwraps.push_back(unary);
+        core = unary->operand;
+    }
+
+    std::shared_ptr<ASTNode> applied;
+    if (node.explicitInput) {
+        applied = core;
+    } else if (auto call = std::dynamic_pointer_cast<CallNode>(core)) {
+        call->arguments.insert(call->arguments.begin(), input);
+        applied = call;
+    } else if (auto id = std::dynamic_pointer_cast<IdentifierNode>(core)) {
+        auto call = std::make_shared<CallNode>(id->name, std::vector<std::shared_ptr<ASTNode>>{input});
+        call->line = id->line;
+        call->column = id->column;
+        applied = call;
+    } else if (std::dynamic_pointer_cast<LambdaNode>(core)) {
+        applied = pipeCall(core, input);
+    } else if (auto access = std::dynamic_pointer_cast<AccessExpression>(core)) {
+        auto last = lastAccessLink(access);
+        if (auto call = std::dynamic_pointer_cast<CallNode>(last->expression)) {
+            call->arguments.insert(call->arguments.begin(), input);
+            applied = access;
+        } else if (auto id = std::dynamic_pointer_cast<IdentifierNode>(last->expression)) {
+            auto call = std::make_shared<CallNode>(id->name, std::vector<std::shared_ptr<ASTNode>>{input});
+            call->line = id->line;
+            call->column = id->column;
+            last->expression = call;
+            if (last->baseName.empty()) last->baseName = id->name;
+            applied = access;
+        } else {
+            applied = pipeCall(core, input);
+        }
+    } else {
+        applied = pipeCall(core, input);
+    }
+
+    std::shared_ptr<ASTNode> lowered = applied;
+    for (auto it = unwraps.rbegin(); it != unwraps.rend(); ++it) {
+        (*it)->operand = lowered;
+        lowered = *it;
+    }
+
+    auto savedCast = node.implicitCastTo;
+    lowered->accept(*this);
+    if (!node.pipeBinding.empty()) contexts.back().variables.erase(node.pipeBinding);
+    if (node.tap && lowered->inferredType && lowered->inferredType->toString().starts_with("result<"))
+        LogError("Tap cannot discard result<T>, handle it with '?'", node.right);
+    node.pipe = lowered;
+    node.inferredType = node.tap ? sourceType : (lowered->implicitCastTo ? lowered->implicitCastTo : lowered->inferredType);
+    node.implicitCastTo = savedCast;
 }
 
 void TypeSymbolVisitor::visit(UnaryOpNode& node) {

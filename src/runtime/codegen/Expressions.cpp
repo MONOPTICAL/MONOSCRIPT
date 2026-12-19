@@ -111,6 +111,16 @@ llvm::Value* Expressions::handleBinaryOperation(CodeGenContext& context, BinaryO
         right = TypeConversions::applyImplicitCast(context, right, node.right->implicitCastTo, "right", TypeConversions::isUnsignedNode(node.right));
     }
     
+    if (node.op == "ptrdiff") {
+        auto ptr = std::static_pointer_cast<GenericTypeNode>(node.left->inferredType);
+        auto element = ptr->typeParameters.front();
+        auto record = context.Structs.find(element->toString());
+        auto type = record == context.Structs.end() ? context.getLLVMType(element, context.TheContext) : record->second.type;
+        auto& b = context.Builder;
+        auto diff = b.CreatePtrDiff(type, left, right);
+        return b.CreateIntCast(diff, b.getIntPtrTy(context.TheModule->getDataLayout()), true);
+    }
+
     // Семантика приводит не всё: элемент массива или вызов могут прийти с другим типом.
     // Через convertValueToType, чтобы i1 расширялся как 0 или 1
     if (left->getType() != right->getType()) {
@@ -390,7 +400,7 @@ llvm::Value* Expressions::handleUnaryOperation(CodeGenContext& context, UnaryOpN
         context.Builder.CreateStore(context.Builder.getInt8(0), context.Builder.CreateStructGEP(destinationLayout, propagated, 0));
         context.Builder.CreateStore(code, context.Builder.CreateStructGEP(destinationLayout, propagated, 1));
         context.Builder.CreateStore(error, context.Builder.CreateStructGEP(destinationLayout, propagated, 2));
-        context.Builder.CreateRet(propagated);
+        context.emitReturn(propagated);
         }
         context.Builder.SetInsertPoint(okBlock);
         if (node.inferredType->toString() == "void") return nullptr;
