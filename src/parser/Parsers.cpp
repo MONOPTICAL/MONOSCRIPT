@@ -251,7 +251,7 @@ std::shared_ptr<ASTNode> Parser::parseIf()
             if (isEndOfLine()) throwError("Expected a statement after ':'");
             if (check(TokenType::LeftBracket) || (check(TokenType::Keyword) &&
                 current().value != "return" && current().value != "break" &&
-                current().value != "continue" && current().value != "const" && current().value != "final"))
+                current().value != "continue" && current().value != "unset" && current().value != "const" && current().value != "final"))
                 throwError("Inline if/else requires a single simple statement");
             auto body = std::make_shared<BlockNode>();
             body->line = lineIndex; body->column = tokenIndex;
@@ -865,7 +865,7 @@ std::shared_ptr<BlockNode> Parser::parseInlineHandler() {
         if (isEndOfLine()) throwError("Expected statement in local error handler");
         if (check(TokenType::LeftBracket) || (check(TokenType::Keyword) &&
             current().value != "return" && current().value != "break" &&
-            current().value != "continue" && current().value != "const" && current().value != "final"))
+            current().value != "continue" && current().value != "unset" && current().value != "const" && current().value != "final"))
             throwError("Local error handler requires simple statements");
         const int line = lineIndex;
         body->statements.push_back(parseStatement());

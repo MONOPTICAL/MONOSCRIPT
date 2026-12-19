@@ -225,6 +225,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                 memberLink->inferredType = currentType;
             }
             else if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(*fieldIt)) {
+                if (!memberLink->nextAccess) node.lateField = var->isLate;
                 currentType = var->type;
                 currentStructDef = registry.findStruct(currentType->toString()); 
                 // Кодгену нужен тип на каждом звене: сам он типы не выводит
@@ -379,6 +380,8 @@ void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, boo
 
 void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
     auto access = std::dynamic_pointer_cast<AccessExpression>(node.accessExpression);
+    if (node.isUnset && (!access || access->implicitCastTo))
+        LogError("unset requires a late field", node.shared_from_this());
     if (!access)
         LogError("Left side of member assignment is not an access expression", node.shared_from_this());
 
@@ -422,6 +425,11 @@ void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
         LogError("Strings are immutable, build a new string instead", node.accessExpression);
     if (lastAccessResultField)
         LogError("Fields of a result are read-only, return a new ok() or err() instead", node.accessExpression);
+    if (node.isUnset) {
+        if (!access->lateField) LogError("unset requires a late field", node.shared_from_this());
+        node.inferredType = registry.findType("void");
+        return;
+    }
     std::string targetTypeStr = targetType->toString();
 
     if (std::dynamic_pointer_cast<BlockNode>(node.expression)) {

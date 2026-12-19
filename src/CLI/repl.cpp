@@ -72,7 +72,7 @@ void onInterrupt(int) {
     if (running) REPL_LONGJMP(2);
 }
 
-const std::string KW = "(?:if|else|while|for|in|return|break|continue|and|or|not|is|use|const|final|public|private|this|defined|true|false|null|none|struct|attempt|panic|namespace)\\b";
+const std::string KW = "(?:if|else|while|for|in|return|break|continue|and|or|not|is|use|const|final|public|private|this|defined|late|unset|true|false|null|none|struct|attempt|panic|namespace)\\b";
 // Объявление переменной, как в грамматике MONOSCRIPT-vscode: `i32 n = 5`, `const array<i32> a = []`, `n ^= 5`
 const std::regex TYPED_DECL("^(?:(?:const|final)\\s+)?(?!" + KW + ")[A-Za-z_][\\w.]*(?:<[^=]*>)?\\s+(?!" + KW + ")[A-Za-z_]\\w*\\s*(?:$|//|=(?!=))");
 const std::regex INFERRED_DECL("^(?:final\\s+)?[A-Za-z_]\\w*\\s*\\^=");

@@ -30,7 +30,7 @@ The full tour: types, syntax, error handling and the native ABI. For the short p
 - `map<K, V>` — key-value mappings
 - `struct` — user-defined structures, also generic: `[struct]Stack<T>`
 
-A generic struct gets its type arguments from where the value goes: `Stack<i32> s = Stack()`, a `return Stack()` from a function returning `Stack<i32>`, or a field default. A field of type `T` may have no value and starts as the zero value of its type: `0`, `""`, an empty collection or a new struct. Each `Stack<i32>` is a separate copy, like a generic function; an operation `T` does not support is reported when that copy is checked. A generic function cannot take `Stack<T>` yet, use a method instead.
+A generic struct gets its type arguments from where the value goes: `Stack<i32> s = Stack()`, a `return Stack()` from a function returning `Stack<i32>`, or a field default. A regular field of type `T` may have no value and starts as the zero value of its type: `0`, `""`, an empty collection or a new struct. Each `Stack<i32>` is a separate copy, like a generic function; an operation `T` does not support is reported when that copy is checked. A generic function cannot take `Stack<T>` yet, use a method instead.
 
 An integer converts implicitly only when every value fits: `u8` into `u16`, `i16` or `i32`, `i8` into `i64`. A signed value never becomes unsigned implicitly, and mixing `i32` with `u32` in one expression is an error, so write `->u32`. An explicit integer cast keeps the low bits: `300->u8` is 44 and `(-1)->u8` is 255. A float that does not fit the target integer type panics. An unsigned literal is at most the `i64` maximum; build larger `u64` values with an expression, such as `bnot 0->u64`.
 
@@ -512,6 +512,45 @@ A lambda captures every local it can see, so `spawn` copies all of them, used or
 ```
 
 Inside a method, `self` is the object. A constant object can only call `@pure` methods, and a `@pure` method cannot change `self`.
+
+### Late fields and Option
+
+A `late` field starts empty, even for a generic type parameter. The constructor reserves space for the field and a presence flag without constructing its value. Only struct fields can use `late`. They require an explicit type and cannot have an initializer.
+
+```ms
+[struct]Entry
+|   late string name
+
+[i32]main()
+|   Entry entry = Entry()
+|   entry.name = ""
+|   if defined entry.name: echo("present")
+|   unset entry.name
+|   return 0
+```
+
+Assignment sets the flag even for zero, false or an empty string. `unset` clears the flag and releases the stored reference. Clearing an empty field is fine. Reading an empty field triggers a catchable panic. In `defined a.b.c` and `unset a.b.c`, only the last field skips the read check. Accessing an empty `a.b` still panics. The same mutation rules as field assignment apply to `unset`.
+
+Import `mono.core.option` for a reusable `Option<T>`. Like other structs, an option is shared by reference. Use `copy` for an independent wrapper with a shallow copy of the value.
+
+```ms
+use mono.core.option
+
+[struct]Node
+|   i32 value = 0
+|   Option<Node> left = Option()
+|   Option<Node> right = Option()
+
+[i32]main()
+|   Option<i32> number = Option()
+|   number.set(42)
+|   if number.hasValue(): echo(cstr(number.unwrap()))
+|   number.reset()
+|   echo(cstr(number.unwrapOr(10)))
+|   return 0
+```
+
+`unwrap()` panics on an empty option. `unwrapOr(fallback)` takes an ordinary argument, so the fallback is evaluated even when the option contains a value. Creating an empty `Option<Node>` does not construct a `Node`.
 
 ### Enums
 

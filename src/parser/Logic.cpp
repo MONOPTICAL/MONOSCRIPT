@@ -787,7 +787,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             auto call = std::make_shared<CallNode>();
             call->line = lineIndex; call->column = tokenIndex; // Устанавливаем строку и колонку для узла
             call->callee = "defined";
-            call->arguments.push_back(parseExpression());
+            call->arguments.push_back(parseUnary());
             return call;
         }
     }

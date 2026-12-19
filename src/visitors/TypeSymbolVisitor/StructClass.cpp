@@ -22,7 +22,7 @@ static bool constructsItself(const std::string& name, const std::string& target,
 
     for (const auto& statement : body->statements) {
         auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement);
-        if (!field) continue;
+        if (!field || field->isLate) continue;
 
         std::vector<std::string> constructed;
         if (field->type && registry.findStruct(field->type->toString())) constructed.push_back(field->type->toString());
@@ -67,7 +67,7 @@ void TypeSymbolVisitor::instantiateStruct(const std::string& name)
         for (auto& statement : block->statements) {
             auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement);
             auto none = field ? std::dynamic_pointer_cast<NoneNode>(field->expression) : nullptr;
-            if (!none || none->isEmptyLiteral) continue;
+            if (!none || none->isEmptyLiteral || field->isLate) continue;
             const std::string type = field->type->toString();
             if (isIntegerTypeName(type)) field->expression = std::make_shared<NumberNode>(0, std::make_shared<SimpleTypeNode>("i1"));
             else if (isFloatType(type)) field->expression = std::make_shared<FloatNumberNode>(0.0);
@@ -142,6 +142,14 @@ void TypeSymbolVisitor::visit(StructNode& node) {
         for (const auto& statement : blockNode->statements) {
             // Конструкторов пока нет, поэтому значение полю взять неоткуда. [] и {} это значение
             auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement);
+            if (field && field->isLate) {
+                field->type->accept(*this);
+                const auto type = field->type->toString();
+                if (type == "void" || type == "auto" || type == "none" || type == "null")
+                    LogError("A late field requires a concrete value type", field);
+                field->inferredType = field->type;
+                continue;
+            }
             auto noValue = field ? std::dynamic_pointer_cast<NoneNode>(field->expression) : nullptr;
             if (noValue && !noValue->isEmptyLiteral) {
                 LogError("Field '" + field->name + "' of struct '" + node.name + "' must have a default value", statement);

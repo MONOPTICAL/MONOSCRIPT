@@ -490,6 +490,17 @@ void ASTGen::visit(ReassignMemberNode& node) {
     if (!access)
         throw std::runtime_error("Codegen Error: assignment target is not an element or field");
 
+    if (node.isUnset) {
+        llvm::Type* type = nullptr;
+        llvm::Value* flag = nullptr;
+        auto slot = Arrays::emitElementPtr(context, *access, type, false, &flag);
+        if (!flag) throw std::runtime_error("Codegen Error: unset requires a late field");
+        context.Builder.CreateStore(llvm::Constant::getNullValue(type), slot);
+        context.Builder.CreateStore(context.Builder.getFalse(), flag);
+        result = nullptr;
+        return;
+    }
+
     // Как в Python: сначала значение, потом место, куда оно запишется
     llvm::Value* value = nullptr;
     if (Arrays::isLiteral(node.expression)) {
@@ -508,8 +519,10 @@ void ASTGen::visit(ReassignMemberNode& node) {
     }
 
     llvm::Type* elementType = nullptr;
-    llvm::Value* elementPtr = Arrays::emitElementPtr(context, *access, elementType, true);
+    llvm::Value* flag = nullptr;
+    llvm::Value* elementPtr = Arrays::emitElementPtr(context, *access, elementType, true, &flag);
     context.Builder.CreateStore(TypeConversions::convertNodeValue(context, value, elementType, node.expression, node.accessExpression->inferredType), elementPtr);
+    if (flag) context.Builder.CreateStore(context.Builder.getTrue(), flag);
     result = nullptr;
 }
 
@@ -859,6 +872,15 @@ void ASTGen::visit(ReturnNode& node) {
 }
 
 void ASTGen::visit(CallNode& node) {
+    if (node.callee == "defined") {
+        auto access = std::static_pointer_cast<AccessExpression>(node.arguments.at(0));
+        llvm::Type* type = nullptr;
+        llvm::Value* flag = nullptr;
+        Arrays::emitElementPtr(context, *access, type, false, &flag);
+        if (!flag) throw std::runtime_error("Codegen Error: defined requires a late field");
+        result = context.Builder.CreateLoad(context.Builder.getInt1Ty(), flag, "defined");
+        return;
+    }
     LogWarning("visit не реализован для CallNode: " + node.callee);
     // Сначала в модуле ищем хуйню
     llvm::Function* calleeFunc = context.TheModule->getFunction(node.callee);

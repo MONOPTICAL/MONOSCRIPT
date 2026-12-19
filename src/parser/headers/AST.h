@@ -257,6 +257,7 @@ class VariableAssignNode : public ASTNode {
         std::string name;
         std::shared_ptr<TypeNode> type;
         bool isConst;
+        bool isLate = false;
         bool isDeferred = false; // final без значения: присвоить можно ровно один раз, позже
         bool isCaptured = false; // Копия в лямбде: присвоить нельзя, а объект менять можно
         std::shared_ptr<ASTNode> expression;
@@ -268,6 +269,7 @@ class VariableAssignNode : public ASTNode {
 
 class ReassignMemberNode : public ASTNode {
     public:
+        bool isUnset = false;
         ReassignMemberNode() = default;
         ReassignMemberNode(std::shared_ptr<ASTNode> accessExpression, std::shared_ptr<ASTNode> expression) 
             : accessExpression(accessExpression), expression(expression) {}
@@ -524,6 +526,7 @@ class AccessExpression : public ASTNode {
         std::string notation;
         std::shared_ptr<ASTNode> expression;
         std::shared_ptr<ASTNode> nextAccess;
+        bool lateField = false;
 
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);

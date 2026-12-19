@@ -216,7 +216,7 @@ namespace Arrays
         return variable;
     }
 
-    llvm::Value* emitElementPtr(CodeGenContext& context, AccessExpression& root, llvm::Type*& elementType, bool forWrite)
+    llvm::Value* emitElementPtr(CodeGenContext& context, AccessExpression& root, llvm::Type*& elementType, bool forWrite, llvm::Value** lateFlag)
     {
         ASTGen codeGen(context);
         root.expression->accept(codeGen);
@@ -293,6 +293,23 @@ namespace Arrays
                     throw std::runtime_error("Codegen Error: . used on something that is not a struct: " + root.baseName);
 
                 // Вызов метода: результат кладём во временную ячейку, чтобы цепочка шла дальше как обычно
+                // Пропускаем проверку только на последнем поле при записи, defined и unset.
+                // Вызов func-поля всегда читает замыкание.
+                if (auto it = layout->second.lateFlags.find(next->baseName); it != layout->second.lateFlags.end()) {
+                    auto& b = context.Builder;
+                    auto flag = b.CreateStructGEP(layout->second.type, base, it->second, "late.flag");
+                    if (lateFlag && !next->nextAccess && !std::dynamic_pointer_cast<CallNode>(next->expression)) {
+                        *lateFlag = flag;
+                    } else {
+                        auto function = b.GetInsertBlock()->getParent();
+                        auto ready = llvm::BasicBlock::Create(context.TheContext, "late.ready", function);
+                        auto empty = llvm::BasicBlock::Create(context.TheContext, "late.empty", function);
+                        b.CreateCondBr(b.CreateLoad(b.getInt1Ty(), flag), ready, empty);
+                        b.SetInsertPoint(empty);
+                        context.emitPanic("Uninitialized late field: " + next->baseName, next->line);
+                        b.SetInsertPoint(ready);
+                    }
+                }
                 if (auto call = std::dynamic_pointer_cast<CallNode>(next->expression)) {
                     // h.run(4): run это поле типа func, зовём лежащее в нём замыкание
                     if (call->functionValueType) {

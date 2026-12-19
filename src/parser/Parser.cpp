@@ -45,6 +45,23 @@ std::shared_ptr<ASTNode> Parser::parseStatement()
 std::shared_ptr<ASTNode> Parser::parseStatementBody()
 {
     Token currentToken = current();
+    if (currentToken.type == TokenType::Keyword && currentToken.value == "late") {
+        advance();
+        auto type = getFullType();
+        const auto name = current().value;
+        consume(TokenType::Identifier, "Expected field name after late type");
+        if (!isEndOfLine()) throwError("A late field cannot have an initializer");
+        auto field = std::make_shared<VariableAssignNode>(name, false, type, std::make_shared<NoneNode>());
+        field->isLate = true;
+        return field;
+    }
+    if (currentToken.type == TokenType::Keyword && currentToken.value == "unset") {
+        advance();
+        auto clear = std::make_shared<ReassignMemberNode>();
+        clear->isUnset = true;
+        clear->accessExpression = parseUnary();
+        return clear;
+    }
     // Function declaration
         // [Type]functionName([Type]: variableName ...)
         // [array<i32>]bubbleSort(array<i32>: arr)

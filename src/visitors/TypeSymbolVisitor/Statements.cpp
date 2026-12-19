@@ -721,6 +721,7 @@ static std::string getType(std::shared_ptr<ASTNode> expression, std::string type
 
 void TypeSymbolVisitor::visit(VariableAssignNode &node)
 {
+    if (node.isLate) LogError("late is only allowed on struct fields", node.shared_from_this());
     // Переменная namespace получает полное имя Xyi.x, как функции и структуры
     if (contexts.size() == 1 && !contexts.back().currentNamespace.empty())
         node.name = contexts.back().currentNamespace + "." + node.name;
@@ -1210,6 +1211,15 @@ void TypeSymbolVisitor::visit(ContinueNode& node) {
 }
 
 void TypeSymbolVisitor::visit(CallNode& node) { 
+    // Проверяем адрес поля без чтения самого значения.
+    if (node.callee == "defined") {
+        auto field = node.arguments.size() == 1 ? std::dynamic_pointer_cast<AccessExpression>(node.arguments.front()) : nullptr;
+        if (field) field->accept(*this);
+        if (!field || !field->lateField || field->implicitCastTo)
+            LogError("defined requires a late field", node.shared_from_this());
+        node.inferredType = registry.findType("i1");
+        return;
+    }
     auto checkSize = [&](const std::shared_ptr<ASTNode>& arg) {
         auto literal = std::dynamic_pointer_cast<NumberNode>(arg);
         if (!arg->inferredType || resolveExprType(arg) == "i1" || (literal && literal->isBoolLiteral && !arg->implicitCastTo))

@@ -407,7 +407,7 @@ TokenType Lexer::IsKeyword(const std::string &value) const
         "private", // Private access modifier
         "this", // Class access
         "none", // None value
-        "defined" // Defined keyword
+        "defined", "late", "unset"
     }; 
 
     std::vector<std::string> builtinTypes = {
