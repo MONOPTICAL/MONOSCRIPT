@@ -71,7 +71,7 @@ struct Env {
         });
         for (auto& [name,b] : buffers) if (b.id == shape.id) b = shape;
     }
-    void join(const Env& other);
+    void join(const Env& other, const Value& condition = std::nullopt);
 };
 using Eval = std::function<Value(const Node&)>;
 using Check = std::function<void(const std::string&,Value,bool)>;

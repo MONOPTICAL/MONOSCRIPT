@@ -10,6 +10,7 @@ z3::expr bit(const z3::expr& b) {
     return z3::ite(b, b.ctx().bv_val(1, 1), b.ctx().bv_val(0, 1));
 }
 
+// Widen - расширяет или сужает битовую ширину значения до указанной ширины, учитывая знак и тип исходного значения
 Value widen(z3::expr v, const std::string& from, unsigned width) {
     unsigned size = v.get_sort().bv_size();
     if (size > width) return {}; // narrowing can panic
@@ -69,41 +70,79 @@ class Analysis {
     std::set<std::string> signedInputs;
     unsigned budget = 512;
 
+    // приобразования ast выражение в z3 выражение
     Value eval(const Node& n, const Env& env, const z3::expr& path) {
+
+        // Если выражение не является целочисленным, возвращаем пустое значение
         if (!n || !isIntegerTypeName(typeOf(n))) return {};
+
+        // Получаем ширину целочисленного типа выражения
         auto width = integerWidth(typeOf(n));
+
+        // Обрабатываем литералы чисел
         if (auto num = dynamic_cast<NumberNode*>(n.get()))
             return ctx.bv_val(num->value, width);
+
         Value value;
-        if (auto c = callOf(n); c && results.contains(c)) {
+
+        // Обрабатываем вызовы функций и встроенные функции FFI
+        if (auto c = callOf(n); c && results.contains(c)) 
+        {
             value = results.at(c);
-        } else if (c && !functions.count(c->callee) && c->arguments.size()==1) {
+        }
+
+        // Обрабатываем вызовы встроенных функций, которые не являются определенными функциями MONOSCRIPT и имеют один аргумент
+        else if (c && !functions.count(c->callee) && c->arguments.size()==1) 
+        {
             auto evalArg = [&](const Node& arg){ return eval(arg,env,path); };
-            if (c->callee=="len" || c->callee=="capacity") {
+            
+            if (c->callee=="len" || c->callee=="capacity") 
+            {
                 if (auto s = memory.shape(c->arguments[0],env,evalArg))
                     value = c->callee=="len" ? Value(s->length) : s->capacity;
-            } else if (c->ffiBuiltin=="ptrNull") {
+            } 
+            else if (c->ffiBuiltin=="ptrNull") 
+            {
                 if (auto p = memory.pointer(c->arguments[0],env,evalArg)) value = bit(!p->present);
             }
-        } else if (auto id = dynamic_cast<IdentifierNode*>(n.get())) {
+        } 
+        // Обрабатываем идентификаторы переменных
+        else if (auto id = dynamic_cast<IdentifierNode*>(n.get())) 
+        {
             if (auto i = env.vars.find(id->name); i != env.vars.end()) value = i->second;
-        } else if (auto u = dynamic_cast<UnaryOpNode*>(n.get())) {
+        } 
+        // Обрабатываем унарные операции
+        else if (auto u = dynamic_cast<UnaryOpNode*>(n.get())) {
             auto v = eval(u->operand, env, path);
             if (!v) return {};
             if (u->op == "neg") value = -(*v);
             if (u->op == "not") value = bit(!truth(*v));
             if (u->op == "bnot") value = ~(*v);
-        } else if (auto b = dynamic_cast<BinaryOpNode*>(n.get()); b && !b->overload) {
-            auto a = eval(b->left, env, path), r = eval(b->right, env, path);
+        } 
+        // Обрабатываем бинарные операции
+        else if (auto b = dynamic_cast<BinaryOpNode*>(n.get()); b && !b->overload) 
+        {
+            auto a = eval(b->left, env, path);
+            auto r = eval(b->right, env, path);
+
             if (!a || !r) return {};
+
             auto common = std::max(a->get_sort().bv_size(), r->get_sort().bv_size());
+
+            // Расширяем или сужаем левый и правый операнды до общей битовой ширины
             auto left = *widen(*a, typeOf(b->left), common);
             auto right = *widen(*r, typeOf(b->right), common);
             if (b->op == "sdiv" || b->op == "udiv" || b->op == "srem" || b->op == "urem") {
-                // Z3 division is total. Only use it when MONOSCRIPT cannot panic here.
-                if (!budget) return {};
-                --budget;
+                // в Z3 деление всегда определено. Используем его только когда MONOSCRIPT не может вызвать панику здесь.
+                
+                if (!budget) return {}; // Если исчерпан бюджет, прекращаем вычисление
+                --budget; // Уменьшаем оставшийся бюджет на вычисления
+
+                // budget для ограничения глубины рекурсивного вычисления выражений, чтобы избежать бесконечных циклов или чрезмерного расхода ресурсов.
+
+                // Проверяем, не является ли деление недопустимым (деление на ноль или переполнение для знакового деления)
                 auto invalid = right == 0;
+
                 if (b->op == "sdiv" && common > 1) {
                     auto minimum = ctx.bv_val(uint64_t{1} << (common - 1), common);
                     invalid = invalid || (left == minimum && right == -1);
@@ -111,6 +150,8 @@ class Analysis {
                 solver.reset();
                 solver.add(path && invalid);
                 if (solver.check() != z3::unsat) return {};
+
+                // Если деление безопасно, выполняем его с учетом знака и битовой ширины
                 if (b->op == "sdiv") value = common == 1 ? z3::udiv(left, right) : left / right;
                 if (b->op == "udiv") value = z3::udiv(left, right);
                 if (b->op == "srem") value = common == 1 ? z3::urem(left, right) : z3::srem(left, right);
@@ -460,36 +501,68 @@ class Analysis {
     }
 
     z3::expr walk(const Node& node, const FunctionNode& fn, Env& env, z3::expr path,
-                  const VariableAssignNode* previous = nullptr) {
+                  const VariableAssignNode* previous = nullptr) 
+    {
+        // Если нету node'ы, возвращаем текущий путь без изменений
         if (!node) return path;
-        if (auto block = dynamic_cast<BlockNode*>(node.get())) {
-            previous = nullptr;
-            for (auto& stmt : block->statements) {
-                if (path.is_false()) break;
-                path = walk(stmt,fn,env,path,previous);
-                previous = dynamic_cast<VariableAssignNode*>(stmt.get());
+
+        // Обрабатываем блоки кода и другие узлы AST в зависимости от их типа
+        if (auto block = dynamic_cast<BlockNode*>(node.get())) 
+        {
+            previous = nullptr; // Сбрасываем предыдущую переменную перед обработкой блока
+            // Обрабатываем каждое выражение в блоке по очереди
+            for (auto& stmt : block->statements) 
+            {
+                if (path.is_false()) break; // Прерываем обработку блока, если путь недостижим
+                path = walk(stmt,fn,env,path,previous); // Обрабатываем текущее выражение в блоке
+                previous = dynamic_cast<VariableAssignNode*>(stmt.get()); // Сохраняем текущую переменную для последующей обработки
             }
             return path;
         }
+
+        // Если node'а недостижима, возвращаем текущий путь без изменений
         if (!flow.reachable.count(node.get())) return path;
-        if (auto branch = dynamic_cast<IfNode*>(node.get())) {
+
+        if (auto branch = dynamic_cast<IfNode*>(node.get())) 
+        {
+            // calls потому что условие может быть не только x > 10, а и divide(100,x) > 10
+            // так что проверяем вызовы функций внутри условия
             calls(branch->condition,env,path);
+
             auto pred = eval(branch->condition,env,path);
+
+            // если eval смогла вычислить выражение в предикат, используем его для условия, иначе создаем новый булевский символ
             auto condition = pred ? truth(*pred) : ctx.bool_const(("$branch"+std::to_string(++fresh)).c_str());
+            
             Env yes = env, no = env;
+
+            // Если предикат не определен, увеличиваем счетчик неопределенного управления
+            // uncertainControl показывает глубину вложенности неопределенного управления
             if (!pred) ++uncertainControl;
+
+            // Обрабатываем ветвление с учетом условия и возможной неопределенности
             auto a = walk(branch->thenBlock,fn,yes,path && condition);
             auto b = walk(branch->elseBlock,fn,no,path && !condition);
+
             if (!pred) --uncertainControl;
+
+            // Проверяем закончились ли ветки, при встречи с Return, Break, Continue или другими управляющими конструкциями
+            // Walk возвращает ctx.bool_val(false), и если путь недостижим, мы выбираем другую ветку как текущую среду и путь
             if (a.is_false()) { env = no; return b; }
             if (b.is_false()) { env = yes; return a; }
-            yes.join(no);
+
+            // Если же обе ветки достижимы, объединяем их среды и пути
+            yes.join(no, condition);
             env = std::move(yes);
             return (a || b).simplify();
         }
-        if (dynamic_cast<ForNode*>(node.get()) || dynamic_cast<WhileNode*>(node.get())) {
+
+        if (dynamic_cast<ForNode*>(node.get()) || dynamic_cast<WhileNode*>(node.get())) 
+        {
             loop(node,fn,env,path,previous);
-        } else if (auto attempt = dynamic_cast<AttemptNode*>(node.get())) {
+        } 
+        else if (auto attempt = dynamic_cast<AttemptNode*>(node.get())) 
+        {
             ++uncertainControl;
             if (attempt->finallyBody) ++cleanupDepth;
             Env body = env;
@@ -503,22 +576,34 @@ class Analysis {
             }
             env = {};
             --uncertainControl;
-        } else if (auto ret = dynamic_cast<ReturnNode*>(node.get())) {
+        } 
+        else if (auto ret = dynamic_cast<ReturnNode*>(node.get())) 
+        {
             assign("result",ret->expression,fn.returnType->toString(),env,path);
             for (auto& post : fn.contracts.post)
                 check(node,post,"ensures in "+fn.name,path,cleanupDepth ? Value{} : eval(post,env,path));
             return ctx.bool_val(false);
-        } else if (auto local = dynamic_cast<VariableAssignNode*>(node.get())) {
+        } 
+        else if (auto local = dynamic_cast<VariableAssignNode*>(node.get())) 
+        {
             assign(local->name,local->expression,local->type ? local->type->toString() : "",env,path);
-        } else if (auto set = dynamic_cast<VariableReassignNode*>(node.get())) {
-            assign(set->name,set->expression,typeOf(set->expression),env,path);
-        } else if (auto m = dynamic_cast<ReassignMemberNode*>(node.get())) {
+        } 
+        else if (auto set = dynamic_cast<VariableReassignNode*>(node.get())) 
+        {
+          assign(set->name,set->expression,typeOf(set->expression),env,path);
+        } 
+        else if (auto m = dynamic_cast<ReassignMemberNode*>(node.get())) 
+        {
             calls(m->accessExpression,env,path);
             calls(m->expression,env,path);
             if (typeOf(m->accessExpression).starts_with("array<")) env.invalidate();
-        } else if (dynamic_cast<BreakNode*>(node.get()) || dynamic_cast<ContinueNode*>(node.get())) {
+        } 
+        else if (dynamic_cast<BreakNode*>(node.get()) || dynamic_cast<ContinueNode*>(node.get())) 
+        {
             return ctx.bool_val(false);
-        } else {
+        } 
+        else 
+        {
             calls(node,env,path);
             if (auto c = callOf(node); c && c->callee=="panic") return ctx.bool_val(false);
         }
@@ -532,30 +617,44 @@ class Analysis {
         signedInputs.clear();
         auto env = entryEnv(fn);
         auto path = ctx.bool_val(true);
-        for (auto& [type,name] : fn.parameters) {
+        for (auto& [type,name] : fn.parameters) 
+        {
             auto t = type->toString();
-            if (isIntegerTypeName(t)) {
+
+            if (isIntegerTypeName(t)) 
+            {
                 auto v = ctx.bv_const(name.c_str(),integerWidth(t));
                 inputs.emplace(name,v);
                 env.vars.emplace(name,v);
                 if (!isUnsignedTypeName(t) && t!="i1") signedInputs.insert(name);
-            } else if (arrayFields.contains(t)) {
-                for (auto field : arrayFields.at(t)) {
+            } 
+            else if (arrayFields.contains(t)) 
+            {
+                for (auto field : arrayFields.at(t)) 
+                {
                     auto key = name + "." + field->name;
                     auto s = memory.parameter(key,field->type->toString(),path);
                     inputs.emplace("len("+key+")",s.length);
                     env.buffers.emplace(key,s);
                 }
-            } else if (t=="string" || t.starts_with("array<")) {
+            } 
+            else if (t=="string" || t.starts_with("array<")) 
+            {
                 auto s = memory.parameter(name,t,path);
                 inputs.emplace("len("+name+")",s.length);
                 env.buffers.emplace(name,s);
             }
         }
+
+        // Проверяем requires (предусловия)  функции перед анализом тела функции
         for (auto& pre : fn.contracts.pre)
             if (auto v = eval(pre,env,path)) path = path && truth(*v);
+
+        // Фотографирум значения переменных для снапшотов (snapshots) перед выполнением тела функции
+        // Чтобы потом можно было проверять ensures (постусловия) функции
         for (auto& [name,expr] : fn.contracts.snapshots)
             if (auto v = eval(expr,env,path)) env.vars.emplace(name,*v);
+
         auto end = walk(fn.body,fn,env,path);
         if (!end.is_false() && fn.returnType->toString()=="void")
             for (auto& post : fn.contracts.post)
@@ -593,16 +692,20 @@ public:
         Report report;
         if (progress) progress("MONOSAFE: building control-flow graphs");
         for (auto& node : program.body) {
-            collect(node);
-            auto global = dynamic_cast<VariableAssignNode*>(node.get());
+            collect(node); 
+            // Собираем информацию о функциях, методах, полях массивов и namespaces
+            auto global = dynamic_cast<VariableAssignNode*>(node.get()); 
+            // Проверяем, является ли узел глобальной переменной
             if (!global || !global->isConst || !global->type || !isIntegerTypeName(global->type->toString())) continue;
+            // Если глобалки нету нихуя, пропускаем этот узел
             if (auto literal = dynamic_cast<NumberNode*>(global->expression.get()))
                 constants.emplace(global->name,ctx.bv_val(literal->value,integerWidth(global->type->toString())));
+            // Если глобальная переменная является числовым литералом, добавляем её в константы
         }
-        std::vector<const FunctionNode*> all;
-        for (auto& [name,fn] : functions) all.push_back(fn);
-        all.insert(all.end(),methods.begin(),methods.end());
-        flow = buildFlow(all,report,progress);
+        std::vector<const FunctionNode*> all; // Собираем все функции и методы для анализа
+        for (auto& [name,fn] : functions) all.push_back(fn); // Добавляем все функции в список для анализа
+        all.insert(all.end(),methods.begin(),methods.end()); // Добавляем все методы в список для анализа
+        flow = buildFlow(all,report,progress); // Строим графы потока управления для всех функций и методов
         if (progress) progress("MONOSAFE: Z3 contracts and memory bounds");
         for (auto fn : all) if (flow.active.count(fn)) {
             if (!fn->inferredEffects.empty())

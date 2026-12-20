@@ -1,12 +1,36 @@
 #include "memory.h"
 
 namespace monosafe {
-void Env::join(const Env& other) {
+void Env::join(const Env& other, const Value& condition) {
     auto different = [](auto& a, auto& b) { return !z3::eq(a,b); };
-    std::erase_if(vars,[&](auto& e) {
-        auto it = other.vars.find(e.first);
-        return it == other.vars.end() || different(e.second,it->second);
-    });
+
+    for (auto it = vars.begin(); it != vars.end();) {
+        auto otherIt = other.vars.find(it->first);
+
+        // Переменной нет во второй ветке
+        if (otherIt == other.vars.end()) {
+            it = vars.erase(it);
+            continue;
+        }
+
+        auto& left = it->second;
+        const auto& right = otherIt->second;
+
+        // Значения различаются
+        if (different(left, right)) {
+            // Без условия или при разных типах объединить не можем
+            if (!condition || !z3::eq(left.get_sort(), right.get_sort())) {
+                it = vars.erase(it);
+                continue;
+            }
+
+            // Сохраняем оба возможных значения
+            left = z3::ite(*condition, left, right);
+        }
+
+        ++it;
+    }
+
     std::erase_if(buffers,[&](auto& e) {
         auto it = other.buffers.find(e.first);
         if (it == other.buffers.end()) return true;
@@ -14,6 +38,7 @@ void Env::join(const Env& other) {
         return a.id != b.id || different(a.length,b.length) || bool(a.capacity) != bool(b.capacity)
             || (a.capacity && different(*a.capacity,*b.capacity));
     });
+    
     std::erase_if(pointers,[&](auto& e) {
         auto it = other.pointers.find(e.first);
         return it == other.pointers.end() || e.second.id != it->second.id ||
@@ -22,6 +47,8 @@ void Env::join(const Env& other) {
 }
 
 Shape Memory::parameter(const std::string& name, const std::string& type, z3::expr& path) {
+    // чисто добавляет в контекст z3 правила что длина массива не может быть отрицательной
+    // и то что длина массива не может превышать его capacity, если она задана
     auto length = ctx.bv_const(("len("+name+")").c_str(),32);
     path = path && length >= 0;
     Value cap;
@@ -30,6 +57,15 @@ Shape Memory::parameter(const std::string& name, const std::string& type, z3::ex
         path = path && *cap >= length;
     }
     return {++serial,stride(type),length,cap,type == "string",true};
+    /*
+    Возвращаем структуру Shape, которая содержит информацию о массиве:
+    - уникальный идентификатор serial
+    - ширину элементов массива stride(type) в байтах
+    - длину массива length
+    - опциональную емкость cap
+    - флаг string, указывающий, является ли массив строкой
+    - флаг parameter, указывающий, является ли массив параметром функции
+    */
 }
 
 std::optional<Shape> Memory::shape(const Node& n, const Env& env, const Eval& eval, const std::string& declared) {
