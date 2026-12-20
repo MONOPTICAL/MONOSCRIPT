@@ -128,9 +128,12 @@
 |   [string]trim(string: text) @pure
 |   |   i32 start = 0
 |   |   i32 end = len(text) - 1
-|   |   while start <= end and (text[start] == ' ' or text[start] == '\t' or text[start] == '\n' or text[start] == '\r')
+|   |   while start >= 0 and start <= end and end < len(text) and (text[start] == ' ' or text[start] == '\t' or text[start] == '\n' or text[start] == '\r')
 |   |   |   start += 1
-|   |   while end >= start and (text[end] == ' ' or text[end] == '\t' or text[end] == '\n' or text[end] == '\r')
+|   |   while end >= start
+|   |   |   if end < 0 or end >= len(text): break
+|   |   |   char c = text[end]
+|   |   |   if c != ' ' and c != '\t' and c != '\n' and c != '\r': break
 |   |   |   end -= 1
 |   |   return substr(text, start, end - start + 1)
 |
@@ -144,10 +147,11 @@
 |   |   |   ptr<char> at = ms_strings_libc.strstr(base, data(separator))
 |   |   |   while !ptrNull(at)
 |   |   |   |   const i32 end = (at - base)->i32
-|   |   |   |   push(parts, substr(text, start, end - start))
+|   |   |   |   if len(parts) < 2147483647: push(parts, substr(text, start, end - start))
 |   |   |   |   start = end + len(separator)
-|   |   |   |   at = ms_strings_libc.strstr(ptrAdd(base, start), data(separator))
-|   |   push(parts, substr(text, start, len(text) - start))
+|   |   |   |   if start < 0 or start > len(text): break
+|   |   |   |   at = ms_strings_libc.strstr(ptrAdd(data(text), start), data(separator))
+|   |   if len(parts) < 2147483647: push(parts, substr(text, start, len(text) - start))
 |   |   return parts
 |
 |   // Reverses bytes, so it can break UTF-8

@@ -169,6 +169,9 @@ struct Graph {
         } else if (auto u = dynamic_cast<UnaryOpNode*>(n.get())) {
             expression(site,u->operand);
             expression(site,u->fallback);
+            if (u->errorBody) {
+                if (int handler = build(u->errorBody,0)) facts.edge.emplace(site,handler);
+            }
         } else if (auto access = dynamic_cast<AccessExpression*>(n.get())) {
             expression(site,access->expression);
             auto next = dynamic_cast<AccessExpression*>(access->nextAccess.get());

@@ -68,6 +68,21 @@ Shape Memory::parameter(const std::string& name, const std::string& type, z3::ex
     */
 }
 
+void Memory::ensureShape(const Node& n, Env& env, z3::expr& path) {
+    auto key = identifier(n);
+    if (auto access = dynamic_cast<AccessExpression*>(n.get()); access && access->notation == ".") {
+        auto field = dynamic_cast<AccessExpression*>(access->nextAccess.get());
+        if (field && !field->nextAccess && !identifier(field->expression).empty())
+            key = identifier(access->expression) + "." + identifier(field->expression);
+    }
+    auto type = typeOf(n);
+    if (key.empty() || env.buffers.contains(key) || (type != "string" && !type.starts_with("array<"))) return;
+    auto id = ++serial;
+    auto length = ctx.bv_const(("$len"+std::to_string(id)).c_str(),32);
+    path = path && length >= 0;
+    env.buffers.emplace(key, Shape{id,stride(type),length,{},type == "string",true});
+}
+
 std::optional<Shape> Memory::shape(const Node& n, const Env& env, const Eval& eval, const std::string& declared) {
     auto key = identifier(n);
     if (auto access = dynamic_cast<AccessExpression*>(n.get()); access && access->notation == ".") {
@@ -230,6 +245,15 @@ bool Memory::nativeOp(const CallNode& c, const std::string& name, Env& env, cons
             }
         }
         check(name+" bounds and lifetime",valid,true);
+        return true;
+    }
+    if (name=="strstr" && a.size()==2) {
+        auto src = pointer(a[1],env,eval);
+        Value valid;
+        if (dst && src)
+            valid = dst->present && !dst->freed && dst->offset>=0 && z3::ule(dst->offset,dst->bytes) &&
+                    src->present && !src->freed && src->offset>=0 && z3::ule(src->offset,src->bytes);
+        check("strstr pointer bounds and lifetime",valid,true);
         return true;
     }
     if ((name!="memcpy" && name!="memmove" && name!="memcmp") || a.size()!=3) return false;

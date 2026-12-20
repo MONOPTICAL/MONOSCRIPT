@@ -82,6 +82,7 @@ class Memory {
 public:
     explicit Memory(z3::context& ctx): ctx(ctx) {}
     Shape parameter(const std::string& name, const std::string& type, z3::expr& path);
+    void ensureShape(const Node& n, Env& env, z3::expr& path);
     std::optional<Shape> shape(const Node& n, const Env& env, const Eval& eval, const std::string& declared = {});
     std::optional<Pointer> pointer(const Node& n, const Env& env, const Eval& eval);
     std::optional<Pointer> allocation(const CallNode& call, const Eval& eval);

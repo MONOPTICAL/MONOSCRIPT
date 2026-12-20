@@ -47,6 +47,7 @@ class Analysis {
     std::vector<const FunctionNode*> methods;
     std::map<std::pair<std::string,std::string>,const FunctionNode*> methodIndex;
     std::map<std::string,std::vector<const VariableAssignNode*>> arrayFields;
+    const FunctionNode* currentFn = nullptr;
     unsigned panicDepth = 0;
     std::vector<Finding> findings;
     Flow flow;
@@ -218,6 +219,11 @@ class Analysis {
                 else ++uncertainControl;
                 calls(b->right,right,taken);
                 if (!lhs) --uncertainControl;
+                for (auto& [k,s] : right.buffers)
+                    if (!env.buffers.contains(k) && !s.capacity && s.parameter) {
+                        env.buffers.emplace(k,s);
+                        path = path && s.length >= 0;
+                    }
                 env.join(right);
             } else calls(b->pipe ? b->pipe : b->right,env,path);
             return;
@@ -226,11 +232,17 @@ class Analysis {
             calls(u->operand,env,path);
             if (u->fallback || u->errorBody) {
                 ++uncertainControl;
-                auto alt = env;
-                auto taken = path;
-                calls(u->fallback,alt,taken);
-                env.join(alt);
-                if (u->errorBody) obligation("inline error handler",{},false);
+                if (u->fallback) {
+                    auto alt = env;
+                    auto taken = path;
+                    calls(u->fallback,alt,taken);
+                    env.join(alt);
+                }
+                if (u->errorBody && currentFn) {
+                    auto alt = env;
+                    auto end = walk(u->errorBody,*currentFn,alt,path);
+                    if (!end.is_false()) env.join(alt);
+                }
                 --uncertainControl;
             }
             return;
@@ -256,7 +268,12 @@ class Analysis {
                     }
                     obligation("index bounds for " + access->baseName,valid,false);
                 }
-                if (next->nextAccess) obligation("nested access",{},false);
+                if (next->nextAccess) {
+                    auto tail = dynamic_cast<AccessExpression*>(next->nextAccess.get());
+                    bool simpleField = next->notation=="." && tail && !tail->nextAccess &&
+                                       !callOf(tail->expression) && !identifier(tail->expression).empty();
+                    if (!simpleField) obligation("nested access",{},false);
+                }
             } else if (access->nextAccess) {
                 auto next = dynamic_cast<AccessExpression*>(access->nextAccess.get());
                 if (auto method = next ? callOf(next->expression) : nullptr) {
@@ -268,7 +285,12 @@ class Analysis {
                     } else {
                         checkCall(n,*found->second,method,env,path,access->expression);
                     }
-                    if (next->nextAccess) obligation("nested access",{},false);
+                    if (next->nextAccess) {
+                    auto tail = dynamic_cast<AccessExpression*>(next->nextAccess.get());
+                    bool simpleField = next->notation=="." && tail && !tail->nextAccess &&
+                                       !callOf(tail->expression) && !identifier(tail->expression).empty();
+                    if (!simpleField) obligation("nested access",{},false);
+                }
                 }
             }
             return;
@@ -317,6 +339,8 @@ class Analysis {
         }
         auto found = functions.find(call->callee);
         if (found == functions.end()) {
+            if (call->callee=="len" && call->arguments.size()==1)
+                memory.ensureShape(call->arguments[0],env,path);
             if (auto it = loopOutputs.find(call); it!=loopOutputs.end())
                 env.buffers.insert_or_assign(identifier(call->arguments.front()),it->second);
             memory.arrayOp(*call,env,evaluate,obligation);
@@ -398,37 +422,103 @@ class Analysis {
         }
         if (shape) env.buffers.emplace(name,*shape);
         if (ptr) env.pointers.emplace(name,*ptr);
-        if (value && isIntegerTypeName(type))
+        if (value && isIntegerTypeName(type)) {
             if (auto w = widen(*value,typeOf(expr),integerWidth(type))) env.vars.emplace(name,*w);
+        } else if (isIntegerTypeName(type)) {
+            env.vars.emplace(name,ctx.bv_const(("$val"+std::to_string(++fresh)).c_str(),integerWidth(type)));
+        }
     }
 
-    // A fresh output array followed by a single (possibly conditional)
-    // append per source element cannot grow faster than the loop index.
-    // Only accept expressions using the element itself or an existing
-    // callback on that element. The destination cannot escape to the callback.
-    const CallNode* singleAppend(const ForNode& loop, const VariableAssignNode* local) {
+    static bool mentions(const Node& n, const std::string& name) {
+        if (!n) return false;
+        if (auto id = dynamic_cast<IdentifierNode*>(n.get())) return id->name == name;
+        if (auto b = dynamic_cast<BinaryOpNode*>(n.get()))
+            return mentions(b->left,name) || mentions(b->right,name) || mentions(b->pipe,name);
+        if (auto u = dynamic_cast<UnaryOpNode*>(n.get()))
+            return mentions(u->operand,name) || mentions(u->fallback,name) || mentions(u->errorBody,name);
+        if (auto a = dynamic_cast<AccessExpression*>(n.get()))
+            return a->baseName == name || mentions(a->expression,name) || mentions(a->nextAccess,name);
+        if (auto c = dynamic_cast<CallNode*>(n.get())) {
+            if (c->callee == name || mentions(c->calleeValue,name)) return true;
+            for (auto& arg : c->arguments) if (mentions(arg,name)) return true;
+            return false;
+        }
+        if (auto block = dynamic_cast<BlockNode*>(n.get())) {
+            for (auto& s : block->statements) if (mentions(s,name)) return true;
+            return false;
+        }
+        if (auto v = dynamic_cast<VariableAssignNode*>(n.get()))
+            return v->name == name || mentions(v->expression,name);
+        if (auto v = dynamic_cast<VariableReassignNode*>(n.get()))
+            return v->name == name || mentions(v->expression,name);
+        if (auto m = dynamic_cast<ReassignMemberNode*>(n.get()))
+            return mentions(m->accessExpression,name) || mentions(m->expression,name);
+        if (auto r = dynamic_cast<ReturnNode*>(n.get())) return mentions(r->expression,name);
+        if (auto i = dynamic_cast<IfNode*>(n.get()))
+            return mentions(i->condition,name) || mentions(i->thenBlock,name) || mentions(i->elseBlock,name);
+        if (auto f = dynamic_cast<ForNode*>(n.get()))
+            return f->varName == name || mentions(f->iterable,name) || mentions(f->body,name);
+        if (auto w = dynamic_cast<WhileNode*>(n.get()))
+            return mentions(w->condition,name) || mentions(w->body,name);
+        if (auto a = dynamic_cast<AttemptNode*>(n.get()))
+            return mentions(a->body,name) || mentions(a->panicBody,name) ||
+                   mentions(a->errorBody,name) || mentions(a->finallyBody,name);
+        if (auto l = dynamic_cast<LambdaNode*>(n.get()))
+            return mentions(l->body,name) || (l->lifted && mentions(l->lifted->body,name));
+        return false;
+    }
+
+    // A fresh output array followed by at most one append per iteration on
+    // any path cannot grow faster than the loop index, provided the output
+    // array never escapes or gets mutated elsewhere in the loop body.
+    std::vector<const CallNode*> singleAppend(const ForNode& loop, const VariableAssignNode* local) {
         if (!local || !local->type || !local->type->toString().starts_with("array<") ||
             !typeOf(loop.iterable).starts_with("array<") || identifier(loop.iterable).empty() ||
-            identifier(loop.iterable)==local->name || loop.body->statements.size()!=1) return nullptr;
+            identifier(loop.iterable)==local->name) return {};
         auto empty = dynamic_cast<NoneNode*>(local->expression.get());
-        if (!empty || !empty->isEmptyLiteral) return nullptr;
-        auto element = [&](const Node& expr) {
-            auto transform = callOf(expr);
-            return identifier(expr)==loop.varName ||
-                (transform && flow.callbacks.contains(transform) && transform->arguments.size()==1 &&
-                 identifier(transform->arguments[0])==loop.varName);
+        if (!empty || !empty->isEmptyLiteral) return {};
+        const auto& dst = local->name;
+        std::vector<const CallNode*> appends;
+        struct PathInfo { bool ok, anyPush, fallPush, exits; };
+        std::function<PathInfo(const Node&)> scan = [&](const Node& stmt) -> PathInfo {
+            if (!stmt) return {true, false, false, false};
+            if (auto block = dynamic_cast<BlockNode*>(stmt.get())) {
+                bool anyPush = false, fallPush = false;
+                for (auto& s : block->statements) {
+                    auto info = scan(s);
+                    if (!info.ok || (fallPush && info.anyPush)) return {false, false, false, false};
+                    anyPush = anyPush || info.anyPush;
+                    if (info.exits) return {true, anyPush, false, true};
+                    fallPush = fallPush || info.fallPush;
+                }
+                return {true, anyPush, fallPush, false};
+            }
+            if (auto branch = dynamic_cast<IfNode*>(stmt.get())) {
+                if (mentions(branch->condition,dst)) return {false, false, false, false};
+                auto t = scan(branch->thenBlock);
+                auto e = branch->elseBlock ? scan(branch->elseBlock) : PathInfo{true, false, false, false};
+                if (!t.ok || !e.ok) return {false, false, false, false};
+                bool fallPush = (!t.exits && t.fallPush) || (!e.exits && e.fallPush);
+                return {true, t.anyPush || e.anyPush, fallPush, t.exits && e.exits};
+            }
+            if (dynamic_cast<ContinueNode*>(stmt.get()) || dynamic_cast<BreakNode*>(stmt.get()))
+                return {true, false, false, true};
+            if (auto ret = dynamic_cast<ReturnNode*>(stmt.get()))
+                return {!mentions(ret->expression,dst), false, false, true};
+            if (auto push = callOf(stmt); push && push->callee=="push" && push->arguments.size()==2 &&
+                !push->functionValueType && !functions.contains("push") &&
+                identifier(push->arguments.front())==dst) {
+                if (mentions(push->arguments.back(),dst)) return {false, false, false, false};
+                appends.push_back(push);
+                return {true, true, true, false};
+            }
+            if (auto c = callOf(stmt); c && c->callee=="panic")
+                return {!mentions(stmt,dst), false, false, true};
+            if (mentions(stmt,dst)) return {false, false, false, false};
+            return {true, false, false, false};
         };
-        Node stmt = loop.body->statements.front();
-        if (auto branch = dynamic_cast<IfNode*>(stmt.get())) {
-            if (branch->elseBlock || !element(branch->condition) ||
-                branch->thenBlock->statements.size()!=1) return nullptr;
-            stmt = branch->thenBlock->statements.front();
-        }
-        auto push = callOf(stmt);
-        if (!push || push->callee!="push" || push->arguments.size()!=2 ||
-            push->functionValueType || functions.contains("push") ||
-            identifier(push->arguments.front())!=local->name || !element(push->arguments.back())) return nullptr;
-        return push;
+        if (!scan(loop.body).ok) return {};
+        return appends;
     }
 
     // Havoc loop-carried writes before modeling an arbitrary iteration. The
@@ -453,9 +543,9 @@ class Analysis {
                 modified.emplace(name,it->second.get_sort().bv_size());
             env.forget(name);
         }
-        const auto* append = counter ? singleAppend(*counter,previous) : nullptr;
-        Value sourceLength;
-        if (append) {
+        auto appends = counter ? singleAppend(*counter,previous) : std::vector<const CallNode*>{};
+        Value sourceLength, writtenLength;
+        if (!appends.empty()) {
             auto src = env.buffers.find(identifier(counter->iterable));
             auto dst = env.buffers.find(previous->name);
             if (src!=env.buffers.end() && dst!=env.buffers.end() && dst->second.id!=src->second.id) {
@@ -463,7 +553,8 @@ class Analysis {
                 auto buffer = dst->second;
                 buffer.length = ctx.bv_const(("$written"+std::to_string(++fresh)).c_str(),32);
                 buffer.capacity.reset();
-                loopOutputs.emplace(append,buffer);
+                writtenLength = buffer.length;
+                for (auto* append : appends) loopOutputs.emplace(append,buffer);
             }
         }
         if (flow.effects.count(node.get())) env.invalidate();
@@ -490,14 +581,13 @@ class Analysis {
                 uncertain = false;
             }
         }
-        if (sourceLength) {
-            auto written = loopOutputs.at(append).length;
-            active = active && written>=0 && written<*sourceLength;
+        if (sourceLength && writtenLength) {
+            active = active && *writtenLength>=0 && *writtenLength<*sourceLength;
         }
         if (uncertain) ++uncertainControl;
         walk(test ? test->body : counter->body,fn,iteration,active);
         if (uncertain) --uncertainControl;
-        if (append) loopOutputs.erase(append);
+        for (auto* append : appends) loopOutputs.erase(append);
     }
 
     z3::expr walk(const Node& node, const FunctionNode& fn, Env& env, z3::expr path,
@@ -611,6 +701,7 @@ class Analysis {
     }
 
     void analyzeFunction(const FunctionNode& fn) {
+        currentFn = &fn;
         panicDepth = flow.caughtLambdas.contains(&fn) ? 1 : 0;
         inputs.clear();
         results.clear();
@@ -661,7 +752,7 @@ class Analysis {
                 check(post,post,"ensures in "+fn.name,end,eval(post,env,end));
     }
 
-    void collect(const Node& n) {
+    void collect(const Node& n, const std::string& prefix = {}) {
         if (auto f = dynamic_cast<FunctionNode*>(n.get())) {
             if (!f->foreignLibrary.empty()) {
                 external.emplace(f->name, f->foreignLibrary=="c" || f->foreignLibrary=="ucrtbase" ? f->foreignSymbol : "");
@@ -672,19 +763,28 @@ class Analysis {
             else {
                 methods.push_back(f);
                 methodIndex.emplace(std::make_pair(f->associated,f->name),f);
+                if (!prefix.empty() && !f->associated.starts_with(prefix + "."))
+                    methodIndex.emplace(std::make_pair(prefix + "." + f->associated,f->name),f);
             }
-            collect(f->body);
+            collect(f->body,prefix);
         } else if (auto record = dynamic_cast<StructNode*>(n.get())) {
             if (!record->typeParameters.empty()) return;
             if (auto body = dynamic_cast<BlockNode*>(record->body.get()))
-                for (auto& member : body->statements)
+                for (auto& member : body->statements) {
                     if (auto field = dynamic_cast<VariableAssignNode*>(member.get());
-                        field && !field->isLate && field->type && field->type->toString().starts_with("array<"))
+                        field && !field->isLate && field->type && field->type->toString().starts_with("array<")) {
                         arrayFields[record->name].push_back(field);
-            collect(record->body);
-        } else if (auto ns = dynamic_cast<NamespaceNode*>(n.get())) collect(ns->body);
-        else if (auto block = dynamic_cast<BlockNode*>(n.get()))
-            for (auto& stmt : block->statements) collect(stmt);
+                        if (!prefix.empty() && !record->name.starts_with(prefix + "."))
+                            arrayFields[prefix + "." + record->name].push_back(field);
+                    }
+                    if (auto m = dynamic_cast<FunctionNode*>(member.get()); m && m->body && m->typeParameters.empty())
+                        methodIndex.emplace(std::make_pair(record->name,m->name),m);
+                }
+            collect(record->body,prefix);
+        } else if (auto ns = dynamic_cast<NamespaceNode*>(n.get())) {
+            collect(ns->body, prefix.empty() ? ns->name : prefix + "." + ns->name);
+        } else if (auto block = dynamic_cast<BlockNode*>(n.get()))
+            for (auto& stmt : block->statements) collect(stmt,prefix);
     }
 public:
     explicit Analysis(unsigned timeout) { solver.set("timeout",timeout); }
