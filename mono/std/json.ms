@@ -246,9 +246,11 @@
 |   |   |   if has(index, key)
 |   |   |   |   object.items[index[key]] = value
 |   |   |   else
+|   |   |   |   if len(object.keys) >= 2147483647: return err(1, where(r) + "object is too large")
+|   |   |   |   if len(object.items) >= 2147483647: return err(1, where(r) + "object is too large")
 |   |   |   |   index[key] = len(object.keys)
-|   |   |   |   push(object.keys, key)
-|   |   |   |   push(object.items, value)
+|   |   |   |   appendPart(object.keys, key)
+|   |   |   |   appendValue(object.items, value)
 |   |   |   skipSpace(r)
 |   |   |   if peekIs(r, '}')
 |   |   |   |   r.pos = r.pos + 1
@@ -268,6 +270,7 @@
 |   |   while true
 |   |   |   skipSpace(r)
 |   |   |   Value value = readValue(r, depth)?
+|   |   |   if len(list.items) >= 2147483647: return err(1, where(r) + "array is too large")
 |   |   |   push(list.items, value)
 |   |   |   skipSpace(r)
 |   |   |   if peekIs(r, ']')
@@ -286,13 +289,13 @@
 |   |   while r.pos < len(r.source)
 |   |   |   i32 c = r.source[r.pos]->i32
 |   |   |   if c == 34
-|   |   |   |   if r.pos > start: push(parts, substr(r.source, start, r.pos - start))
+|   |   |   |   if r.pos > start: appendPart(parts, substr(r.source, start, r.pos - start))
 |   |   |   |   r.pos = r.pos + 1
 |   |   |   |   return ok(joinRange(parts, "", 0, len(parts)))
 |   |   |   if c == 92
-|   |   |   |   if r.pos > start: push(parts, substr(r.source, start, r.pos - start))
+|   |   |   |   if r.pos > start: appendPart(parts, substr(r.source, start, r.pos - start))
 |   |   |   |   string piece = readEscape(r)?
-|   |   |   |   push(parts, piece)
+|   |   |   |   appendPart(parts, piece)
 |   |   |   |   start = r.pos
 |   |   |   else if c < 32
 |   |   |   |   return err(1, where(r) + "control character " + c + " inside a string, write it as an escape")
@@ -369,23 +372,17 @@
 |
 |   [string]hex4(i32: code) @private
 |   |   string digits = "0123456789abcdef"
-|   |   string out = ""
-|   |   for i in range(4)
-|   |   |   i32 shift = 3 - i
-|   |   |   i32 d = code
-|   |   |   for k in range(shift)
-|   |   |   |   d = d / 16
-|   |   |   out = out + digits[d % 16]
-|   |   return out
+|   |   return "" + digits[(code / 4096) band 15] + digits[(code / 256) band 15] + digits[(code / 16) band 15] + digits[code band 15]
 |
 |   // Целое без точки и экспоненты; ошибка, если не влезает в i64. Цифры уже проверены
 |   [result<i64>]parseInt64(string: s) @private
+|   |   if len(s) == 0: return err(1, "empty")
 |   |   i1 negative = s[0] == '-'
 |   |   i32 i = 0
 |   |   if negative: i = 1
 |   |   i64 acc = 0 // копим отрицательным, чтобы влез и самый маленький i64
 |   |   i64 smallest = -9223372036854775807 - 1
-|   |   while i < len(s)
+|   |   while i >= 0 and i < len(s)
 |   |   |   i64 digit = (s[i]->i32 - 48)->i64
 |   |   |   if acc < (smallest + digit) / 10: return err(1, "overflow")
 |   |   |   acc = acc * 10 - digit
@@ -461,7 +458,7 @@
 |   |   |   if value.kind == Kind.Object
 |   |   |   |   if len(unit) > 0: item = quote(value.keys[i]) + ": " + item
 |   |   |   |   else: item = quote(value.keys[i]) + ":" + item
-|   |   |   push(parts, item)
+|   |   |   appendPart(parts, item)
 |   |   string open = "["
 |   |   string close = "]"
 |   |   if value.kind == Kind.Object
@@ -477,23 +474,29 @@
 |   |   for i in range(len(s))
 |   |   |   i32 c = s[i]->i32
 |   |   |   if c == 34 or c == 92 or c < 32
-|   |   |   |   if i > start: push(parts, substr(s, start, i - start))
-|   |   |   |   if c == 34: push(parts, "\\\"")
-|   |   |   |   else if c == 92: push(parts, "\\\\")
-|   |   |   |   else if c == 10: push(parts, "\\n")
-|   |   |   |   else if c == 9: push(parts, "\\t")
-|   |   |   |   else if c == 13: push(parts, "\\r")
-|   |   |   |   else if c == 8: push(parts, "\\b")
-|   |   |   |   else if c == 12: push(parts, "\\f")
-|   |   |   |   else: push(parts, "\\u" + hex4(c))
+|   |   |   |   if i > start: appendPart(parts, substr(s, start, i - start))
+|   |   |   |   if c == 34: appendPart(parts, "\\\"")
+|   |   |   |   else if c == 92: appendPart(parts, "\\\\")
+|   |   |   |   else if c == 10: appendPart(parts, "\\n")
+|   |   |   |   else if c == 9: appendPart(parts, "\\t")
+|   |   |   |   else if c == 13: appendPart(parts, "\\r")
+|   |   |   |   else if c == 8: appendPart(parts, "\\b")
+|   |   |   |   else if c == 12: appendPart(parts, "\\f")
+|   |   |   |   else: appendPart(parts, "\\u" + hex4(c))
 |   |   |   |   start = i + 1
-|   |   if len(s) > start: push(parts, substr(s, start, len(s) - start))
-|   |   push(parts, "\"")
+|   |   if len(s) > start: appendPart(parts, substr(s, start, len(s) - start))
+|   |   appendPart(parts, "\"")
 |   |   return joinRange(parts, "", 0, len(parts))
 |
+|   [void]appendPart(array<string>: parts, string: piece) @private
+|   |   if len(parts) < 2147483647: push(parts, piece)
+
+|   [void]appendValue(array<Value>: items, Value: value) @private
+|   |   if len(items) < 2147483647: push(items, value)
+|
 |   // Склейка parts[lo, hi) через sep пополам: O(n log n) вместо O(n^2) у склейки по одному
-|   [string]joinRange(array<string>: parts, string: sep, i32: lo, i32: hi) @private
-|   |   if hi <= lo: return ""
+|   [string]joinRange(array<string>: parts, string: sep, i32: lo, i32: hi) @pure @private
+|   |   if lo < 0 or hi > len(parts) or hi <= lo: return ""
 |   |   if hi - lo == 1: return parts[lo]
 |   |   i32 mid = lo + (hi - lo) / 2
 |   |   return joinRange(parts, sep, lo, mid) + sep + joinRange(parts, sep, mid, hi)

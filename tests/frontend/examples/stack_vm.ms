@@ -44,7 +44,7 @@ const i32 WORKERS = 3
 |   map<string, Op> words = {}
 |   array<string> names = opNames()
 |   for i in range(1, len(names))
-|   |   words[names[i]] = i->Op
+|   |   if i >= 0 and i < len(names): words[names[i]] = i->Op
 |   return words
 
 // How many values an op reads, and how much it changes the depth.
@@ -99,7 +99,10 @@ const i32 WORKERS = 3
 |   |   self.arg = a
 
 [string]show(Op: op) @pure
-|   return opNames()[op->i32]
+|   array<string> names = opNames()
+|   i32 i = op->i32
+|   if i >= 0 and i < len(names): return names[i]
+|   return "?"
 
 [string]show(Instr: ins) @pure
 |   if ins.op == Op.Push: return cstr(ins.arg)
@@ -121,7 +124,7 @@ const i32 WORKERS = 3
 |   |   code ^= line |> stripComment |> strings.trim
 |   |   if len(code) == 0: continue
 |   |   for tok in strings.split(code, " ")
-|   |   |   if len(tok) > 0: push(out, tok)
+|   |   |   if len(tok) > 0 and len(out) < 2147483647: push(out, tok)
 |   return out
 
 [string]oneLine(string: src) @pure
@@ -143,6 +146,7 @@ const i32 WORKERS = 3
 |   i32 depth = 0
 |   i32 peak = 0
 |   for i in range(len(code))
+|   |   if i < 0 or i >= len(code): break
 |   |   Op op = code[i].op
 |   |   if depth < needs(op)
 |   |   |   return err(5, "stack underflow at #" + i + " (" + show(op) + ")")
@@ -278,26 +282,28 @@ const i32 WORKERS = 3
 |   chan<Outcome> done = chan(total)
 |   array<task<void>> crew = []
 |   for w in range(WORKERS)
-|   |   push(crew, spawn([void]() -> worker(w, jobs, done)))
+|   |   if len(crew) < 2147483647: push(crew, spawn([void]() -> worker(w, jobs, done)))
 |
 |   for i in range(total)
 |   |   Job j = Job()
 |   |   j.id = i
-|   |   j.source = sources[i]
+|   |   if i >= 0 and i < len(sources): j.source = sources[i]
 |   |   send(jobs, j)
 |   close(jobs)
 |
 |   array<Outcome> byId = make<Outcome>(total)
 |   for i in range(total)
 |   |   Outcome o = recv(done)
-|   |   byId[o.id] = o
+|   |   i32 id = o.id
+|   |   if id >= 0 and id < len(byId): byId[id] = o
 |   for t in crew
 |   |   _ ^= wait(t)
 |
 |   for o in byId
 |   |   string verdict = o.message
 |   |   if o.success: verdict = "= " + o.value + " in " + o.steps + " steps"
-|   |   echo("#" + o.id + "  " + oneLine(sources[o.id]) + "  " + verdict)
+|   |   i32 id = o.id
+|   |   if id >= 0 and id < len(sources): echo("#" + id + "  " + oneLine(sources[id]) + "  " + verdict)
 |
 |   banner("summary")
 |   array<Outcome> good = byId |> arrays.filter([i1](Outcome: o) -> o.success)
