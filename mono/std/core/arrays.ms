@@ -1,6 +1,6 @@
 [namespace]arrays
 |   // Функции для swap в массивах
-|   [void]swapInArray<T, Q>(array<Q>: arr, T: i, T: j) @private
+|   [void]swapInArray<T, Q>(array<Q>: arr, T: i, T: j)
 |   |   // Потому что у нас тут д0хуя питон, то литералы передаются по значению, а не по ссылке
 |   |   // Поэтому н1хуя через swap обычные переменные не сработают
 |   |   // Нужно менять элементы массива напрямую который кстати вот приколь передаётся по ссылке
@@ -55,7 +55,7 @@
 |   |   return result
 |   
 |   // Функция проверки наличия элемента в массиве, возвращает количество вхождений
-|   [i32]count<T>(array<T>: arr, T: value)
+|   [i32]count<T>(array<T>: arr, T: value) @pure
 |   |   i32 result = 0
 |   |   
 |   |   if len(arr) == 0
@@ -69,7 +69,7 @@
 |   |   return result
 |   
 |   // Функция поиска индекса элемента в массиве, возвращает -1 если не найден
-|   [i32]indexOf<T>(array<T>: arr, T: value)
+|   [i32]indexOf<T>(array<T>: arr, T: value) @pure
 |   |   
 |   |   for i in range(len(arr))
 |   |   |   if arr[i] == value
@@ -120,7 +120,7 @@
 |   |   return result
 |   
    // Проверка наличия элемента в массиве, возвращает true если элемент найден, иначе false
-|   [i1]contains<T>(array<T>: arr, T: element)
+|   [i1]contains<T>(array<T>: arr, T: element) @pure
 |   |   for i in arr
 |   |   |   if i == element
 |   |   |   |   return true
@@ -128,7 +128,7 @@
 |   |   return false
 |   
 |   // Максимальный элемент; на пустом массиве паника выхода за границы
-|   [T]max<T>(array<T>: arr)
+|   [T]max<T>(array<T>: arr) @pure
 |   |   T result = arr[0]
 |   |   for i in arr
 |   |   |   if i > result
@@ -138,7 +138,7 @@
 |   |   return result
 |   
 |   // Минимальный элемент; на пустом массиве паника выхода за границы
-|   [T]min<T>(array<T>: arr)
+|   [T]min<T>(array<T>: arr) @pure
 |   |   T result = arr[0]
 |   |   for i in arr
 |   |   |   if i < result
@@ -167,7 +167,7 @@
 |   |   arr[index] = element
 |   
 |   // Сумма элементов, пустой массив даёт 0
-|   [i64]sum<T>(array<T>: arr)
+|   [i64]sum<T>(array<T>: arr) @pure
 |   |   i64 result = 0
 |   |   for i in arr
 |   |   |   result = result + i

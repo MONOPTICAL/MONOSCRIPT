@@ -3,14 +3,14 @@ use
 
 [namespace]maps
 |   // Функция получения всех ключей карты
-|   [array<T>]keys<T, Q>(map<T, Q>: m)
+|   [array<T>]keys<T, Q>(map<T, Q>: m) @pure
 |   |   array<T> result = []
 |   |   for k in m
 |   |   |   push(result, k)
 |   |   return result
 |   
 |   // Функция получения всех значений карты
-|   [array<Q>]values<T, Q>(map<T, Q>: m)
+|   [array<Q>]values<T, Q>(map<T, Q>: m) @pure
 |   |   array<Q> result = []
 |   |   for k in m
 |   |   |   push(result, m[k])
@@ -22,7 +22,7 @@ use
 |   |   |   del(m, k) 
 |   
 |   // Функция получения значения по ключу с возможностью указания значения по умолчанию
-|   [Q]getOr<T,Q>(map<T, Q>: m, T: key, Q: defaultValue)
+|   [Q]getOr<T,Q>(map<T, Q>: m, T: key, Q: defaultValue) @pure
 |   |   if has(m, key)
 |   |   |   return m[key]
 |   |   return defaultValue
@@ -48,14 +48,14 @@ use
 |   |   return result
 |   
 |   // Функция создания копии карты
-|   [map<T, Q>]copy<T, Q>(map<T, Q>: m)
+|   [map<T, Q>]copy<T, Q>(map<T, Q>: m) @pure
 |   |   map<T, Q> result = {}
 |   |   for k in m
 |   |   |   result[k] = m[k]
 |   |   return result
 |   
 |   // Новый map из a и b; при одинаковом ключе берётся значение из b. a и b не меняются
-|   [map<T, Q>]merge<T, Q>(map<T, Q>: a, map<T, Q>: b)
+|   [map<T, Q>]merge<T, Q>(map<T, Q>: a, map<T, Q>: b) @pure
 |   |   map<T, Q> result = {}
 |   |   for k in a
 |   |   |   result[k] = a[k]
