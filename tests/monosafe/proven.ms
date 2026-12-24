@@ -1,5 +1,5 @@
 [i32]divide(i32: a, i32: b)
-|   requires b != 0
+|   requires b > 0
 |   return a / b
 
 [i32]calculate(i32: x)

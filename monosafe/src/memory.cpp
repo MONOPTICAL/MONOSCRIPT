@@ -4,39 +4,54 @@ namespace monosafe {
 void Env::join(const Env& other, const Value& condition) {
     auto different = [](auto& a, auto& b) { return !z3::eq(a,b); };
 
-    for (auto it = vars.begin(); it != vars.end();) {
-        auto otherIt = other.vars.find(it->first);
+    auto merge = [&](Scalars& mine, const Scalars& theirs) {
+        for (auto it = mine.begin(); it != mine.end();) {
+            auto otherIt = theirs.find(it->first);
 
-        // Переменной нет во второй ветке
-        if (otherIt == other.vars.end()) {
-            it = vars.erase(it);
-            continue;
-        }
-
-        auto& left = it->second;
-        const auto& right = otherIt->second;
-
-        // Значения различаются
-        if (different(left, right)) {
-            // Без условия или при разных типах объединить не можем
-            if (!condition || !z3::eq(left.get_sort(), right.get_sort())) {
-                it = vars.erase(it);
+            // Переменной нет во второй ветке
+            if (otherIt == theirs.end()) {
+                it = mine.erase(it);
                 continue;
             }
 
-            // Сохраняем оба возможных значения
-            left = z3::ite(*condition, left, right);
-        }
+            auto& left = it->second;
+            const auto& right = otherIt->second;
 
-        ++it;
-    }
+            // Значения различаются
+            if (different(left, right)) {
+                // Без условия или при разных типах объединить не можем
+                if (!condition || !z3::eq(left.get_sort(), right.get_sort())) {
+                    it = mine.erase(it);
+                    continue;
+                }
+
+                // Сохраняем оба возможных значения
+                left = z3::ite(*condition, left, right);
+            }
+
+            ++it;
+        }
+    };
+    merge(vars,other.vars);
+    merge(floats,other.floats);
+    merge(facts,other.facts);
+    merge(fields,other.fields);
 
     std::erase_if(buffers,[&](auto& e) {
         auto it = other.buffers.find(e.first);
         if (it == other.buffers.end()) return true;
         auto& a = e.second; auto& b = it->second;
-        return a.id != b.id || different(a.length,b.length) || bool(a.capacity) != bool(b.capacity)
-            || (a.capacity && different(*a.capacity,*b.capacity));
+        if (a.id != b.id && !(a.string && b.string)) return true; // Строка не меняется, какая из двух это будет, не важно
+        a.parameter = a.parameter || b.parameter;
+        if (different(a.length,b.length)) { // Массив тот же, но одна из веток поменяла его длину
+            if (!condition) return true;
+            a.length = z3::ite(*condition,a.length,b.length);
+        }
+        if (a.capacity && (!b.capacity || different(*a.capacity,*b.capacity))) {
+            if (condition && b.capacity) a.capacity = z3::ite(*condition,*a.capacity,*b.capacity);
+            else a.capacity.reset();
+        }
+        return false;
     });
     
     std::erase_if(pointers,[&](auto& e) {
@@ -56,7 +71,7 @@ Shape Memory::parameter(const std::string& name, const std::string& type, z3::ex
         cap = ctx.bv_const(("capacity("+name+")").c_str(),32);
         path = path && *cap >= length;
     }
-    return {++serial,stride(type),length,cap,type == "string",true};
+    return {++serial,stride(type),length,cap,type == "string",true,type};
     /*
     Возвращаем структуру Shape, которая содержит информацию о массиве:
     - уникальный идентификатор serial
@@ -65,34 +80,77 @@ Shape Memory::parameter(const std::string& name, const std::string& type, z3::ex
     - опциональную емкость cap
     - флаг string, указывающий, является ли массив строкой
     - флаг parameter, указывающий, является ли массив параметром функции
+    - тип массива: массивы разных типов не бывают одним и тем же массивом
     */
 }
 
-void Memory::ensureShape(const Node& n, Env& env, z3::expr& path) {
-    auto key = identifier(n);
-    if (auto access = dynamic_cast<AccessExpression*>(n.get()); access && access->notation == ".") {
-        auto field = dynamic_cast<AccessExpression*>(access->nextAccess.get());
-        if (field && !field->nextAccess && !identifier(field->expression).empty())
-            key = identifier(access->expression) + "." + identifier(field->expression);
+std::string Memory::cell(const z3::expr& index) {
+    pins.push_back(index.simplify());
+    uint64_t number = 0;
+    if (pins.back().is_numeral_u64(number)) return "[" + std::to_string(number) + "]"; // a[1] одно и то же место, какой бы ширины ни была единица
+    return "[#" + std::to_string(Z3_get_ast_id(ctx,pins.back())) + "]";
+}
+
+std::string Memory::place(const Node& n, const Eval& eval) {
+    if (auto name = placeOf(n); !name.empty()) return name;
+    auto access = dynamic_cast<AccessExpression*>(n.get());
+    auto place = access ? identifier(access->expression) : "";
+    for (auto link = access; link && !place.empty() && link->nextAccess;) {
+        auto next = dynamic_cast<AccessExpression*>(link->nextAccess.get());
+        if (!next) return "";
+        auto type = link==access ? typeOf(link->expression) : link->inferredType ? link->inferredType->toString() : "";
+        if (link->notation==".") {
+            auto name = identifier(next->expression);
+            place = name.empty() ? "" : place + "." + name;
+        } else {
+            auto index = type.starts_with("array<") ? eval(next->expression) : Value{};
+            place = index ? place + cell(*index) : "";
+        }
+        link = next;
     }
+    return place;
+}
+
+z3::expr Memory::anyLength(unsigned atMost) {
+    auto any = ctx.bv_const(("$len"+std::to_string(++serial)).c_str(),32);
+    return z3::ite(any >= 0 && any <= ctx.bv_val(atMost,32),any,ctx.bv_val(0,32));
+}
+
+void Memory::ensureShape(const Node& n, Env& env, z3::expr& path, const Eval& eval) {
+    auto key = place(n,eval);
     auto type = typeOf(n);
     if (key.empty() || env.buffers.contains(key) || (type != "string" && !type.starts_with("array<"))) return;
     auto id = ++serial;
     auto length = ctx.bv_const(("$len"+std::to_string(id)).c_str(),32);
     path = path && length >= 0;
-    env.buffers.emplace(key, Shape{id,stride(type),length,{},type == "string",true});
+    env.buffers.emplace(key, Shape{id,stride(type),length,{},type == "string",true,type});
 }
 
 std::optional<Shape> Memory::shape(const Node& n, const Env& env, const Eval& eval, const std::string& declared) {
-    auto key = identifier(n);
-    if (auto access = dynamic_cast<AccessExpression*>(n.get()); access && access->notation == ".") {
-        auto field = dynamic_cast<AccessExpression*>(access->nextAccess.get());
-        if (field && !field->nextAccess && !identifier(field->expression).empty())
-            key = identifier(access->expression) + "." + identifier(field->expression);
-    }
+    auto key = place(n,eval);
     if (auto it = env.buffers.find(key); it != env.buffers.end()) return it->second;
-    if (auto text = dynamic_cast<StringNode*>(n.get()))
-        return Shape{++serial,1,ctx.bv_val(static_cast<unsigned>(text->value.size()),32),{},true,false};
+    auto string = [&](z3::expr length) { return Shape{++serial,1,length,{},true,false,"string"}; };
+    if (auto text = dynamic_cast<StringNode*>(n.get())) return string(ctx.bv_val(static_cast<unsigned>(text->value.size()),32));
+    if (auto b = dynamic_cast<BinaryOpNode*>(n.get()); b && b->op=="scat" && !b->overload) {
+        auto left = shape(b->left,env,eval), right = shape(b->right,env,eval);
+        if (!left || !right) return {};
+        // Строка длиннее 2^31 - 1 не бывает: склейка остановила бы программу
+        auto sum = z3::zext(left->length,1) + z3::zext(right->length,1), most = ctx.bv_val(2147483647,33);
+        return string(z3::ite(z3::ule(sum,most),sum,most).extract(31,0));
+    }
+    if (auto c = callOf(n); c && c->arguments.size()==1 && !custom(c->callee) && (c->callee=="cstr" || c->callee=="toArray" || c->callee.starts_with("toString_"))) {
+        if (c->callee=="toArray") {
+            auto text = shape(c->arguments[0],env,eval);
+            if (!text || !text->string) return {};
+            return Shape{++serial,1,text->length,{},false,false,"array<char>"};
+        }
+        if (c->callee=="toString_char") return string(ctx.bv_val(1,32));
+        auto text = c->callee=="cstr" || c->callee=="toString_char_array";
+        if (!text) return string(anyLength(40)); // Такой буфер у toString_* в std/strings
+        auto source = shape(c->arguments[0],env,eval);
+        if (source) return string(source->length);
+        return {};
+    }
     auto type = declared.starts_with("array<") ? declared : typeOf(n);
     if (!type.starts_with("array<")) return {};
     auto width = stride(type);
@@ -102,13 +160,13 @@ std::optional<Shape> Memory::shape(const Node& n, const Env& env, const Eval& ev
         auto length = ctx.bv_val(count,32);
         Value cap;
         if (count || width) cap = ctx.bv_val(count ? count : 16/width,32);
-        return Shape{++serial,width,length,cap,false,false};
+        return Shape{++serial,width,length,cap,false,false,type};
     }
     auto call = callOf(n);
     if (call && call->makeElementType && !call->arguments.empty()) {
         auto len = eval(call->arguments.front());
         auto cap = eval(call->arguments.back());
-        if (len && len->get_sort().bv_size()==32) return Shape{++serial,width,*len,cap,false,false};
+        if (len && len->get_sort().bv_size()==32) return Shape{++serial,width,*len,cap,false,false,type};
     }
     return {};
 }
@@ -142,18 +200,18 @@ static z3::expr grown(z3::expr cap, z3::expr requested) {
     return z3::ite(requested <= cap,cap,z3::ite(larger < requested,requested,larger));
 }
 
-void Memory::arrayOp(const CallNode& c, Env& env, const Eval& eval, const Check& check) {
+bool Memory::arrayOp(const CallNode& c, Env& env, const Eval& eval, const Check& check) {
     auto& a = c.arguments;
-    if (a.empty()) return;
+    if (a.empty()) return false;
     auto& op = c.callee;
     if (c.makeElementType) {
         auto len = eval(a.front()), cap = eval(a.back());
         Value valid;
         if (len && cap) valid = *len >= 0 && *cap >= *len;
         check("make length and capacity",valid,false);
-        return;
+        return true;
     }
-    if (op!="push" && op!="pop" && op!="reserve" && op!="resize" && op!="copyInto") return;
+    if (op!="push" && op!="pop" && op!="reserve" && op!="resize" && op!="copyInto") return false;
     auto dst = shape(a[0],env,eval);
     if (op=="copyInto") {
         bool full = a.size()==3;
@@ -166,7 +224,8 @@ void Memory::arrayOp(const CallNode& c, Env& env, const Eval& eval, const Check&
             valid = *d >= 0 && *s >= 0 && *count >= 0 && *d <= dst->length && *s <= src->length &&
                     *count <= dst->length - *d && *count <= src->length - *s;
         check("copyInto bounds",valid,false);
-        return;
+        env.dropCells();
+        return true;
     }
     Value valid, size;
     if (op=="resize" || op=="reserve") {
@@ -182,12 +241,14 @@ void Memory::arrayOp(const CallNode& c, Env& env, const Eval& eval, const Check&
         // After a successful resize the length is known even if the old
         // shape was discarded at a loop header. Capacity remains unknown.
         if (op=="resize" && size && !identifier(a[0]).empty())
-            env.buffers.emplace(identifier(a[0]),Shape{++serial,stride(typeOf(a[0])),*size,{},false,true});
-        return;
+            env.buffers.emplace(identifier(a[0]),Shape{++serial,stride(typeOf(a[0])),*size,{},false,true,typeOf(a[0])});
+        return true;
     }
     if (op!="reserve") dst->length = *size;
+    if (op=="pop" || op=="resize") env.dropCells();
     if (op!="pop" && dst->capacity) dst->capacity = grown(*dst->capacity,*size);
     env.mutate(*dst);
+    return true;
 }
 
 static Value bytes64(Value n) {
@@ -204,9 +265,105 @@ std::optional<Pointer> Memory::allocation(const CallNode& call, const Eval& eval
     return Pointer{id,1,zero(),*n,ctx.bool_const(("$malloc"+std::to_string(id)).c_str()),true,false,false,false};
 }
 
+// То же, что pointer, плюс адреса, которые точно живы прямо в этом вызове: addr(переменная) и errno.
+// В переменную такой указатель не запоминаем: она может пережить то, на что он смотрит
+std::optional<Pointer> Memory::borrowed(const Node& n, const Env& env, const Eval& eval) {
+    auto c = callOf(n);
+    unsigned size = 0;
+    if (c && c->ffiBuiltin=="addr" && c->arguments.size()==1 && !identifier(c->arguments[0]).empty() && c->inferredType) {
+        auto type = c->inferredType->toString();
+        type = type.starts_with("ptr<") ? type.substr(4,type.size()-5) : "";
+        auto record = records.find(type);
+        size = record != records.end() ? record->second : scalarSize(type);
+    }
+    if (c && c->arguments.empty())
+        if (auto it = external.find(c->callee); it != external.end() && it->second=="__errno_location") size = 4;
+    if (size) return Pointer{++serial,size,zero(),ctx.bv_val(size,64),ctx.bool_val(true),false,false,false,false};
+    return pointer(n,env,eval);
+}
+
+// buffer и length это номера аргументов. inOut: длина лежит по указателю, и туда же запишут новую
+struct Range { size_t buffer, length; bool write, inOut; const char* what; };
+struct Signature { size_t arguments; std::vector<Range> ranges; };
+static const std::map<std::string,Signature> signatures = {
+    {"recv",{4,{{1,2,true,false,"buffer"}}}},
+    {"send",{4,{{1,2,false,false,"buffer"}}}},
+    {"recvfrom",{6,{{1,2,true,false,"buffer"},{4,5,true,true,"address"}}}},
+    {"sendto",{6,{{1,2,false,false,"buffer"},{4,5,false,false,"address"}}}},
+    {"connect",{3,{{1,2,false,false,"address"}}}},
+    {"bind",{3,{{1,2,false,false,"address"}}}},
+    {"accept",{3,{{1,2,true,true,"address"}}}},
+    {"getsockname",{3,{{1,2,true,true,"address"}}}},
+    {"setsockopt",{5,{{3,4,false,false,"option"}}}}};
+
+static const std::map<std::string,size_t> plain = { // Указателей не берут, память испортить не могут
+    {"__errno_location",0}, {"WSAGetLastError",0}, {"WSACleanup",0}, {"close",1}, {"closesocket",1},
+    {"ntohs",1}, {"ntohl",1}, {"listen",2}, {"shutdown",2}, {"socket",3},
+    // Рантайм std. Указатель сюда приходит из закрытого поля NetSocket, где бывает только null или ответ ms_handle_new,
+    // а чужой extern с именем ms_ парсер не пропустит
+    {"ms_handle_new",1}, {"ms_handle_enter",1}, {"ms_handle_leave",1}, {"ms_handle_close",1}};
+
+// Функции C, про которые знаем всё: пишут только туда, куда им дали указатель, и это место мы проверяем. Указатель бывает
+// на числа и структуры C, поэтому длину массива MONOSCRIPT они поменять не могут
+bool Memory::modeled(const std::string& name) {
+    static const std::set<std::string> known{"malloc","free","memcpy","memmove","memcmp","strstr","WSAStartup","getaddrinfo","freeaddrinfo",
+                                             "addr","data","load","store","ptrNull","ptrAdd"};
+    return known.contains(name) || signatures.contains(name) || plain.contains(name);
+}
+
+bool Memory::writes(const std::string& name) {
+    static const std::set<std::string> silent{"malloc","free","memcmp","strstr","freeaddrinfo","addr","data","load","ptrNull","ptrAdd"};
+    if (silent.contains(name) || plain.contains(name)) return false;
+    auto it = signatures.find(name);
+    return it==signatures.end() || std::any_of(it->second.ranges.begin(),it->second.ranges.end(),[](auto& range){ return range.write; });
+}
+
+// Адрес нужен функции только на время вызова, она его нигде не оставит
+bool Memory::borrows(const CallNode& c, size_t argument) const {
+    if (c.ffiBuiltin=="load" || c.ffiBuiltin=="store" || c.ffiBuiltin=="ptrNull") return argument==0;
+    auto it = external.find(c.callee);
+    return it != external.end() && (signatures.contains(it->second) || it->second=="memcmp" || it->second=="WSAStartup" ||
+                                     it->second=="getaddrinfo");
+}
+
+// Что сокеты делают с памятью, по их документации. Ядро не проверит, что буфер и правда такой длины.
+bool Memory::socketOp(const CallNode& c, const std::string& name, Env& env, const Eval& eval, const Check& check) {
+    auto& a = c.arguments;
+    if (auto it = plain.find(name); it != plain.end()) return a.size()==it->second;
+
+    if (name=="WSAStartup" && a.size()==2) { // Пишет WSADATA, на 64-битной Windows это 408 байт
+        auto info = borrowed(a[1],env,eval);
+        Value valid;
+        if (info) valid = info->present && !info->freed && !info->readOnly && info->offset>=0 &&
+                          z3::ule(info->offset,info->bytes) && z3::uge(info->bytes-info->offset,408);
+        check("WSAStartup buffer bounds and lifetime",valid,true);
+        return true;
+    }
+
+    auto it = signatures.find(name);
+    if (it == signatures.end() || a.size()!=it->second.arguments) return false;
+
+    auto fits = [](const Pointer& p, z3::expr n, bool write) {
+        if (p.freed || (write && p.readOnly)) return n==0;
+        return n==0 || (p.present && p.offset>=0 && z3::ule(p.offset,p.bytes) && z3::ule(n,p.bytes-p.offset));
+    };
+    for (auto& range : it->second.ranges) {
+        auto target = borrowed(a[range.buffer],env,eval);
+        Value length, valid;
+        if (!range.inOut) length = bytes64(eval(a[range.length]));
+        else if (auto size = callOf(a[range.length]); size && borrowed(a[range.length],env,eval))
+            if (auto old = stored.find(size); old != stored.end() && old->second.get_sort().bv_size()==32)
+                length = bytes64(old->second);
+        if (target && length) valid = fits(*target,*length,range.write);
+        check(name+" "+range.what+" bounds and lifetime",valid,true);
+    }
+    return true;
+}
+
 bool Memory::nativeOp(const CallNode& c, const std::string& name, Env& env, const Eval& eval, const Check& check) {
     auto& a = c.arguments;
     if (name=="malloc") return true;
+    if (socketOp(c,name,env,eval,check)) return true;
     if (a.empty()) return false;
     auto dst = pointer(a[0],env,eval);
     if (name=="free") {
@@ -235,6 +392,7 @@ bool Memory::nativeOp(const CallNode& c, const std::string& name, Env& env, cons
     };
     if (name=="load" || name=="store") {
         Value valid;
+        dst = borrowed(a[0],env,eval);
         if (dst && c.ffiType) {
             auto size = scalarSize(c.ffiType->toString());
             if (size) {

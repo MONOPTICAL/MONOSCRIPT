@@ -35,15 +35,44 @@ void solveFlow(Facts& f) {
 }
 #endif
 
+std::vector<const VariableAssignNode*> defaults(const StructNode& record) {
+    std::vector<const VariableAssignNode*> found;
+    if (auto body = dynamic_cast<BlockNode*>(record.body.get()))
+        for (auto& member : body->statements)
+            if (auto field = dynamic_cast<VariableAssignNode*>(member.get()); field && !field->isLate) found.push_back(field);
+    return found;
+}
+
+std::string constructed(const CallNode& call, const Structs& structs) {
+    if (call.functionValueType || call.calleeValue) return "";
+    auto type = call.callee;
+    if (call.makeElementType) type = call.makeElementType->toString();
+    else if (type=="resize" && !call.arguments.empty() && call.arguments[0]->inferredType) {
+        type = call.arguments[0]->inferredType->toString();
+        type = type.starts_with("array<") ? type.substr(6,type.size()-7) : "";
+    }
+    return structs.contains(type) ? type : "";
+}
+
+const FunctionNode* initOf(const StructNode& record, const std::string& chosen) {
+    if (auto body = dynamic_cast<BlockNode*>(record.body.get()))
+        for (auto& member : body->statements)
+            if (auto fn = dynamic_cast<FunctionNode*>(member.get()))
+                if (chosen.empty() ? (fn->name=="init" || fn->name.starts_with("init(")) && fn->parameters.size()==1 : fn->name==chosen) return fn;
+    return nullptr;
+}
+
 namespace {
 using Node = std::shared_ptr<ASTNode>;
 struct Graph {
+    const Structs& structs;
     Facts facts;
     std::vector<const ASTNode*> nodes{nullptr};
     std::map<std::string,int> functions, names;
     std::vector<int> loops;
     int owner = 0;
     std::map<std::pair<std::string,std::string>,int> methods;
+    std::map<const FunctionNode*,int> entries;
     std::map<int,const CallNode*> guarded;
     std::set<int> open;
     using Slot = std::pair<int,std::string>;
@@ -72,14 +101,15 @@ struct Graph {
         else binding.unknown = true;
     }
 
-    void invoke(int site, int target, const CallNode& call, size_t offset = 0) {
+    void invoke(int site, int target, const std::vector<Node>& arguments, size_t offset = 0) {
         facts.invoke.emplace(site,target);
         auto fn = static_cast<const FunctionNode*>(nodes[target]);
         for (size_t i=offset; i<fn->parameters.size(); ++i) {
             auto& [type,name] = fn->parameters[i];
             if (!type->toString().starts_with("func<")) continue;
-            Node arg = i-offset<call.arguments.size() ? call.arguments[i-offset] : nullptr;
+            Node arg = i-offset<arguments.size() ? arguments[i-offset] : nullptr;
             bind({target,name},arg);
+            if (auto id = dynamic_cast<IdentifierNode*>(arg.get()); id && id->referencedFunction && guarded.contains(target)) ++caughtNames[id->referencedFunction.get()];
             if (guarded.contains(target))
                 if (auto lambda = dynamic_cast<LambdaNode*>(arg.get()); lambda && lambda->lifted)
                     caught.insert(lambda->lifted.get());
@@ -125,6 +155,7 @@ struct Graph {
         }
     }
     std::set<const FunctionNode*> caught;
+    std::map<const FunctionNode*,int> mentioned, caughtNames; // Сколько раз функцию назвали по имени и сколько из них для assert_panics
 
     // Recognize a callback invoked only in a guarded block, as in
     // mono.tests.assert_panics. A matching name alone is insufficient.
@@ -158,14 +189,30 @@ struct Graph {
         return names.emplace(name, names.size()+1).first->second;
     }
 
+    // a + b у структуры и P(...) это тоже вызовы методов
+    void method(int site, const FunctionNode& fn, const std::vector<Node>& arguments, bool fresh) {
+        if (auto it = entries.find(&fn); it != entries.end()) invoke(site,it->second,arguments,1);
+        if (mutates(fn,fresh)) facts.write.emplace(site,0);
+    }
+    void construct(int site, const std::string& type, const std::string& init, const std::vector<Node>& arguments) {
+        for (auto field : defaults(*structs.at(type))) {
+            auto t = field->type ? field->type->toString() : "";
+            if (field->expression) expression(site,field->expression);
+            else if (structs.contains(t)) construct(site,t,"",{});
+        }
+        if (auto fn = initOf(*structs.at(type),init)) method(site,*fn,arguments,true);
+    }
+
     void expression(int site, const Node& n) {
         if (auto ident = dynamic_cast<IdentifierNode*>(n.get())) {
             facts.read.emplace(site, variable(ident->name));
+            if (ident->referencedFunction) ++mentioned[ident->referencedFunction.get()];
             if (ident->referencedFunction && functions.contains(ident->referencedFunction->name))
                 open.insert(functions.at(ident->referencedFunction->name));
         } else if (auto b = dynamic_cast<BinaryOpNode*>(n.get())) {
             expression(site,b->left);
             expression(site,b->pipe ? b->pipe : b->right);
+            if (b->overload) method(site,*b->overload,{b->right},false);
         } else if (auto u = dynamic_cast<UnaryOpNode*>(n.get())) {
             expression(site,u->operand);
             expression(site,u->fallback);
@@ -174,35 +221,43 @@ struct Graph {
             }
         } else if (auto access = dynamic_cast<AccessExpression*>(n.get())) {
             expression(site,access->expression);
-            auto next = dynamic_cast<AccessExpression*>(access->nextAccess.get());
-            auto method = next ? dynamic_cast<CallNode*>(next->expression.get()) : nullptr;
-            if (access->notation=="." && method && access->expression && access->expression->inferredType) {
-                auto key = std::make_pair(access->expression->inferredType->toString(),method->callee);
-                if (auto it = methods.find(key); it!=methods.end()) invoke(site,it->second,*method,1);
+            // a.b.c.method(x): тип получателя лежит на звене перед вызовом, у первого звена на самом выражении
+            for (auto link = access; auto next = dynamic_cast<AccessExpression*>(link->nextAccess.get()); link = next) {
+                auto type = link==access ? (link->expression ? link->expression->inferredType : nullptr) : link->inferredType;
+                auto method = dynamic_cast<CallNode*>(next->expression.get());
+                if (link->notation!="." || !method || !type) {
+                    expression(site,next->expression);
+                    continue;
+                }
+                if (auto it = methods.find({type->toString(),method->callee}); it!=methods.end()) invoke(site,it->second,method->arguments,1);
                 facts.write.emplace(site,0);
                 for (auto& arg : method->arguments) expression(site,arg);
-                expression(site,next->nextAccess);
-            } else expression(site,access->nextAccess);
+            }
         } else if (auto c = dynamic_cast<CallNode*>(n.get())) {
             auto target = functions.find(c->callee);
             if (c->functionValueType && !c->calleeValue) {
                 indirect.push_back({site,{owner,c->callee},c});
                 facts.write.emplace(site,0);
             } else if (target != functions.end() && !c->calleeValue) {
-                invoke(site,target->second,*c);
+                invoke(site,target->second,c->arguments);
             }
             // Variable 0 represents an effect on potentially aliased storage.
-            static const std::set<std::string> reads = {"len","capacity","range","data","ptrAdd","sizeof","make","cstr"};
             bool mutableArg = false;
             for (auto& arg : c->arguments) {
                 auto t = arg->inferredType ? arg->inferredType->toString() : "";
                 if (!isIntegerTypeName(t) && t!="char" && t!="string" && t!="float" && t!="f64") mutableArg = true;
             }
-            if (mutableArg && (target != functions.end() || !reads.count(c->callee))) facts.write.emplace(site,0);
+            auto called = target != functions.end() ? static_cast<const FunctionNode*>(nodes[target->second]) : nullptr;
+            if (called ? mutates(*called) : c->changesArgument || (mutableArg && !c->ffiBuiltin.empty() && c->ffiBuiltin!="data" && c->ffiBuiltin!="ptrAdd" && c->ffiBuiltin!="sizeof")) facts.write.emplace(site,0);
             if (c->ffiBuiltin=="addr" && !c->arguments.empty())
                 if (auto id=dynamic_cast<IdentifierNode*>(c->arguments.front().get()))
                     facts.write.emplace(site,variable(id->name));
             for (auto& arg : c->arguments) expression(site,arg);
+            if (auto type = called ? "" : constructed(*c,structs); !type.empty())
+                construct(site,type,c->init,c->callee==type ? c->arguments : std::vector<Node>{});
+        } else if (auto pair = dynamic_cast<KeyValueNode*>(n.get())) {
+            expression(site,pair->key);
+            expression(site,pair->value);
         } else if (auto lit = dynamic_cast<BlockNode*>(n.get())) {
             for (auto& e : lit->statements) expression(site,e);
         }
@@ -259,7 +314,11 @@ struct Graph {
             } else if (auto m = dynamic_cast<ReassignMemberNode*>(node.get())) {
                 expression(n,m->accessExpression);
                 expression(n,m->expression);
-                facts.write.emplace(n,0);
+                // a[i] = x не меняет ни одной длины, а запись в поле может подменить массив
+                bool element = false;
+                for (auto link = dynamic_cast<AccessExpression*>(m->accessExpression.get()); link && link->nextAccess;
+                     link = dynamic_cast<AccessExpression*>(link->nextAccess.get())) element = link->notation=="[]";
+                if (!element) facts.write.emplace(n,0);
             } else expression(n,node);
             auto call = dynamic_cast<CallNode*>(node.get());
             if (!call || call->callee != "panic") edge(next);
@@ -269,11 +328,12 @@ struct Graph {
 };
 }
 
-Flow buildFlow(const std::vector<const FunctionNode*>& functions, Report& report, const Progress& progress) {
-    Graph g;
+Flow buildFlow(const std::vector<const FunctionNode*>& functions, const Structs& structs, Report& report, const Progress& progress) {
+    Graph g{structs};
     for (auto fn : functions) {
         int entry = g.id(fn);
         g.facts.entry.insert(entry);
+        g.entries.emplace(fn,entry);
         if (fn->associated.empty()) {
             g.functions.emplace(fn->name,entry);
             g.registerGuard(entry,*fn);
@@ -290,6 +350,10 @@ Flow buildFlow(const std::vector<const FunctionNode*>& functions, Report& report
 #endif
     if (progress) progress(report.souffle ? "MONOSAFE: Souffle reachability and data flow" : "MONOSAFE: native reachability and data flow");
     Flow out;
+    std::set<int> called; // Напрямую
+    for (auto& [_,target] : g.facts.invoke) called.insert(target);
+    for (auto& [fn,times] : g.caughtNames)
+        if (auto it = g.entries.find(fn); it!=g.entries.end() && times==g.mentioned[fn] && !called.contains(it->second)) g.caught.insert(fn);
     g.resolveCallbacks(out);
     solveFlow(g.facts);
     report.nodes = g.nodes.size()-1;
@@ -298,6 +362,8 @@ Flow buildFlow(const std::vector<const FunctionNode*>& functions, Report& report
     report.dependencies = g.facts.depends.size();
     report.reachable = g.facts.reach.size();
     out.caughtLambdas = std::move(g.caught);
+    for (auto& [entry,_] : g.guarded) out.guarded.insert(static_cast<const FunctionNode*>(g.nodes[entry]));
+    for (int entry : g.open) out.open.insert(static_cast<const FunctionNode*>(g.nodes[entry]));
     // Check all user definitions and the transitive closure of direct imports they call.
     std::queue<int> pending;
     for (int entry : g.facts.entry) {

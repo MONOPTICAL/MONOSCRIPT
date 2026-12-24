@@ -254,6 +254,7 @@ endif()
 enable_testing()
 if(TARGET monosafe)
   add_test(NAME monosafe-contracts COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/monosafe/check.py $<TARGET_FILE:ms>)
+  add_test(NAME monosafe-probes COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/monosafe/probes.py $<TARGET_FILE:ms>)
 endif()
 
 add_executable(ms_check tests/ms_check.cpp)
