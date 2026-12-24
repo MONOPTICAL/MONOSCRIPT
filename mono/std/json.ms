@@ -42,6 +42,7 @@
 |   |
 |   |   // Индекс поля объекта или -1. Поиск линейный: объекты в JSON обычно маленькие
 |   |   [i32]keyIndex(string: key) @pure
+|   |   |   ensures result >= -1 and result < len(self.keys)
 |   |   |   for i in range(len(self.keys))
 |   |   |   |   if self.keys[i] == key: return i
 |   |   |   return -1
@@ -49,11 +50,18 @@
 |   |   [i1]hasKey(string: key) @pure
 |   |   |   return self.kind == Kind.Object and self.keyIndex(key) >= 0
 |   |
-|   |   // Поле объекта: ошибка 1 - это не объект, 2 - ключа нет
+|   |   // keys и items открыты, и руками их можно сделать разной длины. Ключу без значения достаётся null,
+|   |   // значение без ключа пропадает
+|   |   [void]align() @private
+|   |   |   ensures len(self.items) == len(self.keys) and len(self.keys) == old(len(self.keys))
+|   |   |   if len(self.items) != len(self.keys): resize(self.items, len(self.keys))
+|   |
+|   |   // Поле объекта: ошибка 1 - это не объект, 2 - ключа нет, 3 - у ключа нет значения (items меняли руками)
 |   |   [result<Value>]get(string: key)
 |   |   |   if self.kind != Kind.Object: return err(1, "json: expected object, got " + self.typeName())
 |   |   |   i32 i = self.keyIndex(key)
 |   |   |   if i < 0: return err(2, "json: no key '" + key + "'")
+|   |   |   if i >= len(self.items): return err(3, "json: key '" + key + "' has no value")
 |   |   |   return ok(self.items[i])
 |   |
 |   |   // Элемент массива: ошибка 1 - это не массив, 2 - индекс вне массива
@@ -88,8 +96,11 @@
 |   |
 |   |   // Поле объекта: заменяет значение существующего ключа или добавляет новый в конец. У не-объекта паника
 |   |   [void]put(string: key, Value: value)
+|   |   |   ensures len(self.keys) <= old(len(self.keys)) + 1
 |   |   |   if self.kind != Kind.Object
 |   |   |   |   panic("json: put on " + self.typeName())
+|   |   |   if len(self.keys) >= 2147483647: panic("json: object is too large")
+|   |   |   self.align()
 |   |   |   i32 i = self.keyIndex(key)
 |   |   |   if i >= 0
 |   |   |   |   self.items[i] = value
@@ -99,16 +110,20 @@
 |   |
 |   |   // Элемент в конец массива. У не-массива паника
 |   |   [void]add(Value: value)
+|   |   |   ensures len(self.items) == old(len(self.items)) + 1
 |   |   |   if self.kind != Kind.Array
 |   |   |   |   panic("json: add on " + self.typeName())
+|   |   |   if len(self.items) >= 2147483647: panic("json: array is too large")
 |   |   |   push(self.items, value)
 |   |
 |   |   // Удаление поля; отсутствующий ключ ничего не меняет. У не-объекта паника
 |   |   [void]removeKey(string: key)
+|   |   |   ensures len(self.keys) <= old(len(self.keys))
 |   |   |   if self.kind != Kind.Object
 |   |   |   |   panic("json: removeKey on " + self.typeName())
 |   |   |   i32 i = self.keyIndex(key)
 |   |   |   if i < 0: return null
+|   |   |   self.align()
 |   |   |   for j in range(i, len(self.keys) - 1)
 |   |   |   |   self.keys[j] = self.keys[j + 1]
 |   |   |   |   self.items[j] = self.items[j + 1]
@@ -149,11 +164,13 @@
 |   |   return v
 |
 |   [Value]arrayValue()
+|   |   ensures result.kind == Kind.Array and len(result.items) == 0
 |   |   Value v = Value()
 |   |   v.kind = Kind.Array
 |   |   return v
 |
 |   [Value]objectValue()
+|   |   ensures result.kind == Kind.Object and len(result.keys) == 0
 |   |   Value v = Value()
 |   |   v.kind = Kind.Object
 |   |   return v
@@ -180,31 +197,32 @@
 |   |   i32 line = 1
 |   |   i32 lineStart = 0
 |   |   for i in range(r.pos)
+|   |   |   if i >= len(r.source): break
 |   |   |   if r.source[i]->i32 == 10
 |   |   |   |   line = line + 1
 |   |   |   |   lineStart = i + 1
 |   |   return "json: line " + line + ", column " + (r.pos - lineStart + 1) + ": "
 |
 |   [string]describe(Reader: r) @private
-|   |   if r.pos >= len(r.source): return "end of input"
+|   |   if r.pos < 0 or r.pos >= len(r.source): return "end of input"
 |   |   i32 c = r.source[r.pos]->i32
 |   |   if c >= 33 and c <= 126: return "'" + r.source[r.pos] + "'"
 |   |   return "byte " + c
 |
 |   [void]skipSpace(Reader: r) @private
-|   |   while r.pos < len(r.source)
+|   |   while r.pos >= 0 and r.pos < len(r.source)
 |   |   |   i32 c = r.source[r.pos]->i32
 |   |   |   if c != 32 and c != 9 and c != 10 and c != 13: return null
 |   |   |   r.pos = r.pos + 1
 |
 |   [i1]peekIs(Reader: r, char: c) @private
-|   |   return r.pos < len(r.source) and r.source[r.pos] == c
+|   |   return r.pos >= 0 and r.pos < len(r.source) and r.source[r.pos] == c
 |
 |   [i1]digitAt(Reader: r) @private
-|   |   return r.pos < len(r.source) and r.source[r.pos] >= '0' and r.source[r.pos] <= '9'
+|   |   return r.pos >= 0 and r.pos < len(r.source) and r.source[r.pos] >= '0' and r.source[r.pos] <= '9'
 |
 |   [result<Value>]readValue(Reader: r, i32: depth) @private
-|   |   if r.pos >= len(r.source): return err(1, where(r) + "unexpected end of input, expected a value")
+|   |   if r.pos < 0 or r.pos >= len(r.source): return err(1, where(r) + "unexpected end of input, expected a value")
 |   |   char c = r.source[r.pos]
 |   |   if c == '{': return readObject(r, depth + 1)
 |   |   if c == '[': return readArray(r, depth + 1)
@@ -234,7 +252,7 @@
 |   |   |   return ok(object)
 |   |   while true
 |   |   |   skipSpace(r)
-|   |   |   if r.pos >= len(r.source) or r.source[r.pos]->i32 != 34
+|   |   |   if r.pos < 0 or r.pos >= len(r.source) or r.source[r.pos]->i32 != 34
 |   |   |   |   return err(1, where(r) + "unexpected " + describe(r) + ", expected a string key")
 |   |   |   string key = readString(r)?
 |   |   |   skipSpace(r)
@@ -244,7 +262,8 @@
 |   |   |   Value value = readValue(r, depth)?
 |   |   |   // Повтор ключа: побеждает последнее значение, как в JavaScript
 |   |   |   if has(index, key)
-|   |   |   |   object.items[index[key]] = value
+|   |   |   |   i32 slot = index[key]
+|   |   |   |   if slot >= 0 and slot < len(object.items): object.items[slot] = value
 |   |   |   else
 |   |   |   |   if len(object.keys) >= 2147483647: return err(1, where(r) + "object is too large")
 |   |   |   |   if len(object.items) >= 2147483647: return err(1, where(r) + "object is too large")
@@ -286,7 +305,7 @@
 |   |   r.pos = r.pos + 1
 |   |   array<string> parts = []
 |   |   i32 start = r.pos
-|   |   while r.pos < len(r.source)
+|   |   while r.pos >= 0 and r.pos < len(r.source)
 |   |   |   i32 c = r.source[r.pos]->i32
 |   |   |   if c == 34
 |   |   |   |   if r.pos > start: appendPart(parts, substr(r.source, start, r.pos - start))
@@ -312,7 +331,7 @@
 |
 |   // Четыре hex-цифры после \u; r.pos стоит на u
 |   [result<i32>]readHex4(Reader: r) @private
-|   |   if r.pos + 5 > len(r.source): return err(1, where(r) + "expected 4 hex digits after \\u")
+|   |   if r.pos < 0 or r.pos > len(r.source) - 5: return err(1, where(r) + "expected 4 hex digits after \\u")
 |   |   i32 code = 0
 |   |   for i in range(1, 5)
 |   |   |   i32 digit = hexValue(r.source[r.pos + i])
@@ -323,7 +342,7 @@
 |
 |   // Экранирование; r.pos стоит на обратной косой черте
 |   [result<string>]readEscape(Reader: r) @private
-|   |   if r.pos + 1 >= len(r.source): return err(1, where(r) + "string is not closed")
+|   |   if r.pos < 0 or r.pos >= len(r.source) - 1: return err(1, where(r) + "string is not closed")
 |   |   r.pos = r.pos + 1
 |   |   char e = r.source[r.pos]
 |   |   i32 code = e->i32
@@ -344,7 +363,7 @@
 |   |   |   |   r.pos = at
 |   |   |   |   return err(1, where(r) + "lone low surrogate \\u" + hex4(cp))
 |   |   |   if cp >= 55296 and cp <= 56319
-|   |   |   |   if r.pos + 1 >= len(r.source) or r.source[r.pos]->i32 != 92 or r.source[r.pos + 1] != 'u'
+|   |   |   |   if r.pos < 0 or r.pos >= len(r.source) - 1 or r.source[r.pos]->i32 != 92 or r.source[r.pos + 1] != 'u'
 |   |   |   |   |   r.pos = at
 |   |   |   |   |   return err(1, where(r) + "high surrogate \\u" + hex4(cp) + " must be followed by a low one")
 |   |   |   |   r.pos = r.pos + 1
@@ -427,7 +446,7 @@
 |
 |   // ---------- Запись ----------
 |
-|   // Компактный JSON без пробелов. nan и бесконечность пишутся как null, как в JavaScript
+|   // Компактный JSON без пробелов. Значение объекта, для которого нет ключа, пропускается. nan и бесконечность пишутся как null, как в JavaScript
 |   [string]stringify(Value: value)
 |   |   return write(value, "", "")
 |
@@ -454,11 +473,14 @@
 |   |   string inner = current + unit
 |   |   array<string> parts = []
 |   |   for i in range(len(value.items))
-|   |   |   string item = write(value.items[i], unit, inner)
+|   |   |   if i >= len(value.items): break
+|   |   |   Value child = value.items[i]
+|   |   |   string item = ""
 |   |   |   if value.kind == Kind.Object
-|   |   |   |   if len(unit) > 0: item = quote(value.keys[i]) + ": " + item
-|   |   |   |   else: item = quote(value.keys[i]) + ":" + item
-|   |   |   appendPart(parts, item)
+|   |   |   |   if i >= len(value.keys): break
+|   |   |   |   item = quote(value.keys[i]) + ":"
+|   |   |   |   if len(unit) > 0: item = item + " "
+|   |   |   appendPart(parts, item + write(child, unit, inner))
 |   |   string open = "["
 |   |   string close = "]"
 |   |   if value.kind == Kind.Object
