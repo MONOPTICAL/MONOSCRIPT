@@ -239,6 +239,8 @@ bool Linker::loadModule(const std::string& moduleName, const std::string& filePa
         // Парсинг в AST
         Parser parser(placed, moduleName, startLine, true);
         parser.sourcePath = filePath;
+        // Имя mono.* даёт только файл, который на самом деле лежит в папке std, см. moduleNameOf
+        parser.trusted = moduleName.starts_with("mono.");
         auto moduleAST = parser.parse();
         
         if (!moduleAST) {

@@ -114,6 +114,11 @@ int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LL
     std::cout << "--- END LLVM IR(O2) ---\n" << std::endl;
 #endif
 
+    if (!ForeignLibraries::resolve(*module)) {
+        ui::pipelineStop();
+        return RUN_FAILED;
+    }
+
     ui::stage("JIT: compiling to machine code");
 
     // ThreadSafeModule

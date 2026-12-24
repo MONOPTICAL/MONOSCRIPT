@@ -1,6 +1,6 @@
 // expect-output: 3 dup * 4 dup * +  =>  25
 // expect-output: contract caught: requires failed in take
-// expect-output: #3  1 0 /  panic: division by zero
+// expect-output: #3  1 0 /  error 9: division by zero
 // expect-output: #4  1 +  error 5: stack underflow at #1 (+)
 // expect-output: #8  100 7 % 7 swap -  = 5 in 6 steps
 // expect-output: round trip: passed = 5
@@ -9,6 +9,7 @@
 // Touches: enums, generic structs, contracts with old(), @pure, overloading, generics,
 // lambdas in maps, pipes and taps, result/?/? else, attempt/else/panic/finally,
 // late fields, Option, multi-line strings, tasks + channels, JSON, bitwise ops, @test.
+// Every contract, index and panic here is proven: ms --verify-strict run tests/frontend/examples/stack_vm.ms
 use
 |> mono.core.strings
 |> mono.core.parse
@@ -50,12 +51,16 @@ const i32 WORKERS = 3
 // How many values an op reads, and how much it changes the depth.
 [i32]needs(Op: op) @pure
 |   ensures result >= 0 and result <= 2
+|   ensures op == Op.Push or result >= 1
+|   ensures op == Op.Push or op == Op.Dup or op == Op.Neg or result == 2
 |   if op == Op.Push: return 0
 |   if op == Op.Dup or op == Op.Neg: return 1
 |   return 2
 
 [i32]delta(Op: op) @pure
 |   ensures result >= -1 and result <= 1
+|   ensures (op != Op.Push and op != Op.Dup) or result == 1
+|   ensures (op != Op.Swap and op != Op.Neg) or result == 0
 |   if op == Op.Push or op == Op.Dup: return 1
 |   if op == Op.Swap or op == Op.Neg: return 0
 |   return -1
@@ -159,24 +164,42 @@ const i32 WORKERS = 3
 
 // ---------- the machine ----------
 
-[map<i32, func<i64, i64, i64>>]binaryOps()
-|   map<i32, func<i64, i64, i64>> t = {}
-|   t[Op.Add->i32] = [i64](i64: a, i64: b) -> a + b
-|   t[Op.Sub->i32] = [i64](i64: a, i64: b) -> a - b
-|   t[Op.Mul->i32] = [i64](i64: a, i64: b) -> a * b
-|   t[Op.Div->i32] = [i64](i64: a, i64: b) -> a / b
-|   t[Op.Mod->i32] = [i64](i64: a, i64: b) -> a % b
-|   t[Op.Pow->i32] = [i64](i64: a, i64: b) -> a ** b
-|   t[Op.Shl->i32] = [i64](i64: a, i64: b) -> a shl b
-|   t[Op.Max->i32] = [i64](i64: a, i64: b):
-|   |   if a > b: return a
-|   |   return b
+// Division, power and shift are not defined for every pair, so an op returns a result instead of panicking.
+[result<i64>]divide(i64: a, i64: b) @pure
+|   if b == 0: return err(9, "division by zero")
+|   if b == -1: return ok(0 - a)
+|   return ok(a / b)
+
+[result<i64>]remainder(i64: a, i64: b) @pure
+|   if b == 0: return err(9, "division by zero")
+|   return ok(a % b)
+
+[result<i64>]power(i64: a, i64: b) @pure
+|   if b < 0: return err(10, "negative exponent " + b)
+|   return ok(a ** b)
+
+[result<i64>]shiftLeft(i64: a, i64: b) @pure
+|   if b < 0 or b > 63: return err(11, "cannot shift by " + b)
+|   return ok(a shl b)
+
+[map<i32, func<i64, i64, result<i64>>>]binaryOps()
+|   map<i32, func<i64, i64, result<i64>>> t = {}
+|   t[Op.Add->i32] = [result<i64>](i64: a, i64: b) -> ok(a + b)
+|   t[Op.Sub->i32] = [result<i64>](i64: a, i64: b) -> ok(a - b)
+|   t[Op.Mul->i32] = [result<i64>](i64: a, i64: b) -> ok(a * b)
+|   t[Op.Div->i32] = divide
+|   t[Op.Mod->i32] = remainder
+|   t[Op.Pow->i32] = power
+|   t[Op.Shl->i32] = shiftLeft
+|   t[Op.Max->i32] = [result<i64>](i64: a, i64: b):
+|   |   if a > b: return ok(a)
+|   |   return ok(b)
 |   return t
 
 [struct]Machine
 |   late string name
 |   Stack<i64> stack = Stack()
-|   map<i32, func<i64, i64, i64>> ops = binaryOps()
+|   map<i32, func<i64, i64, result<i64>>> ops = binaryOps()
 |   Option<i64> last = Option()
 |   i32 steps = 0
 
@@ -184,11 +207,15 @@ const i32 WORKERS = 3
 |   |   if defined self.name: return self.name
 |   |   return "anonymous"
 |
+|   // verify() already rejects bad bytecode, but run() can be called without it, so it checks the depth itself.
 |   [result<i64>]run(array<Instr>: code) @effects(state.mutate)
 |   |   self.stack.clear()
 |   |   self.steps = 0
 |   |   for ins in code
 |   |   |   self.steps = self.steps + 1
+|   |   |   i32 depth = self.stack.size()
+|   |   |   if depth < needs(ins.op) or depth > STACK_LIMIT - delta(ins.op)
+|   |   |   |   return err(8, "bad stack depth " + depth + " before " + show(ins.op))
 |   |   |   if ins.op == Op.Push
 |   |   |   |   self.stack.put(ins.arg)
 |   |   |   else if ins.op == Op.Dup
@@ -205,12 +232,14 @@ const i32 WORKERS = 3
 |   |   |   else
 |   |   |   |   i64 b = self.stack.take()
 |   |   |   |   i64 a = self.stack.take()
-|   |   |   |   self.stack.put(self.ops[ins.op->i32](a, b))
+|   |   |   |   if !has(self.ops, ins.op->i32): return err(12, "no handler for " + show(ins.op))
+|   |   |   |   self.stack.put(self.ops[ins.op->i32](a, b)?)
+|   |   if self.stack.size() == 0: return err(7, "nothing to return")
 |   |   i64 value = self.stack.take()
 |   |   self.last.set(value)
 |   |   return ok(value)
 
-[result<i64>]evaluate(Machine: m, string: src) @effects(ffi, mem.unsafe, state.mutate)
+[result<i64>]evaluate(Machine: m, string: src) @effects(state.mutate)
 |   array<Instr> code = src |> tokenize |> compile? |!> verify()?
 |   return m.run(code)
 
@@ -227,7 +256,7 @@ const i32 WORKERS = 3
 |   string message = ""
 |   i32 steps = 0
 
-[void]worker(i32: index, chan<Job>: jobs, chan<Outcome>: done) @effects(ffi, mem.unsafe, state.mutate, sync)
+[void]worker(i32: index, chan<Job>: jobs, chan<Outcome>: done) @effects(state.mutate, sync)
 |   Machine m = Machine()
 |   m.name = "worker-" + index
 |   for job in jobs
@@ -255,7 +284,7 @@ const i32 WORKERS = 3
 
 // ---------- main ----------
 
-[i32]main() @effects(ffi, io.stdout, mem.unsafe, state.mutate, sync, thread.spawn)
+[i32]main() @effects(io.stdout, state.mutate, sync, thread.spawn)
 |   string squares =
 |   |   \\# 3*3 + 4*4, written over two lines
 |   |   \\3 dup *
@@ -319,7 +348,7 @@ const i32 WORKERS = 3
 |   summary.put("checksum", json.intValue(checksum))
 |   json.Value failures = json.arrayValue()
 |   for o in byId
-|   |   if !o.success: failures.add(json.stringValue(o.message))
+|   |   if !o.success and len(failures.items) < 2147483647: failures.add(json.stringValue(o.message))
 |   summary.put("failures", failures)
 |   echo(json.pretty(summary, 2))
 |
@@ -329,12 +358,15 @@ const i32 WORKERS = 3
 
 // ---------- tests: ms test tests/frontend/examples/stack_vm.ms ----------
 
-[void]arithmetic() @effects(ffi, mem.unsafe, state.mutate) @test
+[result<void>]arithmetic() @effects(state.mutate) @test
 |   Machine m = Machine()
-|   assert(evaluate(m, "2 3 4 * +").value == 14, "2 + 3 * 4")
-|   assert(evaluate(m, "2 10 pow").value == 1024, "2 pow 10")
+|   a ^= evaluate(m, "2 3 4 * +")?
+|   assert(a == 14, "2 + 3 * 4")
+|   b ^= evaluate(m, "2 10 pow")?
+|   assert(b == 1024, "2 pow 10")
+|   return ok()
 
-[result<void>]bad_programs_are_errors() @effects(ffi, mem.unsafe, state.mutate) @test
+[result<void>]bad_programs_are_errors() @effects(state.mutate) @test
 |   Machine m = Machine()
 |   assert_err(evaluate(m, "1 nope +"))
 |   assert_err(evaluate(m, "+"))
@@ -349,8 +381,24 @@ const i32 WORKERS = 3
 |   |   s.take()
 |   )
 
-[void]division_by_zero_panics() @effects(ffi, mem.unsafe, state.mutate) @test
-|   assert_panics([void]():
-|   |   Machine m = Machine()
-|   |   _ ^= evaluate(m, "1 0 /")
-|   )
+[void]undefined_arithmetic_is_an_error() @effects(state.mutate) @test
+|   Machine m = Machine()
+|   assert_err(evaluate(m, "1 0 /"))
+|   assert_err(evaluate(m, "1 0 %"))
+|   assert_err(evaluate(m, "2 0 1 - pow"))
+|   assert_err(evaluate(m, "1 64 shl"))
+
+[result<void>]smallest_number_by_minus_one_wraps() @effects(state.mutate) @test
+|   Machine m = Machine()
+|   v ^= evaluate(m, "1 63 shl 0 1 - /")?
+|   assert(v == -9223372036854775807 - 1, "wraps like the other operations")
+|   return ok()
+
+[void]unverified_bytecode_is_an_error() @effects(state.mutate) @test
+|   Machine m = Machine()
+|   assert_err(m.run([]))
+|   assert_err(m.run([Instr(Op.Add, 0)]))
+|   array<Instr> deep = []
+|   for i in range(STACK_LIMIT + 1)
+|   |   if len(deep) < 2147483647: push(deep, Instr(Op.Push, i))
+|   assert_err(m.run(deep))

@@ -46,6 +46,7 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         node.right = call->arguments[0];
 
         const bool methodIsPure = std::find(method->labels.begin(), method->labels.end(), "@pure") != method->labels.end();
+        if (!methodIsPure) checkConstArguments(call->arguments, methodName);
         if (checkLabels("@pure") && !methodIsPure)
             LogError("Pure function cannot call impure method: " + methodName, node.shared_from_this());
         if (auto baseId = std::dynamic_pointer_cast<IdentifierNode>(node.left); baseId && !methodIsPure) {
@@ -59,6 +60,10 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         node.inferredType = method->returnType;
         return;
     }
+
+    for (const auto& operand : {node.left, node.right})
+        if (isCollectionLiteral(operand))
+            LogError("Collection literal cannot be an operand of " + node.op + ", store it in a variable first", operand);
 
     // Литерал рядом с float становится float: иначе f == 0.1 сравнивало бы f с более точным 0.1 и было бы ложью
     if (rightType && rightType->toString() == "float" && isLiteralExpression(node.left) && !isLiteralExpression(node.right)) {
@@ -84,6 +89,12 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         LogError("Cannot mix " + leftType->toString() + " and " + rightType->toString() + ": one does not fit in the other, use ->", node.right);
     }
 
+    // u32 a > -1: -1 стало бы 4294967295, и сравнение всегда ложно
+    if (static const std::set<std::string> comparisons = {"==", "!=", "<", ">", "<=", ">="}; comparisons.contains(node.op) && leftType && rightType)
+        for (const auto& [literal, other] : {std::pair{node.left, rightType}, std::pair{node.right, leftType}})
+            if (isUnsignedTypeName(other->toString()) && isNegativeLiteral(literal))
+                LogError("A negative number cannot be compared with " + other->toString() + ", which is never negative", literal);
+
     std::shared_ptr<BinaryOpNode> root = std::make_shared<BinaryOpNode>(node.left, node.op, node.right);
     root->implicitCastTo = node.implicitCastTo; // Явный каст (a + b)->i32 не должен потеряться
     root->line = node.line; root->column = node.column;
@@ -107,6 +118,7 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         const int line = node.line, column = node.column;
         node = *root;
         node.line = line; node.column = column;
+        widenLiteral(node);
     };
 
     // "+"
@@ -245,6 +257,7 @@ void TypeSymbolVisitor::lowerPipe(BinaryOpNode& node) {
                 if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(it->second))
                     constant = var->isConst;
         }
+        constant = constant || !constantBehind(node.left).empty();
         auto var = std::make_shared<VariableAssignNode>(node.pipeBinding, constant, sourceType, node.left);
         var->inferredType = sourceType;
         contexts.back().variables[node.pipeBinding] = var;
@@ -460,23 +473,30 @@ void TypeSymbolVisitor::visit(LambdaNode &node)
     }
 
     static int lambdas = 0;
-    auto lifted = std::make_shared<FunctionNode>("__lambda" + std::to_string(++lambdas), "", node.returnType, node.parameters, std::vector<std::string>{}, body);
+    auto lifted = std::make_shared<FunctionNode>("lambda " + std::to_string(++lambdas), "", node.returnType, node.parameters, std::vector<std::string>{}, body);
     lifted->line = node.line; lifted->column = node.column;
     lifted->isLambda = true;
     lifted->library = node.library;
+    lifted->trusted = node.trusted;
 
     // Захват по значению в момент создания, как у Java: внутри лямбды захваченное только читается.
-    // shortcut: захватываются все видимые локальные переменные, а не только использованные. Считать использованные, если замыкания станут тяжёлыми
+    // Берём только упомянутое в тексте: spawn копирует захваченное целиком
     // Лямбда в значении поля структуры ничего не захватывает: соседние поля это не локальные переменные
     if (contexts.size() > 1 && !contexts.back().isStruct)
         for (const auto& [name, variable] : contexts.back().variables) {
             auto global = contexts[0].variables.find(name);
             if (global != contexts[0].variables.end() && global->second == variable) continue;
+            if (!node.mentioned.count(name)) continue;
+            readVariables.insert(variable);
             if (std::any_of(node.parameters.begin(), node.parameters.end(), [&](const auto& p) { return p.second == name; })) continue;
             auto type = variable->inferredType;
             if (auto declared = std::dynamic_pointer_cast<VariableAssignNode>(variable); declared && !type) type = declared->type;
             if (!type || type->toString() == "auto") continue;
-            lifted->captures.push_back({type, name});
+            // У final без значения копировать нечего: внутри лямбды такое имя видно, но прочитать его нельзя
+            auto final = std::dynamic_pointer_cast<VariableAssignNode>(variable);
+            const bool unassigned = final && final->isDeferred && assignedFinals.count(variable.get()) == 0;
+            (unassigned ? lifted->unassignedFinals : lifted->captures).push_back({type, name});
+            if (final && final->isConst) lifted->constCaptures.insert(name);
         }
     node.lifted = lifted;
     declaredFunctions[lifted->name] = lifted;

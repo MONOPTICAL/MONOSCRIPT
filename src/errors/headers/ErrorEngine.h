@@ -7,6 +7,14 @@
 #include <memory>
 #include "../../lexer/headers/Token.h"
 
+// Внутреннее имя своей функции, если имя занято рантаймом: substr становится "own ::substr".
+// Пробел не даёт совпасть ни с модулем, ни с функцией. Пользователю метку не показываем, её убирает shownName
+inline const std::string OWN_PREFIX = "own ::";
+inline std::string shownName(std::string text) {
+    for (size_t at; (at = text.find(OWN_PREFIX)) != std::string::npos;) text.erase(at, OWN_PREFIX.size());
+    return text;
+}
+
 // Одна ошибка или предупреждение, уже в координатах файла
 struct Diagnostic {
     std::string kind = "error";  // error или warning
@@ -71,6 +79,8 @@ public:
 
     // Настоящий номер строки в файле по номеру строки из узла AST
     int displayLine(int line) const;
+    // Строка узла взята из comptime if
+    bool platformLine(int line) const;
 
     int getErrorCount() const { return errorCount; }
     int getWarningCount() const { return warningCount; }

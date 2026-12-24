@@ -19,7 +19,7 @@ struct Context {
     std::unordered_map<std::string, std::shared_ptr<ASTNode>> functions;
     std::unordered_map<std::string, std::shared_ptr<ASTNode>> namespaces; // Пространства имён в текущем контексте
     std::unordered_map<std::string, std::string> structsFullName; // Полное имя структуры по её локальному имени
-    std::string scopePath; // Путь области видимости, например "h" для h::local1
+    std::string scopePath; // Путь области видимости, например "h" для h::local 1
     std::string currentFunctionName;
     std::string currentNamespace;
     std::shared_ptr<TypeNode> returnType;
@@ -29,7 +29,7 @@ struct Context {
     bool isStruct = false; // Контекст полей структуры
 };
 
-// Локальная функция видна под своим именем, а её настоящее имя другое (h::local1)
+// Локальная функция видна под своим именем, а её настоящее имя другое (h::local 1)
 inline std::shared_ptr<FunctionNode> findLocalFunction(const Context& context, const std::string& name) {
     auto found = context.functions.find(name);
     if (found == context.functions.end()) return nullptr;
@@ -40,6 +40,9 @@ inline std::shared_ptr<FunctionNode> findLocalFunction(const Context& context, c
 inline bool isFloatType(const std::string& type) {
     return type == "float" || type == "f64";
 }
+
+bool hasLabel(const std::shared_ptr<FunctionNode>& function, const std::string& label);
+std::string moduleNameOf(const std::string& path); // имя модуля по пути файла
 
 class TypeSymbolVisitor : public ASTNodeVisitor {
 
@@ -52,10 +55,12 @@ private:
     std::vector<Context>                                            contexts;
     std::vector<std::shared_ptr<ASTNode>>                           hoistedStructs;
     // Полное имя структуры (Xyi.x) по короткому: лежит в контексте, где её объявили, а не в текущем
-    const std::string*                                              findStructFullName(const std::string& name) const;
+    // P -> main.P, a.P или P: локальная, из своего namespace, верхнего уровня, единственная в чужих namespace
+    std::string                                                     structFullName(const std::string& name, const std::shared_ptr<ASTNode>& node = nullptr);
+    std::map<std::string, std::vector<std::string>>                 namespaceStructs; // P -> a.P, b.P
     // Внутри namespace Xyi короткое x это переменная Xyi.x: переписывает имя на полное
     void                                                            resolveNamespaceVariable(std::string& name) const;
-    void                                                            qualifyStructNames(const std::shared_ptr<TypeNode>& type) const;
+    void                                                            qualifyStructNames(const std::shared_ptr<TypeNode>& type);
 
     bool                                                            lastAccessResultField = false; // r.value и прочие поля result только для чтения
     bool                                                            checkResultLiteral(const std::shared_ptr<ASTNode>& node, const std::string& targetType);
@@ -69,11 +74,18 @@ private:
                                                                         CallNode& call, const std::vector<std::shared_ptr<TypeNode>>& argTypes, size_t skip = 0); // skip: self у метода
     std::vector<std::shared_ptr<FunctionNode>>                      findMethods(const std::shared_ptr<StructNode>& structure, const std::string& name); // push и push(i32), push(string)
     void                                                            instantiateStruct(const std::string& name); // Stack<i32> -> копия шаблона
+    // Шаблон, который зовёт себя с новым типом (deep([x])), не остановился бы никогда
+    int                                                             templateDepth = 0;
+    int                                                             templateCopies = 0;
+    bool                                                            templateLimitHit = false;
+    void                                                            checkTemplateLimit(const std::string& name, const std::string& arguments, const std::shared_ptr<ASTNode>& usage);
     std::string                                                     instantiateGeneric(const std::shared_ptr<FunctionNode>& generic, CallNode& call,
                                                                         const std::vector<std::shared_ptr<TypeNode>>& argTypes);
     bool                                                            lastAccessIndexedString = false; // Последнее звено цепочки это s[i]: писать туда нельзя
     void                                                            checkCharCast(ASTNode& node);
     bool                                                            insideMethod = false;
+    void                                                            warnDeadCode(const BlockNode& block);
+    std::set<int>                                                   deadLines; // О коде шаблона предупреждаем один раз, а не для каждой копии
     void                                                            checkCallArguments(std::vector<std::shared_ptr<ASTNode>>& arguments,
                                                                         const std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>>& parameters,
                                                                         size_t firstParameter, const std::string& name);
@@ -83,6 +95,9 @@ private:
     std::map<const ASTNode*, int>                                   finalLoopDepth;
     // Узлы живут до конца проверки: иначе адрес освобождённого занял бы новый узел и выглядел бы уже присвоенным
     std::vector<std::shared_ptr<ASTNode>>                           deferredFinals;
+    std::set<std::shared_ptr<ASTNode>>                              readVariables;
+    std::map<std::string, std::shared_ptr<FunctionNode>> foreignSymbols; // имя функции C и её первое объявление
+    std::vector<std::pair<std::shared_ptr<VariableAssignNode>, std::shared_ptr<ASTNode>>> localResults; // переменные result<> текущей функции и их объявления
     int                                                             loopDepth = 0;
     void                                                            checkFinalAssigned(const std::shared_ptr<ASTNode>& variable, const std::string& name, const std::shared_ptr<ASTNode>& usage);
 
@@ -101,9 +116,20 @@ private:
     std::unordered_map<std::string,
         std::unordered_map<std::string, std::shared_ptr<FunctionNode>>> moduleScopes;
 
+    // Чей это namespace и какие модули импортировал каждый модуль. Чужой namespace виден только через use в этом же файле
+    std::unordered_map<std::string, std::string>                    namespaceModules;
+    std::unordered_map<std::string, std::set<std::string>>          importedModules;
+    void                                                            checkNamespaceVisible(const std::string& name, const std::shared_ptr<ASTNode>& node);
+    void                                                            checkNotPrivate(const std::string& function, const std::shared_ptr<ASTNode>& node);
+
     void                                                            collectDeclarations(ProgramNode& node);
 
     // В @pure нельзя завести новую ссылку на объект, который передали снаружи
+    // Имя константы, объект которой можно изменить через это значение. Пусто, если такой нет
+    std::string                                                     constantBehind(const std::shared_ptr<ASTNode>& expr, bool shallowCopy = false);
+    bool                                                            holdsObject(const std::shared_ptr<TypeNode>& type);
+    void                                                            checkConstAlias(const std::shared_ptr<ASTNode>& expr, bool shallowCopy = false);
+    void                                                            checkConstArguments(const std::vector<std::shared_ptr<ASTNode>>& arguments, const std::string& callee, bool keeps = false);
     void                                                            checkPureAlias(const std::shared_ptr<ASTNode>& expr, bool shallowCopy = false);
     // В @pure локальная func получает только лямбду (она тоже @pure), func-параметр или @pure функцию: тогда её вызов чистый
     void                                                            checkPureFuncSource(const std::shared_ptr<ASTNode>& expr, const std::string& name);
@@ -202,6 +228,9 @@ private:
     std::string                                                     getTypeByRank(
                                                                         int rank);
     
+    bool                                                            isNegativeLiteral(const std::shared_ptr<ASTNode>& node);
+    void                                                            widenLiteral(BinaryOpNode& node);
+    void                                                            checkLiteralValues(const std::shared_ptr<ASTNode>& node, const std::string& targetType);
     void                                                            castAllNumbersToType(
                                                                         const std::shared_ptr<ASTNode>& node, 
                                                                         const std::string& targetType); 
@@ -210,6 +239,8 @@ private:
                                                                             std::vector<std::shared_ptr<TypeNode>>& types,
                                                                             std::shared_ptr<ASTNode> error_context_node, // Для LogError в правильном контексте
                                                                             bool allow_numeric_promotion_for_simple_types);
+    // [1, 2] или {} прямо в выражении: своего типа у литерала нет, его даёт переменная или параметр
+    static bool isCollectionLiteral(const std::shared_ptr<ASTNode>& node);
     std::shared_ptr<TypeNode>                                       infer_collection_type_revised(std::shared_ptr<BlockNode> block);
 
 public:
@@ -248,6 +279,7 @@ public:
     std::string                                                     hintVariable(const std::string& name);
     std::string                                                     autoHint(const std::string& message); // Подсказка к частым ошибкам по их тексту
     std::string                                                     hintFunction(const std::string& name);
+    bool                                                            isRuntimeName(const std::string& name) const; // len, substr, ms_...: имя занято компилятором или рантаймом
     std::string                                                     hintType(const std::string& name);
     std::string                                                     hintField(const std::string& name, const std::shared_ptr<StructNode>& structure);
 

@@ -1,4 +1,5 @@
 #include "headers/CodeGenContext.h"
+#include "headers/CodeGenHandlers.h"
 #include "../errors/headers/ErrorEngine.h"
 #include <iostream>
 #include <cstdlib>
@@ -34,7 +35,8 @@ llvm::Function* CodeGenContext::getOrDeclareFunction(const std::string& name, ll
         const bool checked = name == "ms_array_ensure" || name == "ms_array_make" || name == "ms_array_resize" ||
             name == "ms_panic_index" || name == "ms_panic_result" ||
             name == "ms_map_get" || name == "ms_map_del" || name == "ms_map_next" || name == "scat_n" ||
-            name == "ms_chan_new" || name == "ms_chan_send" || name == "ms_chan_recv" || name == "ms_chan_close";
+            name == "ms_chan_new" || name == "ms_chan_send" || name == "ms_chan_recv" || name == "ms_chan_close" ||
+            name == "ms_copy_finish";
             
         // Если функция является одной из проверяемых, добавляем дополнительный аргумент для контекста паники
         if (checked) {
@@ -322,7 +324,8 @@ llvm::Value* CodeGenContext::emitCall(llvm::Function* function, std::vector<llvm
 }
 
 llvm::StructType* CodeGenContext::getClosureStruct(const std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>>& captures) {
-    std::vector<llvm::Type*> fields = {Builder.getPtrTy()};
+    // Адрес функции и копировщик: он нужен, когда значение func уходит в другой поток (Objects::closureCopier)
+    std::vector<llvm::Type*> fields = {Builder.getPtrTy(), Builder.getPtrTy()};
     for (const auto& capture : captures) fields.push_back(getLLVMType(capture.first, TheContext));
     return llvm::StructType::get(TheContext, fields);
 }
@@ -335,6 +338,7 @@ llvm::Value* CodeGenContext::functionClosure(llvm::Function* function) {
     auto closureOf = [&](llvm::Function* adapter) {
         llvm::Value* closure = allocateObject(llvm::ConstantExpr::getSizeOf(layout), true, "closure");
         Builder.CreateStore(adapter, closure);
+        Builder.CreateStore(Objects::closureCopier(*this, adapter, function->getName().str(), {}), Builder.CreateStructGEP(layout, closure, 1));
         return closure;
     };
     if (auto existing = TheModule->getFunction("__ms_adapter_" + function->getName().str())) return closureOf(existing);

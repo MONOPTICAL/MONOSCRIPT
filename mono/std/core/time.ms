@@ -15,20 +15,20 @@
 
 comptime if target.os == "linux"
 |   [extern]libctime("c")
-|   |   [i64]time(ptr<i64>: tloc)
-|   |   [ptr<tm>]localtime_r(ptr<i64>: timer, ptr<tm>: output)
-|   |   [ptr<tm>]gmtime_r(ptr<i64>: timer, ptr<tm>: output)
-|   |   [usize]strftime(ptr<char>: s, usize: max, cstr: format, ptr<tm>: tm)
-|   |   [u32]sleep(u32: seconds)
+|   |   [i64]time(ptr<i64>: tloc) @effects(time.read)
+|   |   [ptr<tm>]localtime_r(ptr<i64>: timer, ptr<tm>: output) @effects(time.read)
+|   |   [ptr<tm>]gmtime_r(ptr<i64>: timer, ptr<tm>: output) @pure
+|   |   [usize]strftime(ptr<char>: s, usize: max, cstr: format, ptr<tm>: tm) @pure
+|   |   [u32]sleep(u32: seconds) @effects(time.read)
 comptime if target.os == "windows"
 |   // The Windows CRT only exports the 64-bit names; time and localtime are inline wrappers in its headers
 |   [extern]libctime("ucrtbase")
-|   |   [i64]_time64(ptr<i64>: tloc)
-|   |   [i32]_localtime64_s(ptr<tm>: output, ptr<i64>: timer)
-|   |   [i32]_gmtime64_s(ptr<tm>: output, ptr<i64>: timer)
-|   |   [usize]strftime(ptr<char>: s, usize: max, cstr: format, ptr<tm>: tm)
+|   |   [i64]_time64(ptr<i64>: tloc) @effects(time.read)
+|   |   [i32]_localtime64_s(ptr<tm>: output, ptr<i64>: timer) @effects(time.read)
+|   |   [i32]_gmtime64_s(ptr<tm>: output, ptr<i64>: timer) @pure
+|   |   [usize]strftime(ptr<char>: s, usize: max, cstr: format, ptr<tm>: tm) @pure
 |   [extern]libctimewin("kernel32")
-|   |   [void]Sleep(u32: milliseconds)
+|   |   [void]Sleep(u32: milliseconds) @effects(time.read)
 
 // Formats the current time. The _r and _s variants fill our own tm, so tasks do not share a buffer.
 [result<string>]ms_time_format(string: format, i1: utc) @private

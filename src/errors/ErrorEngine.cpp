@@ -37,6 +37,11 @@ int ErrorEngine::displayLine(int line) const {
     return line + 1;
 }
 
+bool ErrorEngine::platformLine(int line) const {
+    return tokens && line >= 0 && line < static_cast<int>(tokens->size()) && !(*tokens)[line].empty() &&
+           (*tokens)[line].front().platform;
+}
+
 const std::vector<std::string>* ErrorEngine::sourceOf(const std::string& file) const {
     if (file.empty()) return nullptr;
     auto cached = sources.find(file);
@@ -150,7 +155,7 @@ static void renderDiagnostic(const Diagnostic& diagnostic, const std::vector<std
     const std::string accent = ui::style(stderr, ui::ACCENT);
     const std::string bold = ui::style(stderr, ui::BOLD);
 
-    std::cerr << kindColor << diagnostic.kind << reset << bold << ": " << diagnostic.message << reset << "\n";
+    std::cerr << kindColor << diagnostic.kind << reset << bold << ": " << shownName(diagnostic.message) << reset << "\n";
 
     // Текст строки: из файла, а в REPL склеенный из токенов
     std::string code;
@@ -182,7 +187,7 @@ static void renderDiagnostic(const Diagnostic& diagnostic, const std::vector<std
     }
 
     if (!diagnostic.hint.empty()) {
-        std::cerr << gutter << ui::style(stderr, ui::CYAN) << bold << "= hint: " << reset << diagnostic.hint << "\n";
+        std::cerr << gutter << ui::style(stderr, ui::CYAN) << bold << "= hint: " << reset << shownName(diagnostic.hint) << "\n";
     }
     std::cerr.flush();
 }

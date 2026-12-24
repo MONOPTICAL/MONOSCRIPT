@@ -61,6 +61,17 @@ bool emitExecutable(llvm::Module* module, const std::string& outputPath) {
 
     for (const auto& name : ForeignLibraries::collect(*module))
         linkArgs.push_back("-l" + name);
+    if (ForeignLibraries::needsMonoVM(*module)) {
+        const std::string path = ForeignLibraries::findMonoVM();
+        if (path.empty()) {
+            std::remove(objPath.c_str());
+            return false;
+        }
+        linkArgs.push_back(path);
+#if !defined(_WIN32)
+        linkArgs.push_back("-Wl,-rpath," + std::filesystem::path(path).parent_path().string());
+#endif
+    }
     auto gcc = llvm::sys::findProgramByName("gcc");
     if (!gcc) {
         ui::pipelineStop();

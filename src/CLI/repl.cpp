@@ -262,7 +262,10 @@ bool execute(Session& session, const std::string& ir, int generation, const char
         return false;
     }
 
-    if (!ForeignLibraries::load(*module)) return false;
+    if (!ForeignLibraries::load(*module) || !ForeignLibraries::resolve(*module)) {
+        ui::pipelineStop();
+        return false;
+    }
     // Наружу из модуля видны только его main и новые переменные, остальное у каждой строки своё
     const std::string entry = "__repl.main." + std::to_string(generation);
     const std::string prefix = "__repl.g." + std::to_string(generation) + ".";

@@ -83,7 +83,7 @@ bool msStartThread(MsThreadMain main, void* argument) nothrow @nogc
     else
     {
         pthread_t thread;
-        if (GC_pthread_create(&thread, null, &posixEntry, start) != 0) return false;
+        if (GC_pthread_create(&thread, null, &ms_posix_entry, start) != 0) return false;
         GC_pthread_detach(thread);
         return true;
     }
@@ -100,7 +100,7 @@ version (Windows)
 }
 else
 {
-    private extern(C) void* posixEntry(void* raw) nothrow @nogc
+    private extern(C) void* ms_posix_entry(void* raw) nothrow @nogc
     {
         auto start = cast(ThreadStart*) raw;
         start.main(start.argument);

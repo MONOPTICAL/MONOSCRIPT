@@ -58,6 +58,8 @@ void TypeSymbolVisitor::instantiateStruct(const std::string& name)
         return;
     }
 
+    checkTemplateLimit(generic->name, name, generic);
+
     std::map<std::string, std::string> types;
     for (size_t i = 0; i < arguments.size(); i++) types[generic->typeParameters[i]] = arguments[i];
     auto instance = generic->instantiate(types);
@@ -82,7 +84,13 @@ void TypeSymbolVisitor::instantiateStruct(const std::string& name)
     contexts.resize(1);
     const std::string outerNamespace = contexts[0].currentNamespace, outerScopePath = contexts[0].scopePath;
     contexts[0].currentNamespace = contexts[0].scopePath = "";
+    // Методы зовут функции модуля, где написан шаблон, а не того, кто его упомянул
+    const std::string outerModule = currentModuleName;
+    if (auto module = genericModules.find("struct " + generic->name); module != genericModules.end()) currentModuleName = module->second;
+    templateDepth++;
     instance->accept(*this);
+    templateDepth--;
+    currentModuleName = outerModule;
     contexts[0].currentNamespace = outerNamespace;
     contexts[0].scopePath = outerScopePath;
     contexts.insert(contexts.end(), callerContexts.begin(), callerContexts.end());
@@ -109,10 +117,18 @@ void TypeSymbolVisitor::visit(StructNode& node) {
     structContext.isStruct = true;
 
     std::string path = contexts.back().scopePath;
-    std::string fullName = !path.empty() ? path + "." + node.name : node.name;
-    if (contexts.back().structsFullName.count(node.name)) LogError("Struct already defined: " + node.name);
+    // Структуру верхнего уровня и namespace collectDeclarations уже назвал полным именем
+    const bool local = contexts.size() > 1;
+    std::string fullName = local && !path.empty() ? path + "." + node.name : node.name;
+    if (local && contexts.back().structsFullName.count(node.name)) LogError("Struct already defined: " + node.name);
+    // Локальные P в соседних блоках (if и else) это разные структуры: вторая получает имя main.P#2
+    if (local) {
+        const std::string first = fullName;
+        for (int i = 2; registry.findStruct(fullName) && registry.findStruct(fullName)->body != node.body; ++i)
+            fullName = first + "#" + std::to_string(i);
+    }
 
-    contexts.back().structsFullName.emplace(node.name, fullName);
+    if (local) contexts.back().structsFullName.emplace(node.name, fullName);
     node.name = fullName;
 
 #if DEBUG
@@ -122,10 +138,15 @@ void TypeSymbolVisitor::visit(StructNode& node) {
     contexts.push_back(structContext);
 
     auto effectScope = analysis.enter(analysis.initializer(node));
+    node.module = moduleNameOf(currentModuleName);
     registry.addStruct(fullName, std::static_pointer_cast<StructNode>(node.shared_from_this()));
 
     // Обрабатываем тело структуры
     if (auto blockNode = std::dynamic_pointer_cast<BlockNode>(node.body)) {
+        // Символ метода строится из полного имени: иначе get у P из разных функций это одна функция LLVM
+        for (const auto& statement : blockNode->statements)
+            if (auto method = std::dynamic_pointer_cast<FunctionNode>(statement)) method->associated = fullName;
+
         // Цепочка ищет член структуры по имени, поэтому имена не должны повторяться
         std::set<std::string> members, overloadedMethods;
         for (const auto& statement : blockNode->statements) {

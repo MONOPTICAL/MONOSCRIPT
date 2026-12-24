@@ -25,9 +25,11 @@ std::shared_ptr<ProgramNode> Parser::parse()
                 ": " + current().value);
         }
         if (statement) program->body.push_back(statement);
-        if (!isEndOfLine() && (currentLine == lineIndex)) throwError("Unexpected '" + current().value + "' after the end of the statement");
+        // После оператора с блоком tokenIndex равен 0. Иначе выражение ушло на следующую строку и не доразобрано
+        if (!isEndOfLine() && (currentLine == lineIndex || tokenIndex != 0)) throwError("Unexpected '" + current().value + "' after the end of the statement");
         if (!nextLine()) break; // если не удалось перейти к следующей строке, выходим из цикла
     }
+    program->typeMentions = std::move(typeMentions);
     return program;
 }
 
@@ -36,8 +38,17 @@ std::shared_ptr<ProgramNode> Parser::parse()
 /// @return Указатель на узел AST, представляющий разобранный оператор.
 std::shared_ptr<ASTNode> Parser::parseStatement()
 {
+    Nested nested(*this);
     const int line = lineIndex, column = tokenIndex;
+    const int outerHeight = height; // у каждого оператора свои выражения
+    height = 0;
     auto statement = parseStatementBody();
+    if (auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement); field && inStruct && check(TokenType::Label)) {
+        if (current().value != "@private") throwError("A field can only be marked @private, not " + current().value);
+        field->isPrivate = true;
+        advance();
+    }
+    height = std::max(height, outerHeight);
     if (statement && !std::dynamic_pointer_cast<FunctionNode>(statement)) { statement->line = line; statement->column = column; }
     return statement;
 }
@@ -52,7 +63,7 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
         auto type = getFullType();
         const auto name = current().value;
         consume(TokenType::Identifier, "Expected field name after late type");
-        if (!isEndOfLine()) throwError("A late field cannot have an initializer");
+        if (!isEndOfLine() && !check(TokenType::Label)) throwError("A late field cannot have an initializer");
         auto field = std::make_shared<VariableAssignNode>(name, false, type, std::make_shared<NoneNode>());
         field->isLate = true;
         return field;
@@ -69,7 +80,7 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
     if (currentToken.type == TokenType::Keyword && currentToken.value == "unsafe") {
         int indent = getIndentLevel(lines[lineIndex]);
         advance();
-        if (!isEndOfLine() || !nextLine() || getIndentLevel(lines[lineIndex]) != indent + 1)
+        if (!isEndOfLine() || !nextLine() || isEndOfFile() || getIndentLevel(lines[lineIndex]) != indent + 1)
             throwError("Expected an indented unsafe block");
         auto block = parseBlock(indent + 1);
         block->unsafeBlock = true;

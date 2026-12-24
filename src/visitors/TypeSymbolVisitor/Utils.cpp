@@ -1,11 +1,14 @@
 #include "../headers/TomlType.h"
 #include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <optional>
 #include "../headers/TypeSymbolVisitor.h"
 #include "../../includes/ASTDebugger.hpp"
 void TypeSymbolVisitor::LogError(const std::string &message, std::shared_ptr<ASTNode> node, const std::string& hint)
 {
     if (!node) node = currentStatement;
-    const std::string shown = hint.empty() ? autoHint(message) : hint;
+    const std::string shown = hint.empty() ? autoHint(shownName(message)) : hint;
     if (node) ErrorEngine::getInstance().reportWithHint(node->line, node->column, currentModuleName, message, shown);
     Diagnostic diagnostic;
     diagnostic.message = message;
@@ -98,6 +101,21 @@ std::string TypeSymbolVisitor::hintVariable(const std::string& name) {
     return "declare it before use, for example: i32 " + name + " = 0";
 }
 
+// Эти функции понимает сам компилятор, в mono.toml их нет
+static const std::set<std::string> compilerFunctions = {
+    "echo", "len", "make", "capacity", "reserve", "resize", "copyInto", "push", "pop", "has", "del", "copy", "cstr",
+    "range", "spawn", "wait", "send", "recv", "close", "chan", "typeof"
+};
+
+bool TypeSymbolVisitor::isRuntimeName(const std::string& name) const {
+    static const std::set<std::string> hidden = {
+        "ok", "err", "panic", "defined", "scat_n",
+        "load", "store", "ptrNull", "ptrAdd", "data", "addr", "callback", "sizeof", "alignof"
+    };
+    return compilerFunctions.contains(name) || hidden.contains(name) || registry.builtinFunctions.contains(name)
+        || name.starts_with("ms_") || name.starts_with("__ms_");
+}
+
 std::string TypeSymbolVisitor::hintFunction(const std::string& name) {
     std::vector<std::string> names;
     std::vector<std::string> namespaced; // ns.f: f может лежать в namespace
@@ -110,8 +128,7 @@ std::string TypeSymbolVisitor::hintFunction(const std::string& name) {
     for (const auto& [function, node] : contexts.back().functions) add(function);
     for (const auto& [function, node] : declaredFunctions) add(function);
     for (const auto& [function, nodes] : registry.builtinFunctions) add(function);
-    for (const char* builtin : {"echo", "len", "make", "capacity", "reserve", "resize", "copyInto", "push", "pop", "has", "del", "copy", "cstr", "range", "spawn", "wait", "send", "recv", "close", "chan", "typeof"})
-        names.push_back(builtin);
+    names.insert(names.end(), compilerFunctions.begin(), compilerFunctions.end());
     for (const auto& full : namespaced)
         if (full.substr(full.rfind('.') + 1) == name) return "it is in a namespace: call it as " + full + "(...)";
     const std::string close = closestName(name, names);
@@ -132,8 +149,8 @@ std::string TypeSymbolVisitor::hintField(const std::string& name, const std::sha
     std::vector<std::string> names;
     if (auto body = structure ? std::dynamic_pointer_cast<BlockNode>(structure->body) : nullptr)
         for (const auto& statement : body->statements) {
-            if (auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement)) names.push_back(field->name);
-            else if (auto method = std::dynamic_pointer_cast<FunctionNode>(statement)) names.push_back(method->name.substr(0, method->name.find('(')));
+            if (auto field = std::dynamic_pointer_cast<VariableAssignNode>(statement)) { if (!field->isPrivate) names.push_back(field->name); }
+            else if (auto method = std::dynamic_pointer_cast<FunctionNode>(statement); method && !hasLabel(method, "@private")) names.push_back(method->name.substr(0, method->name.find('(')));
         }
     const std::string close = closestName(name, names);
     if (!close.empty()) return "did you mean '" + close + "'?";
@@ -354,6 +371,106 @@ void TypeSymbolVisitor::castAllNumbersToType(const std::shared_ptr<ASTNode>& nod
     }
 }
 
+// Значение выражения из одних целых литералов: 255 + 1 это 256. Считаем точно, с запасом за пределами i64 и u64.
+// low и high накрывают и промежуточные значения: если влезли все, программа при запуске получит то же число.
+// Пусто, если это не такое выражение, внутри есть явный каст или при запуске тут будет паника: 1 / 0, 1 shl 70
+static std::optional<__int128> literalValue(const std::shared_ptr<ASTNode>& node, __int128& low, __int128& high) {
+    static constexpr __int128 huge = static_cast<__int128>(1) << 100; // Дальше точность не нужна: не влезет никуда
+    if (!node || node->implicitCastTo) return std::nullopt;
+    std::optional<__int128> value;
+    if (auto number = std::dynamic_pointer_cast<NumberNode>(node)) {
+        if (number->isCharLiteral || number->isBoolLiteral) return std::nullopt;
+        value = number->value;
+    } else if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) {
+        if (unary->op != "neg" && unary->op != "-") return std::nullopt;
+        // -128 влезает в i8, хотя 128 без минуса нет
+        __int128 ignored = 0;
+        const bool number = std::dynamic_pointer_cast<NumberNode>(unary->operand) != nullptr;
+        value = literalValue(unary->operand, number ? ignored : low, number ? ignored : high);
+        if (value) value = -*value;
+    } else if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node); bin && !bin->overload) {
+        const auto left = literalValue(bin->left, low, high), right = literalValue(bin->right, low, high);
+        if (!left || !right) return std::nullopt;
+        const __int128 a = *left, b = *right;
+        const std::string& op = bin->op;
+        __int128 result = 0;
+        bool overflow = false;
+        if (op == "+" || op == "add") result = a + b;
+        else if (op == "-" || op == "sub") result = a - b;
+        else if (op == "*" || op == "mul") overflow = __builtin_mul_overflow(a, b, &result);
+        else if (op == "/" || op == "sdiv" || op == "udiv") { if (b == 0) return std::nullopt; result = a / b; }
+        else if (op == "%" || op == "srem" || op == "urem") { if (b == 0) return std::nullopt; result = a % b; }
+        else if (op == "band") result = a & b;
+        else if (op == "bor") result = a | b;
+        else if (op == "xor") result = a ^ b;
+        else if (op == "shl") { if (b < 0 || b > 63) return std::nullopt; overflow = __builtin_mul_overflow(a, static_cast<__int128>(1) << static_cast<int>(b), &result); }
+        else if (op == "shr" || op == "lshr") { if (b < 0 || b > 63) return std::nullopt; result = a >> static_cast<int>(b); }
+        else if (op == "**" || op == "ipow" || op == "upow") {
+            if (b < 0) return std::nullopt;
+            result = 1;
+            if (a == 0 || a == 1 || a == -1) result = b == 0 ? 1 : a == -1 && b % 2 == 0 ? 1 : a;
+            else for (__int128 i = 0; i < b && !overflow && result < huge && result > -huge; ++i) overflow = __builtin_mul_overflow(result, a, &result);
+        }
+        else return std::nullopt;
+        value = overflow ? huge : result;
+    }
+    if (!value) return std::nullopt;
+    value = std::clamp(*value, -huge, huge);
+    low = std::min(low, *value);
+    high = std::max(high, *value);
+    return value;
+}
+
+static bool fitsInteger(const std::string& type, __int128 low, __int128 high) {
+    const int width = integerWidth(type);
+    const __int128 one = 1;
+    if (type == "i1") return low >= 0 && high <= 1;
+    if (isUnsignedTypeName(type)) return low >= 0 && high < (one << width);
+    return low >= -(one << (width - 1)) && high < (one << (width - 1));
+}
+
+bool TypeSymbolVisitor::isNegativeLiteral(const std::shared_ptr<ASTNode>& node) {
+    __int128 low = 0, high = 0;
+    auto value = literalValue(node, low, high);
+    return value && *value < 0;
+}
+
+// 100 * 100 не влезает в i8, тип самих литералов: берём наименьший, куда влезает и результат
+void TypeSymbolVisitor::widenLiteral(BinaryOpNode& node) {
+    __int128 low = 0, high = 0;
+    auto self = node.shared_from_this();
+    if (!node.inferredType || !isIntegerTypeName(node.inferredType->toString()) || !literalValue(self, low, high)) return;
+    std::string type = node.inferredType->toString();
+    if (fitsInteger(type, low, high)) return;
+    for (const char* wider : {"i8", "i16", "i32", "i64"}) if (type = wider; fitsInteger(type, low, high)) break;
+    std::function<void(const std::shared_ptr<ASTNode>&)> retype = [&](const std::shared_ptr<ASTNode>& part) {
+        part->inferredType = registry.findType(type);
+        if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(part)) retype(unary->operand);
+        if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(part)) { retype(bin->left); retype(bin->right); }
+    };
+    retype(node.left);
+    retype(node.right);
+    node.inferredType = registry.findType(type);
+}
+
+// u8 x = 255 + 1: каждый литерал влезает, а результат нет. Ошибка указывает на первую часть, которая не влезла
+void TypeSymbolVisitor::checkLiteralValues(const std::shared_ptr<ASTNode>& node, const std::string& targetType) {
+    if (!isIntegerTypeName(targetType)) return;
+    auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node);
+    auto bin = std::dynamic_pointer_cast<BinaryOpNode>(node);
+    if (!unary && !(bin && !bin->overload && bin->op != "|>")) return;
+    __int128 low = 0, high = 0;
+    const auto value = literalValue(node, low, high);
+    if (value && fitsInteger(targetType, low, high)) return;
+    if (unary && unary->op != "try") checkLiteralValues(unary->operand, targetType);
+    if (bin) { checkLiteralValues(bin->left, targetType); checkLiteralValues(bin->right, targetType); }
+    if (!value || fitsInteger(targetType, std::min<__int128>(*value, 0), std::max<__int128>(*value, 0))) return;
+    // Литералы по одному проверяет castAndValidate, сюда доходит только результат операции
+    const bool printable = *value >= INT64_MIN && *value <= INT64_MAX;
+    LogError((printable ? "Value " + std::to_string(static_cast<int64_t>(*value)) + " does" : std::string("The result of this expression does")) +
+        " not fit in type " + targetType, node);
+}
+
 static bool checkIntLimits(const std::string& type, int64_t value) {
     if (type == "i1") return value == 0 || value == 1;
     if (type == "i8") return value >= -128 && value <= 127;
@@ -514,7 +631,7 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
     if (enumTypeNames().count(targetType) && std::dynamic_pointer_cast<NumberNode>(node) && contexts.back().currentNamespace == targetType)
         return;
     // Пустой литерал [] или {} подходит к любой коллекции
-    if (std::dynamic_pointer_cast<NoneNode>(node) && (targetType.starts_with("array") || targetType.starts_with("map")))
+    if (std::dynamic_pointer_cast<NoneNode>(node) && (targetType.starts_with("array<") || targetType.starts_with("map<")))
         return;
 
     const std::string sourceType = resolveExprType(node);
@@ -527,6 +644,7 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
     if (sourceType.empty()) {
         if (targetRank == 0)
             LogError(errorPrefix + "Type mismatch: expected " + targetType + ", got " + node->inferredType->toString(), node);
+        checkLiteralValues(node, targetType);
         castAndValidate(node, targetType, this);
         return;
     }
@@ -582,6 +700,7 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
     }
 
     if (bin || std::dynamic_pointer_cast<UnaryOpNode>(node) || std::dynamic_pointer_cast<IdentifierNode>(node)) {
+        checkLiteralValues(node, targetType);
         castAndValidate(node, targetType, this);
         return;
     }
@@ -680,6 +799,7 @@ void TypeSymbolVisitor::castNumbersInBinaryTree(std::shared_ptr<ASTNode>& node, 
             return;
         }
 
+        checkLiteralValues(node, targetType);
         castAllNumbersToType(node, targetType); 
     } else {
         // Мы не проверим i1 в другом месте
@@ -687,9 +807,11 @@ void TypeSymbolVisitor::castNumbersInBinaryTree(std::shared_ptr<ASTNode>& node, 
         {
             findMaxRank(node, maxRank);
             targetType = getTypeByRank(maxRank);
+            checkLiteralValues(node, targetType);
             castAllNumbersToType(node, targetType);
             return;
         }
+        checkLiteralValues(node, targetType);
         castAndValidate(node, targetType, this);
     }
 }
@@ -1083,6 +1205,11 @@ std::shared_ptr<TypeNode> TypeSymbolVisitor::get_common_type_from_list(
     return base_type; // Все валидные типы соответствуют первому.
 }
 
+bool TypeSymbolVisitor::isCollectionLiteral(const std::shared_ptr<ASTNode>& node) {
+    auto none = std::dynamic_pointer_cast<NoneNode>(node);
+    return std::dynamic_pointer_cast<BlockNode>(node) || (none && none->isEmptyLiteral);
+}
+
 std::shared_ptr<TypeNode> TypeSymbolVisitor::infer_collection_type_revised(std::shared_ptr<BlockNode> block) {
     if (!block) {
         LogError("Cannot infer type for a null block node.");
@@ -1127,6 +1254,7 @@ std::shared_ptr<TypeNode> TypeSymbolVisitor::infer_collection_type_revised(std::
             if (auto value_as_block = std::dynamic_pointer_cast<BlockNode>(kv_pair->value)) {
                 value_types.push_back(infer_collection_type_revised(value_as_block));
             } else {
+                if (isCollectionLiteral(kv_pair->value)) LogError("Cannot infer type of empty literal here, declare the type explicitly", kv_pair->value);
                 kv_pair->value->accept(*this); // Убеждаемся, что inferredType значения заполнен
                 if (!kv_pair->value->inferredType) {
                     LogError("Failed to infer type for map value.", kv_pair->value);
@@ -1185,6 +1313,7 @@ std::shared_ptr<TypeNode> TypeSymbolVisitor::infer_collection_type_revised(std::
                 // Рекурсивный вызов для вложенных коллекций
                 element_types.push_back(infer_collection_type_revised(element_as_block));
             } else {
+                if (isCollectionLiteral(stmt)) LogError("Cannot infer type of empty literal here, declare the type explicitly", stmt);
                 stmt->accept(*this); // Убеждаемся, что inferredType элемента заполнен
                 if (!stmt->inferredType) {
                     LogError("Failed to infer type for array element.", stmt);

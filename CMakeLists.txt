@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(ms VERSION 0.2.0)
+project(ms VERSION 0.3.0)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -38,6 +38,7 @@ add_library(ms_frontend STATIC
     src/visitors/Effects.cpp
     src/CLI/test_runner.cpp
     src/CLI/process.cpp
+    src/CLI/plugin.cpp
     src/errors/ErrorEngine.cpp
 )
 
@@ -143,6 +144,7 @@ if(LLVM_FOUND)
       src/main.cpp
       src/CLI/verify.cpp
       src/runtime/codegen/Foreign.cpp
+      src/runtime/codegen/Plugins.cpp
       src/runtime/ASTGen.cpp
       src/runtime/CodeGenContext.cpp
       src/runtime/codegen/Declarations.cpp
@@ -169,6 +171,30 @@ if(LLVM_FOUND)
 
   # Добавляем библиотеку D
   add_dependencies(ms build_dlib)
+
+  # MonoVM: вызов плагинов .wasm. Отдельная библиотека, потому что Wasmtime внутри неё весит 30 МБ.
+  # Без Wasmtime ms собирается как раньше, только программы с плагинами не запустит
+  set(WASMTIME_DIR "${CMAKE_BINARY_DIR}/wasmtime" CACHE PATH "Wasmtime C API: include/ and lib/")
+  if(UNIX AND EXISTS "${WASMTIME_DIR}/include/wasmtime.h" AND EXISTS "${WASMTIME_DIR}/lib/libwasmtime.so")
+    add_library(monovm SHARED monovm/bridge.cpp monovm/monovm.cpp)
+    target_include_directories(monovm SYSTEM PRIVATE ${WASMTIME_DIR}/include)
+    target_link_libraries(monovm PRIVATE -L${WASMTIME_DIR}/lib wasmtime Threads::Threads)
+    # Как у самого ms в релизе: чужой libstdc++ может быть старее того, которым собирали
+    target_link_options(monovm PRIVATE -static-libstdc++ -static-libgcc)
+    # Рядом с libm_std.so, там её ищет loader. Наружу видна одна функция ms_monovm_invoke
+    set_target_properties(monovm PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+        CXX_VISIBILITY_PRESET hidden
+        BUILD_RPATH "${WASMTIME_DIR}/lib"
+        INSTALL_RPATH "$ORIGIN")
+    add_dependencies(ms monovm)
+    install(TARGETS monovm LIBRARY DESTINATION lib/monoscript)
+    install(FILES ${WASMTIME_DIR}/lib/libwasmtime.so DESTINATION lib/monoscript)
+    install(FILES ${WASMTIME_DIR}/LICENSE DESTINATION lib/monoscript RENAME Wasmtime-LICENSE OPTIONAL)
+    message(STATUS "MonoVM: on, Wasmtime from ${WASMTIME_DIR}")
+  else()
+    message(STATUS "MonoVM: off, no Wasmtime C API in ${WASMTIME_DIR}. Calling .wasm plugins will not work")
+  endif()
 
   # Сборщик мусора Boehm для объектов в куче: sudo apt install libgc-dev
   find_library(GC_LIBRARY gc REQUIRED)
@@ -255,6 +281,13 @@ endif()
 if(LLVM_FOUND)
   add_test(NAME effects-cli COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/effects_cli.py $<TARGET_FILE:ms>)
   add_test(NAME cli-paths COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/cli_paths.py $<TARGET_FILE:ms>)
+  if(UNIX)
+    add_test(NAME fs-write COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/fs_write.py $<TARGET_FILE:ms>)
+  endif()
+  if(TARGET monovm)
+    add_test(NAME plugins COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/plugins.py $<TARGET_FILE:ms>)
+    set_tests_properties(plugins PROPERTIES SKIP_RETURN_CODE 77) # нет zig
+  endif()
   add_custom_target(test-matrix
       COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/matrix.py $<TARGET_FILE:ms>
       DEPENDS ms

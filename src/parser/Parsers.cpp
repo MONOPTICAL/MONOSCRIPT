@@ -1,6 +1,8 @@
 #include "headers/Parser.h"
 #include "headers/EffectNames.h"
 #include "../visitors/headers/TomlType.h"
+#include "../CLI/headers/plugin.h"
+#include <filesystem>
 /*
 Ну а тут уже парсеры для всех действий в языке
 */
@@ -26,6 +28,12 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
         advance();
     }
 
+    // Такой вызов в начале тела читался бы как контракт, а дальше был бы ошибкой. У методов и чужих функций перед именем стоит точка
+    if ((functionName == "requires" || functionName == "ensures") && !inStruct && namespaceName.empty() && foreignLibrary.empty()) {
+        --tokenIndex;
+        throwError("A function cannot be named " + functionName + ": this word starts a contract");
+    }
+
     // Шаблон: [T]first<T>(array<T>: a)
     std::vector<std::string> typeParameters;
     if (check(TokenType::Operator) && current().value == "<")
@@ -41,6 +49,9 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
             throwError("Expected > to close type parameters");
         advance();
     }
+
+    Restore outerStruct(inStruct, false);
+    Restore outerGeneric(genericDepth, genericDepth + (typeParameters.empty() ? 0 : 1));
 
     // Пока разбираем сам шаблон, T это имя типа: x->T и T y = x должны разбираться
     const bool isTemplate = !typeParameters.empty() && typeSubstitution.empty();
@@ -172,7 +183,7 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
             labels.push_back(label);
         }
         if (!foreignLibrary.empty()) {
-            if (functionName == "main" || functionName.starts_with("ms_") || functionName.starts_with("__ms_"))
+            if (functionName == "main" || (!trusted && (functionName.starts_with("ms_") || functionName.starts_with("__ms_"))))
                 throwError("Reserved runtime symbol in extern declaration");
             if (!typeParameters.empty() || !isEndOfLine()) throwError("Expected a plain C signature without a body");
             auto fn = std::make_shared<FunctionNode>(functionName, "", returnType, parameters, labels, nullptr);
@@ -181,8 +192,16 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
             if (annotated && std::find(labels.begin(),labels.end(),"@pure") != labels.end())
                 throwError("Use either @pure or @effects on an extern declaration");
             fn->library = isLibrary();
+            fn->trusted = trusted;
             fn->foreignLibrary = foreignLibrary;
             fn->foreignSymbol = functionName;
+            if (isPluginLibrary(foreignLibrary)) {
+                if (annotated) throwError("A plugin has no effects: it runs in a sandbox without access to files, network or memory of the program");
+                // Память у плагина каждый раз новая, снаружи он ничего не видит: одинаковый вход всегда даёт
+                // одинаковый ответ. Тут @pure не обещание автора, как у C, а свойство песочницы
+                if (labels.empty()) fn->labels.push_back("@pure");
+                fn->pluginPath = (std::filesystem::path(sourcePath).parent_path() / foreignLibrary).string();
+            }
             fn->line = line; fn->column = token;
             return fn;
         }
@@ -237,6 +256,7 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
         func->pureCallbacks = std::move(pureCallbacks);
         func->contracts = std::move(contracts);
         func->library = isLibrary();
+        func->trusted = trusted;
 
         // При разборе копии подстановка уже сделана, это обычная функция
         if (isTemplate)
@@ -249,9 +269,10 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
             const std::string module = moduleName;
             const bool isForeign = foreign;
             const std::string path = sourcePath;
-            func->instantiate = [source, module, isForeign, path, line, token](const std::map<std::string, std::string>& types) {
+            func->instantiate = [source, module, isForeign, path, line, token, trusted = trusted](const std::map<std::string, std::string>& types) {
                 Parser copy(*source, module, line, isForeign);
                 copy.sourcePath = path;
+                copy.trusted = trusted;
                 copy.typeSubstitution = types;
                 copy.lineIndex = line;
                 copy.tokenIndex = token;
@@ -284,6 +305,7 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
         && lines[lineIndex][tokenIndex + 2].type == TokenType::Identifier)
     {
         const std::string typeName = current().value + "." + lines[lineIndex][tokenIndex + 2].value;
+        typeMentions.push_back({current().value, lineIndex, tokenIndex});
         expression->implicitCastTo = std::make_shared<SimpleTypeNode>(typeName);
         expression->implicitCastTo->line = lineIndex; expression->implicitCastTo->column = tokenIndex;
         advance(); advance(); advance();
@@ -367,6 +389,7 @@ std::shared_ptr<ASTNode> Parser::parseIf()
     if (elseOnSameLine) {
         advance(); // else
         if (check(TokenType::Keyword) && current().value == "if") {
+            grow("Too many else if branches in a row, the limit is 1000");
             elseBlock = parseIf();
             lineIndex++;
         } else {
@@ -380,6 +403,7 @@ std::shared_ptr<ASTNode> Parser::parseIf()
         if (current().value == "else") {
             advance();
             if (current().value == "if") {
+                grow("Too many else if branches in a row, the limit is 1000"); // else if это if внутри else: длинная цепочка растит дерево, как длинная сумма
                 elseBlock = parseIf();
                 lineIndex++;
             } else {
@@ -410,7 +434,7 @@ std::shared_ptr<ASTNode> Parser::parseFor()
     std::string iterationVariable = current().value; // Сохраняем имя переменной итерации
     consume(TokenType::Identifier, "Expected identifier"); // Проверяем наличие идентификатора
 
-    if(current().type != TokenType::Keyword && current().value != "in")
+    if (!check(TokenType::Keyword) || current().value != "in")
     {
         throwError("Expected 'in' in for: for x in items");
     }
@@ -471,6 +495,7 @@ std::shared_ptr<BlockNode> Parser::parseBlock(int expectedIndent)
     */
     auto block = std::make_shared<BlockNode>();
     block->line = lineIndex; block->column = tokenIndex; // Устанавливаем строку и колонку для узла
+    Restore outerIndent(blockIndent, expectedIndent);
     while (!isEndOfFile()) {
         int actualIndent = getIndentLevel(lines[lineIndex]);
 
@@ -489,7 +514,8 @@ std::shared_ptr<BlockNode> Parser::parseBlock(int expectedIndent)
         int currentLine = lineIndex;
         auto stmt = parseStatement();  // не должен заниматься отступами
         if (stmt) block->statements.push_back(stmt);
-        if ((currentLine == lineIndex) && !isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
+        // После оператора с блоком tokenIndex равен 0. Иначе выражение ушло на следующую строку и не доразобрано
+        if (!isEndOfLine() && (currentLine == lineIndex || tokenIndex != 0)) throwError("Unexpected '" + current().value + "' after the end of the statement");
         nextLine();
     }
 
@@ -737,8 +763,17 @@ std::shared_ptr<ASTNode> Parser::parseEnum()
             advance();
             const bool negative = check(TokenType::Operator) && current().value == "-";
             if (negative) advance();
-            next = std::stoll(current().value) * (negative ? -1 : 1);
-            consume(TokenType::Number, "Expected a number for enum member value");
+            const std::string digits = current().value;
+            if (!check(TokenType::Number)) throwError("Expected a number for enum member value");
+            if (digits.find('.') != std::string::npos) throwError("Enum member value must be a whole number, not " + digits);
+            // 18 цифр заведомо влезают в i64, диапазон i32 проверяем ниже
+            next = digits.size() > 18 ? INT64_MAX : std::stoll(digits) * (negative ? -1 : 1);
+            if (next < INT32_MIN || next > INT32_MAX) throwError("Enum member value does not fit i32: " + std::string(negative ? "-" : "") + digits);
+            advance();
+        }
+        else if (next > INT32_MAX) {
+            tokenIndex = memberToken;
+            throwError("The next value after 2147483647 does not fit i32: give " + member + " its own value");
         }
         if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
 
@@ -819,6 +854,13 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
     }
     if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
 
+    if (!typeParameters.empty() && genericDepth > 0) {
+        tokenIndex = token;
+        throwError("A generic struct cannot be declared inside a generic function or struct");
+    }
+    Restore outerStruct(inStruct, true);
+    Restore outerGeneric(genericDepth, genericDepth + (typeParameters.empty() ? 0 : 1));
+
     // Пока разбираем шаблон, T это имя типа. В копии подстановка уже задана, и имя копии Stack<i32>
     const bool isTemplate = !typeParameters.empty() && typeSubstitution.empty();
     if (isTemplate)
@@ -843,7 +885,9 @@ std::shared_ptr<ASTNode> Parser::parseStruct()
                 if (!method->typeParameters.empty())
                     throwError("Generic methods are not supported yet: " + method->name);
                 method->associated = name;
-                method->parameters.insert(method->parameters.begin(), {std::make_shared<SimpleTypeNode>(name), "self"});
+                auto self = std::make_shared<SimpleTypeNode>(name);
+                self->written = true;
+                method->parameters.insert(method->parameters.begin(), {self, "self"});
             }
         }
         // Перегруженный метод, как и функция, получает имя с сигнатурой без self: push(i32). Вызов выбирает семантика

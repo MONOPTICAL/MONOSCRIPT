@@ -6,11 +6,13 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/BasicBlock.h>
+#include <llvm/IR/Verifier.h>
 #include <llvm/IR/Type.h>           // <<< Убедитесь, что этот include есть
 #include <llvm/IR/DerivedTypes.h>   // <<< И этот тоже
 #include <llvm/Support/raw_ostream.h> // <<< Добавлено для преобразования типа в строку
 #include <cmath>
 #include <limits>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>                   // <<< Добавлено для std::vector
@@ -42,10 +44,12 @@ void ASTGen::visit(GenericTypeNode& node) {
     result = nullptr;
 }
 
+llvm::Function* declarePlugin(CodeGenContext& context, const FunctionNode& node, llvm::FunctionType* type, const std::string& symbol); // codegen/Plugins.cpp
+
 // Объявляет функцию в модуле или возвращает уже объявленную
 llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node) {
-    // Метод P.get не конфликтует ни с функцией get, ни с get другой структуры
-    const std::string symbol = node.associated.empty() ? node.name : node.associated + "." + node.name;
+    // Метод P.get не конфликтует ни с функцией get, ни с get другой структуры, ни с get из namespace P
+    const std::string symbol = node.associated.empty() ? node.name : "method " + node.associated + "." + node.name;
 
     if (llvm::Function* existing = context.TheModule->getFunction(symbol)) {
         if (existing->hasFnAttribute("ms.ffi")) throw std::runtime_error("C symbol conflicts with MONOSCRIPT function: " + symbol);
@@ -66,6 +70,8 @@ llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node)
         returnLLVMType = llvm::Type::getInt32Ty(context.TheContext);
     }
 
+    if (!node.pluginPath.empty())
+        return declarePlugin(context, node, llvm::FunctionType::get(returnLLVMType, paramTypes, false), symbol);
     if (!node.foreignLibrary.empty()) {
         auto type = llvm::FunctionType::get(returnLLVMType, paramTypes, false);
         auto module = context.TheModule.get();
@@ -75,6 +81,9 @@ llvm::Function* declareUserFunction(CodeGenContext& context, FunctionNode& node)
             throw std::runtime_error("Conflicting external declaration: " + node.foreignSymbol);
         if (!raw) raw = llvm::Function::Create(type, llvm::Function::ExternalLinkage, node.foreignSymbol, module);
         raw->addFnAttr("ms.ffi", node.foreignLibrary);
+        // abs из чужой библиотеки это не abs из C: LLVM не должен считать его сам
+        static const std::set<std::string> standard = {"c", "m", "ucrtbase", "msvcrt"};
+        if (!standard.contains(node.foreignLibrary)) raw->addFnAttr(llvm::Attribute::NoBuiltin);
         auto wrapper = llvm::Function::Create(type, llvm::Function::InternalLinkage, symbol, module);
         llvm::IRBuilder<> builder(llvm::BasicBlock::Create(context.TheContext, "entry", wrapper));
         std::vector<llvm::Value*> args;
@@ -124,20 +133,54 @@ static void finishTestStart(CodeGenContext& context, ProgramNode& node, llvm::Ba
         llvm::Value* returned = B.CreateCall(function, {context.PanicContext});
         
         llvm::Value* result = function->getReturnType()->isVoidTy() ? llvm::ConstantPointerNull::get(B.getPtrTy()) : returned;
-        B.CreateCall(report, {B.CreateGlobalString(test.name), context.PanicContext, result});
+        B.CreateCall(report, {B.CreateGlobalString(shownName(test.name)), context.PanicContext, result});
     }
     auto summary = context.getOrDeclareFunction("ms_test_summary", llvm::FunctionType::get(B.getInt32Ty(), false));
     B.CreateRet(B.CreateCall(summary));
     B.ClearInsertionPoint();
 }
 
+// Функции замыканий, которые точно лежат в значении func: только что созданное замыкание, переменная с единственной
+// записью и func, захваченные такой лямбдой. Остальное поймает копировщик при запуске
+static void closureTargets(llvm::Value* value, std::set<llvm::Value*>& seen, std::vector<llvm::Function*>& targets) {
+    if (!seen.insert(value).second) return;
+    if (auto load = llvm::dyn_cast<llvm::LoadInst>(value)) {
+        auto slot = llvm::dyn_cast<llvm::AllocaInst>(load->getPointerOperand());
+        llvm::Value* stored = nullptr;
+        int stores = 0;
+        if (slot) for (auto user : slot->users())
+            if (auto store = llvm::dyn_cast<llvm::StoreInst>(user); store && store->getPointerOperand() == slot) {
+                stored = store->getValueOperand();
+                ++stores;
+            }
+        if (stores == 1) closureTargets(stored, seen, targets);
+        return;
+    }
+    if (!llvm::isa<llvm::CallInst>(value)) return;
+    llvm::Function* target = nullptr;
+    for (auto user : value->users())
+        if (auto store = llvm::dyn_cast<llvm::StoreInst>(user); store && store->getPointerOperand() == value)
+            if (auto function = llvm::dyn_cast<llvm::Function>(store->getValueOperand())) target = function;
+    if (!target) return;
+    targets.push_back(target);
+    for (auto user : value->users())
+        if (auto slot = llvm::dyn_cast<llvm::GetElementPtrInst>(user))
+            for (auto inner : slot->users())
+                if (auto store = llvm::dyn_cast<llvm::StoreInst>(inner); store && store->getPointerOperand() == slot)
+                    closureTargets(store->getValueOperand(), seen, targets);
+}
+
 // Код задачи (функция spawn и всё, что она зовёт или берёт как значение) не трогает изменяемые глобальные:
 // их делили бы потоки. Проверяем по готовому IR, так видны и методы, и операторы, и лямбды.
-// shortcut: вызов func-значения, созданного вне задачи (захваченная переменная func), не отслеживается
+// Если значение func видно на месте, это ошибка компиляции, иначе его копировщик откажет при запуске
 static void checkSpawnGlobals(CodeGenContext& context) {
-    for (const auto& [start, line] : context.SpawnSites) {
-        std::set<llvm::Function*> seen{start};
-        std::vector<llvm::Function*> work{start};
+    if (context.SharedGlobals.empty()) return;
+    for (const auto& [value, line, how] : context.SentFunctions) {
+        std::set<llvm::Value*> traced;
+        std::vector<llvm::Function*> work;
+        closureTargets(value, traced, work);
+        const std::set<llvm::Function*> starts(work.begin(), work.end());
+        std::set<llvm::Function*> seen = starts;
         while (!work.empty()) {
             llvm::Function* function = work.back();
             work.pop_back();
@@ -145,10 +188,10 @@ static void checkSpawnGlobals(CodeGenContext& context) {
                 for (auto& instruction : block)
                     for (auto& operand : instruction.operands()) {
                         if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(operand.get())) {
-                            if (auto it = context.MutableGlobals.find(global); it != context.MutableGlobals.end()) {
-                                ErrorEngine::getInstance().report(line, 0, "", "spawn: the task uses global variable '" + it->second + "'"
-                                    + (function != start ? " in " + function->getName().str() : "")
-                                    + ", which other threads can change at the same time. Pass the value into the lambda or send it through a channel");
+                            if (auto it = context.SharedGlobals.find(global); it != context.SharedGlobals.end()) {
+                                ErrorEngine::getInstance().report(line, 0, "", std::string(how == "spawn" ? "spawn: the task" : "send: the func value") + " uses " + it->second.name
+                                    + (!starts.count(function) ? " in " + function->getName().str() : "")
+                                    + ", " + it->second.reason + ". Pass the value into the lambda or send it through a channel");
                                 exit(1);
                             }
                         }
@@ -156,6 +199,38 @@ static void checkSpawnGlobals(CodeGenContext& context) {
                             work.push_back(callee);
                     }
         }
+    }
+
+    // От функций, которые трогают глобальную, идём к тем, кто их зовёт
+    std::map<llvm::Function*, std::set<llvm::Function*>> usedBy;
+    std::map<llvm::Function*, std::string> touches;
+    std::vector<llvm::Function*> work;
+    for (auto& function : *context.TheModule)
+        for (auto& block : function)
+            for (auto& instruction : block)
+                for (auto& operand : instruction.operands()) {
+                    if (auto global = llvm::dyn_cast<llvm::GlobalVariable>(operand.get())) {
+                        auto it = context.SharedGlobals.find(global);
+                        if (it != context.SharedGlobals.end() && touches.emplace(&function, it->second.name).second) work.push_back(&function);
+                    } else if (auto callee = llvm::dyn_cast<llvm::Function>(operand.get())) usedBy[callee].insert(&function);
+                }
+    while (!work.empty()) {
+        llvm::Function* function = work.back();
+        work.pop_back();
+        for (auto user : usedBy[function])
+            if (touches.emplace(user, touches[function]).second) work.push_back(user);
+    }
+    auto& b = context.Builder;
+    llvm::IRBuilderBase::InsertPointGuard guard(b);
+    for (const auto& [copier, target, name] : context.ClosureCopiers) {
+        auto found = touches.find(target);
+        if (found == touches.end()) continue;
+        copier->deleteBody(); // Делает функцию внешней
+        copier->setLinkage(llvm::Function::InternalLinkage);
+        b.SetInsertPoint(llvm::BasicBlock::Create(context.TheContext, "entry", copier));
+        b.CreateCall(context.getOrDeclareFunction("ms_copy_refuse", llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy(), b.getPtrTy()}, false)),
+            {copier->getArg(1), context.createString((name.empty() ? "a func value" : name) + " uses " + found->second + ", it cannot be passed to another thread")});
+        b.CreateRet(copier->getArg(0));
     }
 }
 
@@ -287,6 +362,21 @@ void ASTGen::visit(ProgramNode& node) {
 
     checkSpawnGlobals(context);
     finishStartFunction(context, node, startBlock);
+
+    // LLVM сам зовёт функции C по имени: a ** b это pow, a % b это fmod. Своя pow не должна попасться ему под руку
+    for (auto& function : *context.TheModule)
+        if (function.hasLocalLinkage()) function.setName("ms." + function.getName().str());
+
+    // Программу уже приняла семантика, поэтому неверный IR это баг кодгена, а не ошибка пользователя. LLVM о нём сам
+    // не скажет, программа упала бы или посчитала не то. Код 70, а не 1: тест с ним падает, даже если ждал ошибку
+    std::string invalid;
+    llvm::raw_string_ostream details(invalid);
+    if (llvm::verifyModule(*context.TheModule, &details)) {
+        ErrorEngine::getInstance().print({.message = "Compiler bug: invalid code was generated for this program",
+            .hint = "this is not a mistake in your code. Please report it and attach the program and the text below"});
+        std::cerr << details.str() << std::endl;
+        exit(70);
+    }
 #if DEBUG
     context.TheModule->print(llvm::outs(), nullptr);
 #endif
@@ -359,9 +449,9 @@ void ASTGen::visit(FunctionNode& node) {
         closure->setName("closure");
         auto layout = context.getClosureStruct(node.captures);
         for (size_t i = 0; i < node.captures.size(); i++) {
-            auto type = layout->getElementType(i + 1);
+            auto type = layout->getElementType(i + 2);
             auto slot = context.createEntryAlloca(type, node.captures[i].second);
-            context.Builder.CreateStore(context.Builder.CreateLoad(type, context.Builder.CreateStructGEP(layout, closure, i + 1)), slot);
+            context.Builder.CreateStore(context.Builder.CreateLoad(type, context.Builder.CreateStructGEP(layout, closure, i + 2)), slot);
             context.NamedValues[node.captures[i].second] = slot;
         }
     }
@@ -387,7 +477,7 @@ void ASTGen::visit(FunctionNode& node) {
         auto fail = llvm::BasicBlock::Create(context.TheContext, kind + ".failed", func);
         builder.CreateCondBr(value, ok, fail);
         builder.SetInsertPoint(fail);
-        context.emitPanic(kind + " failed in " + node.name, condition->line);
+        context.emitPanic(kind + " failed in " + shownName(node.name), condition->line);
         builder.SetInsertPoint(ok);
     };
     for (auto& pre : node.contracts.pre) check(pre, "requires");
@@ -459,6 +549,10 @@ void ASTGen::visit(BlockNode& node) {
     for (auto& stmt : node.statements) {
         if (!stmt) continue;
 
+        // Из блока уже вышли: return, break, continue. Дальше код не выполнится, а LLVM не терпит инструкций после выхода.
+        // Вложенную функцию всё равно создаём, её могли вызвать раньше
+        if (prevBlock && prevBlock->getTerminator() && !dynamic_cast<FunctionNode*>(stmt.get())) continue;
+
         if (stmt->line > 0) context.CurrentLine = stmt->line;
         stmt->accept(*this);
 
@@ -485,8 +579,11 @@ void ASTGen::visit(VariableAssignNode& node) {
     // _ ^= f(): значение вычисляется, а имя можно занимать повторно
     if (node.name == "_") context.NamedValues.erase("_"); 
 
-    // Проверяем, существует ли переменная в таблице символов
-    if (context.NamedValues.find(node.name) != context.NamedValues.end()) {
+    // Методы генерируются после всех глобальных, поэтому локальная x может встретить здесь глобальную x из другого файла.
+    // Повтор имени в одной области отвергла семантика: в функции это всегда новая переменная
+    auto existing = context.NamedValues.find(node.name);
+    const bool inFunction = context.Builder.GetInsertBlock()->getParent() != context.StartFunction;
+    if (existing != context.NamedValues.end() && !(inFunction && llvm::isa_and_nonnull<llvm::GlobalValue>(existing->second))) {
         LogWarning("!!!Переменная " + node.name + " уже существует!!!");
         result = nullptr;
         return;
@@ -1076,24 +1173,13 @@ void ASTGen::visit(CallNode& node) {
         if (node.callee == "wait") {
             result = b.CreateCall(context.getOrDeclareFunction("ms_wait",
                 llvm::FunctionType::get(b.getPtrTy(), {b.getPtrTy()}, false)), {argument}, "task.result");
+            // Ждать задачу могут несколько потоков и много раз: каждый получает свою копию, сам объект задачи не выходит наружу
+            result = Objects::deepCopy(context, result, type, node.line);
             return;
         }
-        // Захваченные массивы, map и структуры задача получает копией: замыкание только что создано, его поля можно заменить
-        if (auto lambda = std::dynamic_pointer_cast<LambdaNode>(node.arguments[0])) {
-            auto layout = context.getClosureStruct(lambda->lifted->captures);
-            for (size_t i = 0; i < lambda->lifted->captures.size(); i++)
-                if (llvm::Function* deepCopy = Objects::deepCopyFunction(context, lambda->lifted->captures[i].first)) {
-                    llvm::Value* slot = b.CreateStructGEP(layout, argument, i + 1);
-                    b.CreateStore(b.CreateCall(deepCopy, {b.CreateLoad(b.getPtrTy(), slot)}), slot);
-                }
-            context.SpawnSites.push_back({declareUserFunction(context, *lambda->lifted), node.line});
-        } else {
-            // Имя функции: замыкание без захвата, адрес переходника к ней лежит в первом поле
-            for (llvm::User* user : argument->users())
-                if (auto store = llvm::dyn_cast<llvm::StoreInst>(user); store && store->getPointerOperand() == argument)
-                    if (auto target = llvm::dyn_cast<llvm::Function>(store->getValueOperand()))
-                        context.SpawnSites.push_back({target, node.line});
-        }
+        // Захваченное задача получает копией
+        context.SentFunctions.push_back({argument, node.line, "spawn"});
+        argument = Objects::deepCopy(context, argument, node.arguments[0]->inferredType, node.line);
 
         // Переходник на каждый тип T: зовёт замыкание (closure, panic) и кладёт значение в поле value задачи
         const auto valueType = type->typeParameters[0];
@@ -1146,11 +1232,11 @@ void ASTGen::visit(CallNode& node) {
         llvm::Value* slot = context.createEntryAlloca(b.getInt64Ty(), "chan.slot");
         if (node.callee == "send") {
             llvm::Value* value = Arrays::emitValue(context, node.arguments[1], valueType);
-            // Получатель живёт в другом потоке: массив, map и структура уходят копией
-            if (llvm::Function* deepCopy = Objects::deepCopyFunction(context, valueType))
-                value = b.CreateCall(deepCopy, {value}, "sent");
             b.CreateStore(b.getInt64(0), slot);
+            if (auto generic = std::dynamic_pointer_cast<GenericTypeNode>(valueType); generic && generic->baseName == "func")
+                context.SentFunctions.push_back({value, node.line, "send"});
             b.CreateStore(value, slot);
+            Objects::deepCopySlots(context, {{valueType, slot}}, node.line); // Получатель живёт в другом потоке
             context.emitCall(declare("ms_chan_send", b.getVoidTy(), {b.getPtrTy(), b.getPtrTy(), b.getInt32Ty()}), {channel, slot, line});
             result = nullptr;
             return;
@@ -1582,10 +1668,11 @@ void ASTGen::visit(LambdaNode &node)
     llvm::Function* function = declareUserFunction(context, *node.lifted);
     auto layout = context.getClosureStruct(node.lifted->captures);
     llvm::Value* closure = context.allocateObject(llvm::ConstantExpr::getSizeOf(layout), true, "closure");
-    context.Builder.CreateStore(function, context.Builder.CreateStructGEP(layout, closure, 0));
+    context.Builder.CreateStore(function, closure);
+    context.Builder.CreateStore(Objects::closureCopier(context, function, "", node.lifted->captures), context.Builder.CreateStructGEP(layout, closure, 1));
     for (size_t i = 0; i < node.lifted->captures.size(); i++) {
         llvm::Value* value = TypeConversions::loadValueIfPointer(context, context.NamedValues.at(node.lifted->captures[i].second));
-        context.Builder.CreateStore(value, context.Builder.CreateStructGEP(layout, closure, i + 1));
+        context.Builder.CreateStore(value, context.Builder.CreateStructGEP(layout, closure, i + 2));
     }
     result = closure;
 }

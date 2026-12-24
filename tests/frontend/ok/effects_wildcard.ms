@@ -3,5 +3,5 @@
 |   return readFile(path)
 
 [i32]main() @effects(fs.*)
-|   data ^= read("foo")
+|   _ ^= read("foo")
 |   return 0

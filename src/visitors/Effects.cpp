@@ -35,12 +35,20 @@ Set primitive(const FunctionNode& f) {
         {"ms_fs_stat",{"fs.read"}}, {"ms_fs_names",{"fs.read"}}, {"ms_fs_mkdir",{"fs.write"}},
         {"ms_fs_rmdir",{"fs.delete"}}, {"ms_fs_remove",{"fs.delete"}}, {"ms_fs_create",{"fs.write"}},
         {"ms_fs_copy",{"fs.read","fs.write"}}, {"ms_fs_rename",{"fs.write","fs.delete"}},
-        {"ms_fs_remove_all",{"fs.delete"}}
+        {"ms_fs_remove_all",{"fs.delete"}},
+        {"ms_bytes_resize",{"state.mutate"}}, {"ms_bytes_append",{"state.mutate"}},
+        {"ms_bytes_write_uint",{"state.mutate"}}, {"ms_bytes_append_uint",{"state.mutate"}},
+        {"ms_bytes_zeroed",{}}, {"ms_bytes_slice",{}}, {"ms_bytes_to_string",{}}, {"gc_collect",{}}
     };
+    if (!f.pluginPath.empty()) return {}; // MonoVM ничего плагину не даёт, делать наружу ему нечего
     if (f.foreignLibrary.empty()) {
         auto it = builtins.find(f.name);
-        return it == builtins.end() ? Set{} : it->second;
+        if (it != builtins.end()) return it->second;
+        // Новую функцию на D забыли описать: лучше unknown, чем молча посчитать её безобидной
+        return label(f,"@pure") ? Set{} : Set{"unknown"};
     }
+    // std верим, но она обязана сказать, что делает каждый её extern
+    if (f.trusted) return f.effectsDeclared ? f.declaredEffects : label(f,"@pure") ? Set{} : Set{"unknown"};
     static const std::map<std::string, std::string> native = {
         {"connect","net.connect"}, {"getaddrinfo","net.connect"}, {"bind","net.listen"},
         {"listen","net.listen"}, {"accept","net.listen"}, {"recv","net.read"}, {"recvfrom","net.read"},
@@ -52,6 +60,9 @@ Set primitive(const FunctionNode& f) {
     };
     Set result = f.declaredEffects;
     result.insert("ffi");
+    // Чужому объявлению не верим: код на C может сделать что угодно, что бы о нём ни написали.
+    // @pure остаётся обещанием автора, его видно по ffi
+    if (!label(f,"@pure")) result.insert("unknown");
     if (auto it = native.find(f.foreignSymbol); it != native.end()) result.insert(it->second);
     return result;
 }
@@ -73,6 +84,59 @@ void EffectAnalysis::invalidate(const std::string& name) {
     if (current) reassigned[current].insert(name);
 }
 
+void EffectAnalysis::global(const std::shared_ptr<ASTNode>& declaration) {
+    globals[declaration] = ++created;
+}
+
+void EffectAnalysis::touch(const std::shared_ptr<ASTNode>& declaration, const std::string& name) {
+    if (current && globals.contains(declaration)) touched[current].emplace(declaration, name);
+}
+
+// Пока создаётся глобальная переменная, те, что объявлены ниже, ещё пустые: из её значения до них нельзя дойти и через функции
+void EffectAnalysis::checkStartup() {
+    std::set<Fn> kept; // Функции, которые при создании где-то запомнили: их могут позвать позже, через поле
+    for (auto& start : graph[&startup]) {
+        bool unclear = false; // Где-то по дороге зовут неизвестно какую функцию
+        Fn asker = nullptr;   // и кто это делает
+        std::map<Fn, Fn> cameFrom; // Кто позвал
+        std::deque<Fn> work;
+        auto follow = [&](Fn from, const Edge& edge) {
+            auto target = edge.target.function;
+            if (!target) {
+                if (edge.direct.contains("unknown")) unclear = true, asker = from;
+                return;
+            }
+            if (cameFrom.try_emplace(target, from).second) work.push_back(target);
+            // Функцию из аргумента считаем вызванной, только если её там и правда зовут: Server(handler) её лишь запоминает
+            for (auto& [i, arg] : edge.arguments)
+                if (arg.function && (label(*target,"@pure") || target->inferredEffects.contains("$" + target->parameters[i].second))) {
+                    if (cameFrom.try_emplace(arg.function, target).second) work.push_back(arg.function);
+                } else if (arg.function) kept.insert(arg.function);
+        };
+        auto recall = [&] {
+            if (work.empty() && unclear) for (auto known : kept)
+                if (cameFrom.try_emplace(known, asker).second) work.push_back(known);
+        };
+        follow(nullptr, start);
+        recall();
+        while (!work.empty()) {
+            auto fn = work.front();
+            work.pop_front();
+            for (auto& [declaration, name] : touched[fn]) {
+                if (globals.at(declaration) <= start.created) continue;
+                std::string trace = name;
+                for (Fn step = fn; step; step = cameFrom.at(step))
+                    trace = (step->associated.empty() ? shownName(step->name) : step->associated + "." + shownName(step->name)) + " -> " + trace;
+                ErrorEngine::getInstance().reportWithHint(start.line, start.column, "",
+                    "Global variable '" + name + "' is used before it is created",
+                    trace + ". Globals are created from top to bottom, move '" + name + "' above this line");
+            }
+            for (auto& edge : graph[fn]) follow(fn, edge);
+            recall();
+        }
+    }
+}
+
 EffectAnalysis::Scope EffectAnalysis::enterProgram() {
     startup.name = "<global initializers>";
     startup.body = std::make_shared<BlockNode>();
@@ -90,6 +154,7 @@ EffectAnalysis::Scope EffectAnalysis::enter(FunctionNode& fn) {
 
 void EffectAnalysis::add(ASTNode& site, std::string effect) {
     if (!current) return;
+    if (effect == "mem.unsafe" && current->trusted) return;
     // Initialize a fresh receiver without charging the caller for self.field.
     // Writes through nested references may still escape the constructor.
     if (effect == "state.mutate" && !current->associated.empty() &&
@@ -100,7 +165,7 @@ void EffectAnalysis::add(ASTNode& site, std::string effect) {
         auto field = root ? dynamic_cast<AccessExpression*>(root->nextAccess.get()) : nullptr;
         if (id && id->name == "self" && field && !field->nextAccess) return;
     }
-    graph[current].push_back({site.line,site.column,{}, {}, {effect},effect});
+    graph[current].push_back({site.line,site.column,{}, {}, {effect},effect,created});
 }
 
 EffectAnalysis::Target EffectAnalysis::resolve(const std::shared_ptr<ASTNode>& value) {
@@ -173,8 +238,10 @@ void EffectAnalysis::tableWrite(const Node& access, const Node& value) {
 
 void EffectAnalysis::connectTables() {
     Fn previous = current;
+    const size_t total = created;
     for (auto& lookup : lookups) {
         current = lookup.caller;
+        created = lookup.created;
         std::vector<Node> pending{lookup.table};
         std::set<Node> seen;
         std::set<Fn> targets;
@@ -192,12 +259,13 @@ void EffectAnalysis::connectTables() {
         for (Fn target : targets) call(*lookup.site, target, lookup.site->arguments);
     }
     current = previous;
+    created = total;
 }
 
 void EffectAnalysis::indirect(CallNode& site, std::shared_ptr<ASTNode> value) {
     if (!current) return;
     if (value && value == site.calleeValue && origins.contains(value)) {
-        lookups.push_back({current, origins.at(value), std::static_pointer_cast<CallNode>(site.shared_from_this())});
+        lookups.push_back({current, origins.at(value), std::static_pointer_cast<CallNode>(site.shared_from_this()), created});
         return;
     }
     Target t = resolve(value);
@@ -206,16 +274,21 @@ void EffectAnalysis::indirect(CallNode& site, std::shared_ptr<ASTNode> value) {
         if (name == site.callee) t.parameter = name;
     if (!t.function && t.parameter.empty()) return add(site,"unknown");
     if (t.function) return call(site,t.function,site.arguments);
-    graph[current].push_back({site.line,site.column,t,{}, {},site.callee});
+    graph[current].push_back({site.line,site.column,t,{}, {},site.callee,created});
 }
 
 void EffectAnalysis::call(ASTNode& site, Fn fn, const std::vector<std::shared_ptr<ASTNode>>& args, size_t offset) {
+    if (auto native = dynamic_cast<CallNode*>(&site); native && !fn->body && fn->pluginPath.empty()) {
+        auto effects = primitive(*fn);
+        if (!fn->foreignLibrary.empty() || effects.contains("state.mutate") || effects.contains("unknown"))
+            native->changesArgument = true;
+    }
     if (!current) return;
     if (callbackTable(fn->returnType)) tableRef(site, fn->shared_from_this(), fn->returnType);
     for (auto& arg : args)
         if (callbackTable(arg->inferredType) && origins.contains(arg))
             tables[origins.at(arg)].opaque = true;
-    Edge edge{site.line,site.column,{fn,{}},{},{},fn->name};
+    Edge edge{site.line,site.column,{fn,{}},{},{},fn->name,created};
     for (size_t i = offset; i < fn->parameters.size() && i-offset < args.size(); ++i)
         if (fn->parameters[i].first->toString().starts_with("func<"))
             edge.arguments[i] = resolve(args[i-offset]);
@@ -342,6 +415,7 @@ void EffectAnalysis::finish(const CLIOptions& options) {
             if (queued.insert(caller).second) work.push_back(caller);
     }
 
+    checkStartup();
     std::map<int,Set> fixes;
     for (auto f : order) {
         for (auto& edge : graph[f]) for (auto& [i,arg] : edge.arguments) {
@@ -386,7 +460,6 @@ void EffectAnalysis::finish(const CLIOptions& options) {
         if (!explicitBound && !required && !(local && (options.effects || options.fixEffects))) continue;
         auto names = f->declaredEffects;
         names.insert(missing.begin(),missing.end());
-        names.erase("unknown");
         // Each effect has its own witness and source location.
         for (const auto& e : missing) {
             auto site = witness[f].at(e);
@@ -407,8 +480,8 @@ void EffectAnalysis::finish(const CLIOptions& options) {
                 }
             }
             auto msg = "[E0421] undeclared effect '" + join({e}) + "' in " + f->name;
-            auto hint = trace + (e == "unknown" ? ". Cannot resolve indirect call" :
-                ". Use @effects(" + join(names) + ")");
+            auto hint = trace + (e == "unknown" ? ". The compiler cannot tell what this call does, accept it" : ". Use") +
+                (e == "unknown" ? " with" : "") + " @effects(" + join(names) + ")";
             if (explicitBound || required) diagnostics.reportWithHint(site->line,site->column,"",msg,hint);
             else diagnostics.warn(site->line,site->column,msg,hint);
         }
@@ -419,7 +492,7 @@ void EffectAnalysis::finish(const CLIOptions& options) {
     bool first = true;
     for (auto f : order) {
         if (f == &startup || f->name.ends_with(".<defaults>") || (f->library && !options.verbose)) continue;
-        auto name = f->associated.empty() ? f->name : f->associated + "." + f->name;
+        auto name = f->associated.empty() ? shownName(f->name) : f->associated + "." + f->name;
         if (options.effectsJson) {
             if (!first) std::cout << ",";
             first = false;

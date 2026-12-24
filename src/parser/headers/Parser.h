@@ -25,6 +25,7 @@ public:
     };
 
     std::shared_ptr<ProgramNode> parse();
+    bool trusted = false; // Файл из mono.*, ставит Linker
     std::string sourcePath; // Файл для сообщений об ошибках: главный файл или модуль, пустой в REPL
     std::string namespaceName; // Имя namespace, тело которого сейчас разбирается: enum внутри получает полное имя ns.Kind
 
@@ -38,7 +39,34 @@ private:
     int lineIndex; // индекс текущей строки токенов
     int tokenIndex; // индекс текущего токена в строке
     int currentIndent; // текущий уровень отступа
+
+    // Парсер и все проходы по дереву рекурсивные, без пределов кривой или сгенерированный файл уронил бы компилятор.
+    // nesting: скобки, блоки и типы друг в друге. height: высота дерева выражения, у a + b + c она растёт и без скобок
+    static constexpr int MAX_NESTING = 256, MAX_HEIGHT = 1000;
+    int nesting = 0;
+    int height = 0;
+    struct Nested {
+        Parser& parser;
+        explicit Nested(Parser& parser) : parser(parser) {
+            if (++parser.nesting > MAX_NESTING) parser.throwError("Code is nested too deeply, the limit is " + std::to_string(MAX_NESTING) + " levels");
+        }
+        ~Nested() { --parser.nesting; }
+    };
+    void grow(const char* tooLong = "Expression is too long, the limit is 1000 operations in a row. Split it into several statements"); // дерево стало на узел выше
+    static_assert(MAX_HEIGHT == 1000, "the number is in the messages");
+    // Меняет поле на время разбора вложенной конструкции
+    template <typename Value> struct Restore {
+        Value& field;
+        Value outer;
+        Restore(Value& field, Value inner) : field(field), outer(field) { field = inner; }
+        ~Restore() { field = outer; }
+        Restore(const Restore&) = delete;
+    };
+    int blockIndent = 0;        // Отступ текущего оператора: продолжение |> не может стоять левее
+    int genericDepth = 0;       // Сколько шаблонов вокруг разбираемого места
+    bool inStruct = false;      // Разбираем поля и методы структуры
     BinaryOpNode* pipeStage = nullptr; // ближайшая правая часть пайпа
+    std::vector<TypeMention> typeMentions; // json.Value в позиции типа по всему файлу
     std::map<std::string, std::string> typeSubstitution; // При разборе копии шаблона: T -> конкретный тип
     std::shared_ptr<std::vector<std::vector<Token>>> sharedLines; // Токены для копий шаблонов, одни на весь файл
     std::shared_ptr<ASTNode> currentNode; // указатель на текущий узел AST

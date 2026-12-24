@@ -188,6 +188,7 @@ extern(C) void ms_rt_init() nothrow @nogc
     tuneHeap();
     import mono.std.core.abi : installSmallAllocator;
     installSmallAllocator();
+    seedHash();
 }
 
 // Boehm по умолчанию собирает, как только выделено больше трети кучи (делитель 3).
@@ -238,15 +239,20 @@ else
 
     // Function prologues compare the stack pointer with stackLimit, so deep recursion becomes a panic.
     // shortcut: glibc-only (pthread_getattr_np); on failure the limit stays null and the check is off.
+    // Предел текущего потока, у каждого потока свой. Для главного потока glibc читает /proc/self/maps,
+    // а callback из C приходит сюда на каждый вызов: qsort зовёт сравнение сотни тысяч раз
+    private const(void)* threadStackLimit;
+
     extern(C) void ms_stack_init(MsPanicContext* panic) nothrow @nogc
     {
+        if (threadStackLimit !is null) { panic.stackLimit = threadStackLimit; return; }
         pthread_attr_t attr; // атрибуты текущего потока: там размер и начало его стека
         if (pthread_getattr_np(pthread_self(), &attr) != 0) return; // не смогли получить, проверка выключена
 
         void* low;
         size_t size;
         if (pthread_attr_getstack(&attr, &low, &size) == 0 && size > 2 * STACK_RESERVE)
-            panic.stackLimit = cast(char*) low + STACK_RESERVE;
+            panic.stackLimit = threadStackLimit = cast(char*) low + STACK_RESERVE;
         pthread_attr_destroy(&attr);
     }
 }
@@ -298,24 +304,65 @@ private void* allocate(size_t size, bool hasReferences) nothrow @nogc
     return hasReferences ? ms_alloc(size) : ms_alloc_atomic(size);
 }
 
+// Секрет хеша, новый в каждом запуске. Без него ключи с одинаковым хешем можно подобрать заранее,
+// и map из чужих данных (JSON, запрос из сети) из быстрой становится квадратичной.
+// Порядок обхода от хеша не зависит: пары лежат в порядке вставки
+private __gshared ulong[3] hashSecret = [0x9E3779B97F4A7C15, 0xD6E8FEB86659FD93, 0xA0761D6478BD642F];
+
+version (Windows)
+    private extern(C) int rand_s(uint* value) nothrow @nogc;
+else
+    private extern(C) ptrdiff_t getrandom(void* buffer, size_t size, uint flags) nothrow @nogc;
+
+// Один раз на процесс: в REPL ms_rt_init зовёт каждая строка, а map живут между ними
+private void seedHash() nothrow @nogc
+{
+    __gshared bool seeded;
+    if (seeded) return;
+    seeded = true;
+
+    ulong[3] random;
+    version (Windows)
+    {
+        foreach (ref part; (cast(uint*) random.ptr)[0 .. 6])
+            if (rand_s(&part) != 0) return; // Системе нечего дать: остаётся секрет по умолчанию
+    }
+    else if (getrandom(random.ptr, random.sizeof, 1 /* GRND_NONBLOCK */) != random.sizeof) return;
+    foreach (i; 0 .. random.length) hashSecret[i] = random[i] | 1; // чётный множитель терял бы биты
+}
+
+// Обе половины 128-битного произведения. Старшая зависит от всех битов обоих чисел
+private ulong mix(ulong a, ulong b) nothrow @nogc
+{
+    const ulong a0 = cast(uint) a, a1 = a >> 32, b0 = cast(uint) b, b1 = b >> 32;
+    const ulong low = a0 * b0;
+    const ulong middle = a1 * b0 + (low >> 32);
+    const ulong other = a0 * b1 + cast(uint) middle;
+    return (a * b) ^ (a1 * b1 + (middle >> 32) + (other >> 32));
+}
+
+// Два умножения на секрет. После одного при неудачном секрете ключи вида i * 4096 ложатся кучно
+private uint finishHash(ulong word) nothrow @nogc
+{
+    word ^= word >> 32; // Умножение несёт биты только вверх: без сдвига ключи i << 51 различались бы слабо
+    word *= hashSecret[1];
+    word ^= word >> 32;
+    word *= hashSecret[2];
+    return cast(uint) (word ^ (word >> 32));
+}
+
 private uint hashKey(const MsMap* map, ulong key) nothrow @nogc
 {
-    if (map.keyIsString)
-    {
-        // FNV-1a по содержимому: "a" + "b" должно найти ключ "ab"
-        uint hash = 2166136261u;
-        for (auto c = cast(const(ubyte)*) key; *c != 0; c++)
-        {
-            hash ^= *c;
-            hash *= 16777619u;
-        }
-        return hash;
-    }
+    if (!map.keyIsString) return finishHash(key ^ hashSecret[0]);
 
-    key ^= key >> 33;
-    key *= 0xff51afd7ed558ccdUL;
-    key ^= key >> 33;
-    return cast(uint) key;
+    // По содержимому, по 8 байт: "a" + "b" должно найти ключ "ab". Длина строки (u64) лежит перед её байтами,
+    // поэтому последние 8 байт можно прочитать и у короткой строки: спереди к ним добавятся нули из длины
+    auto text = cast(const(ubyte)*) key;
+    const ulong length = *cast(const(ulong)*) (text - 8);
+    ulong hash = hashSecret[0] ^ (length * hashSecret[2]);
+    for (ulong at = 0; at + 8 < length; at += 8)
+        hash = mix(hash ^ *cast(const(ulong)*) (text + at), hashSecret[1]);
+    return finishHash(hash ^ *cast(const(ulong)*) (text + length - 8));
 }
 
 private bool sameKey(const MsMap* map, ulong a, ulong b) nothrow @nogc
@@ -471,13 +518,114 @@ extern(C) void* ms_map_copy(MsMap* source) nothrow @nogc
     return map;
 }
 
-// Глубокая копия для spawn и send: значения-объекты в уже скопированной map заменяются их копиями.
-// copy это функция из кодгена (__ms_deep_copy.<тип>), ключи не трогаем: это числа или неизменяемые строки
-extern(C) void ms_map_copy_values(MsMap* map, void* function(void*) nothrow @nogc copy) nothrow @nogc
+// --- глубокая копия для spawn и send ---
+// Кодген даёт на каждый тип две функции: __ms_deep_copy.<тип> делает поверхностную копию и записывает её сюда,
+// __ms_deep_fix.<тип> потом заменяет в копии ссылки на старые объекты ссылками на их копии.
+// Каждый объект копируется один раз, поэтому цикл (a.next = a) заканчивается, а общий объект остаётся общим.
+// Записи обрабатываются по очереди, без рекурсии: длинный список не переполнит стек
+alias CopyFix = extern(C) void function(void* copy, CopyState* state) nothrow @nogc;
+alias CopyObject = extern(C) void* function(void* source, CopyState* state) nothrow @nogc;
+
+private struct CopyEntry
+{
+    void* source;
+    void* copy;
+    CopyFix fix; // null: внутри нет объектов
+}
+
+// Живёт на стеке. Размер знает кодген: deepCopySlots в Objects.cpp
+struct CopyState
+{
+    uint count;
+    uint capacity;
+    CopyEntry* entries; // null, пока хватает few
+    uint* index;        // хеш-таблица: номер записи + 1, 0 это пусто
+    CopyEntry[8] few;
+    const(char)* refused; // почему что-то внутри нельзя отдать другому потоку
+}
+static assert(CopyState.sizeof == 224);
+
+private CopyEntry* copyEntries(CopyState* state) nothrow @nogc
+{
+    return state.entries is null ? state.few.ptr : state.entries;
+}
+
+private uint copySlot(const CopyState* state, const void* source) nothrow @nogc
+{
+    const uint mask = state.capacity * 2 - 1;
+    uint slot = cast(uint) (((cast(ulong) source >> 4) * 0x9E3779B97F4A7C15UL) >> 32) & mask;
+    while (state.index[slot] != 0 && state.entries[state.index[slot] - 1].source !is source)
+        slot = (slot + 1) & mask;
+    return slot;
+}
+
+extern(C) void ms_copy_begin(CopyState* state) nothrow @nogc
+{
+    state.count = 0;
+    state.capacity = state.few.length;
+    state.entries = null;
+    state.index = null;
+    state.refused = null;
+}
+
+// Уже сделанная копия или null
+extern(C) void* ms_copy_find(CopyState* state, void* source) nothrow @nogc
+{
+    if (state.entries !is null)
+    {
+        const uint found = state.index[copySlot(state, source)];
+        return found == 0 ? null : state.entries[found - 1].copy;
+    }
+    foreach (i; 0 .. state.count)
+        if (state.few[i].source is source) return state.few[i].copy;
+    return null;
+}
+
+extern(C) void ms_copy_add(CopyState* state, void* source, void* copy, CopyFix fix) nothrow @nogc
+{
+    if (state.count == state.capacity)
+    {
+        if (state.capacity >= 1u << 30) { ms_panic("out of memory", 0); return; }
+        state.capacity *= 2;
+        auto entries = cast(CopyEntry*) GC_malloc(cast(size_t) state.capacity * CopyEntry.sizeof);
+        memcpy(entries, copyEntries(state), state.count * CopyEntry.sizeof);
+        state.entries = entries;
+        const size_t size = cast(size_t) state.capacity * 2 * uint.sizeof;
+        state.index = cast(uint*) GC_malloc_atomic(size);
+        memset(state.index, 0, size);
+        foreach (i; 0 .. state.count) state.index[copySlot(state, entries[i].source)] = i + 1;
+    }
+    const uint position = state.count;
+    if (state.entries !is null) state.index[copySlot(state, source)] = position + 1;
+    copyEntries(state)[position] = CopyEntry(source, copy, fix);
+    state.count = position + 1;
+}
+
+// Функция внутри копии трогает изменяемую глобальную: копировать там нечего, делить её нельзя
+extern(C) void ms_copy_refuse(CopyState* state, const(char)* message) nothrow @nogc
+{
+    if (state.refused is null) state.refused = message;
+}
+
+// fix может добавить новые записи, поэтому count и entries читаются заново на каждом шаге
+extern(C) void ms_copy_finish(CopyState* state, int line, MsPanicContext* panic) nothrow @nogc
+{
+    for (uint i = 0; i < state.count; i++)
+    {
+        const entry = copyEntries(state)[i];
+        if (entry.fix !is null) entry.fix(cast(void*) entry.copy, state);
+    }
+    state.entries = null; // Стек не должен держать таблицу дольше, чем нужно
+    state.index = null;
+    if (state.refused !is null) ms_raise(state.refused, line, panic);
+}
+
+// Ключи не трогаем: это числа или неизменяемые строки
+extern(C) void ms_map_copy_values(MsMap* map, CopyObject copy, CopyState* state) nothrow @nogc
 {
     foreach (i; 0 .. map.used)
         if (map.entries[i].live)
-            map.entries[i].value = cast(ulong) copy(cast(void*) map.entries[i].value);
+            map.entries[i].value = cast(ulong) copy(cast(void*) map.entries[i].value, state);
 }
 
 // --- аргументы программы ---

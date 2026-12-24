@@ -77,6 +77,15 @@ namespace Declarations
         context.Builder.CreateCall(addRoots, {globalVar, end});
     }
 
+    // Глобальные, которые нельзя трогать из задачи
+    static void shareGlobal(CodeGenContext& context, const VariableAssignNode& node, llvm::GlobalVariable* globalVar)
+    {
+        if (!node.isConst && !node.isDeferred)
+            context.SharedGlobals[globalVar] = {"global variable '" + node.name + "'", "which other threads can change at the same time"};
+        else if (Objects::holdsFunction(context, node.type))
+            context.SharedGlobals[globalVar] = {"global constant '" + node.name + "'", "which holds a func value: threads would share the objects it captured"};
+    }
+
     // Вызывается внутри стартовой функции: всё, что не константа, вычисляется при запуске программы
     llvm::Value* handleGlobalVariable(CodeGenContext& context, VariableAssignNode& node, llvm::Type* varType)
     {
@@ -84,6 +93,7 @@ namespace Declarations
         if (auto existing = replGlobals.find(node.name); existing != replGlobals.end()) {
             auto* globalVar = new llvm::GlobalVariable(*context.TheModule, varType, false, llvm::GlobalValue::ExternalLinkage, nullptr, existing->second);
             context.NamedValues[node.name] = globalVar;
+            shareGlobal(context, node, globalVar);
             return globalVar;
         }
 
@@ -106,6 +116,9 @@ namespace Declarations
 
         initValue = TypeConversions::loadValueIfPointer(context, initValue);
         initValue = TypeConversions::convertNodeValue(context, initValue, varType, node.expression, node.type);
+        // Константу читают все потоки, а на её объект могла остаться изменяемая ссылка: const A = b или init, запомнивший self
+        if ((node.isConst || node.isDeferred) && !llvm::isa<llvm::Constant>(initValue) && !Objects::holdsFunction(context, node.type))
+            initValue = Objects::deepCopy(context, initValue, node.type, node.line);
 
         llvm::Constant* constantValue = llvm::dyn_cast<llvm::Constant>(initValue);
 
@@ -124,7 +137,7 @@ namespace Declarations
 
         if (!constantValue)
             context.Builder.CreateStore(initValue, globalVar);
-        if (!node.isConst && !node.isDeferred) context.MutableGlobals[globalVar] = node.name;
+        shareGlobal(context, node, globalVar);
 
         context.NamedValues[node.name] = globalVar;
         return globalVar;
