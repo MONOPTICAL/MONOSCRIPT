@@ -3,10 +3,10 @@
 #   irm https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.ps1 | iex
 #
 # Через iex параметры не передать, поэтому у каждого есть переменная окружения:
-#   $env:MONOSCRIPT_VERSION = "0.1.0"   версия, по умолчанию последний релиз
+#   $env:MONOSCRIPT_VERSION = "0.3.0"   версия, по умолчанию последний релиз
 #   $env:MONOSCRIPT_INSTALL = "D:\ms"   куда ставить
 # Или с параметрами:
-#   & ([scriptblock]::Create((irm <url>))) -Version 0.1.0
+#   & ([scriptblock]::Create((irm <url>))) -Version 0.3.0
 #   & ([scriptblock]::Create((irm <url>))) -Uninstall
 #
 # Релиз должен содержать два файла:
@@ -148,5 +148,12 @@ if ($LASTEXITCODE -eq 0 -and $installed) {
     Write-Host "Installed $installed to $InstallDir" -ForegroundColor Green
 } else {
     Write-Host "Installed to $InstallDir, but 'ms --version' did not run, the build may be missing a DLL" -ForegroundColor Yellow
+}
+if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+    Write-Host "Note: 'ms --compile' needs gcc in PATH, 'ms run' works without it"
+}
+# MonoVM пока собирается только под Linux
+if ($helpText -match "plugin build") {
+    Write-Host "Note: calling .wasm plugins is not supported on Windows yet"
 }
 Write-Host "Try it: ms run hello.ms"

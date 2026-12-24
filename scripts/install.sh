@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
 #
 # Настройки через переменные окружения (с curl | sh аргументы передаются так: | sh -s -- --uninstall):
-#   MONOSCRIPT_VERSION=0.1.0           версия, по умолчанию последний релиз
+#   MONOSCRIPT_VERSION=0.3.0           версия, по умолчанию последний релиз
 #   MONOSCRIPT_INSTALL=/usr/local      префикс, по умолчанию ~/.local (для /usr/local нужен sudo)
 #   MONOSCRIPT_BASE_URL=...            зеркало релизов, по умолчанию GitHub
 #
@@ -95,6 +95,23 @@ case "$help_text" in
         ;;
 esac
 
+# Плагины .wasm: библиотека MonoVM есть не в каждом архиве. Подсовываем ей заведомо кривой модуль:
+# если она дошла до его разбора и отказалась, значит, загрузилась вместе с Wasmtime.
+# Без плагинов язык работает, поэтому тут не ошибка, а предупреждение.
+plugins=no
+if [ -f "$tmp/unpacked/lib/monoscript/libmonovm.so" ]; then
+    printf 'mvm:ping()->result<i32>' > "$tmp/check.wasm"
+    printf '[extern]p("check.wasm")\n|   [result<i32>]ping()\n\n[i32]main()\n|   echo(p.ping().error)\n|   return 0\n' > "$tmp/plugin.ms"
+    "$candidate" run "$tmp/plugin.ms" >"$tmp/plugin.log" 2>&1 || true
+    if grep -q "plugin was not loaded" "$tmp/plugin.log"; then
+        plugins=yes
+        say "Plugin self-test passed"
+    else
+        cat "$tmp/plugin.log" >&2
+        say "Warning: .wasm plugins will not work on this system, everything else will."
+    fi
+fi
+
 mkdir -p "$PREFIX/bin" "$PREFIX/lib" 2>/dev/null || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
 [ -w "$PREFIX/bin" ] && [ -w "$PREFIX/lib" ] || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
 
@@ -113,6 +130,9 @@ else
 fi
 
 command -v gcc >/dev/null 2>&1 || say "Note: 'ms --compile' needs gcc to link executables, 'ms run' works without it."
+if [ "$plugins" = yes ] && ! command -v "${ZIG:-zig}" >/dev/null 2>&1; then
+    say "Note: 'ms plugin build' needs Zig to compile C plugins: https://ziglang.org/download/"
+fi
 
 case ":$PATH:" in
     *":$PREFIX/bin:"*) ;;
