@@ -86,6 +86,7 @@ use
 |   |   if len(p) == 0
 |   |   |   return err(fs.INVALID, "stat: empty path")
 |   |   array<i64> fields = ms_fs_stat(entryPath(p))?
+|   |   if len(fields) < 4: return err(fs.INVALID, "stat: unexpected answer from the system")
 |   |   FileInfo info = FileInfo()
 |   |   info.name = path.basename(p)
 |   |   info.path = p

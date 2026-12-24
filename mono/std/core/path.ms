@@ -51,7 +51,7 @@
 |   |   |   i32 start = i
 |   |   |   while i < len(s) and !sep(s[i])
 |   |   |   |   i += 1
-|   |   |   push(parts, substr(s, start, i - start))
+|   |   |   if len(parts) < 2147483647: push(parts, substr(s, start, i - start))
 |   |   return parts
 |
 |   [string]join(string: a, string: b) @pure
@@ -99,7 +99,7 @@
 |   |   if i == n and rooted: return volume(s) + path.SEPARATOR
 |   |   while i > n and !sep(s[i - 1])
 |   |   |   i -= 1
-|   |   while i > n + 1 and sep(s[i - 1])
+|   |   while i > 0 and i - 1 > n and sep(s[i - 1])
 |   |   |   i -= 1
 |   |   if i == n and n <= 2: return volume(s) + "."
 |   |   return substr(s, 0, i)

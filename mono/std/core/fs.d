@@ -4,11 +4,14 @@ import core.stdc.stdio : FILE, fclose, fread, fwrite, ferror, snprintf;
 import core.stdc.stdlib : malloc, realloc, free;
 import core.stdc.string : memchr, memcpy, strlen, strcmp, strerror;
 import core.stdc.errno : errno, ENOENT, EACCES, EPERM, EISDIR, ENOTDIR, EEXIST, ENOSPC, ENOTEMPTY, EINVAL, EIO;
+import core.atomic : atomicOp;
 import mono.std.core.abi : MsArray, newArray, stringFromBytes, stringFromCString, MsResult,
     MsResultVoid, MsPanicContext, resultOk, resultErr, resultVoidOk, resultVoidErr;
 import mono.std.core.rt : CODE, ms_str_len, ms_array_reserve;
 
 nothrow @nogc:
+
+private shared uint temporaryNumber;
 
 extern(C) bool ms_fs_windows()
 {
@@ -99,8 +102,12 @@ version (Windows) {
     }
 } else {
     import core.stdc.stdio : openFile = fopen, rename;
-    import core.sys.posix.sys.stat : stat_t, lstat, S_ISREG, S_ISDIR, S_ISLNK, mkdir;
-    import core.sys.posix.unistd : rmdir, unlink;
+    import core.stdc.errno : EINTR;
+    import core.sys.posix.fcntl : open, O_WRONLY, O_CREAT, O_EXCL, O_CLOEXEC;
+    import core.sys.posix.stdlib : realpath;
+    import core.sys.posix.sys.stat : stat_t, stat, fstat, fchmod, lstat, S_ISREG, S_ISDIR, S_ISLNK, mkdir;
+    import core.sys.posix.unistd : rmdir, unlink, close, posixWrite = write, access, W_OK, geteuid, fchown, getpid;
+    version (linux) private extern(C) ptrdiff_t getxattr(const char*, const char*, void*, size_t);
     import core.sys.posix.dirent : opendir, closedir, readdir;
 }
 
@@ -122,8 +129,8 @@ private int metadata(const(char)* p, ref long[4] info)
         stat_t a;
         if (lstat(p, &a)) return errno;
         info[0] = a.st_size;
-        info[1] = a.st_mtim.tv_sec;
-        info[2] = a.st_atim.tv_sec;
+        info[1] = a.st_mtime;
+        info[2] = a.st_atime;
         info[3] = S_ISLNK(a.st_mode) ? Kind.link : S_ISDIR(a.st_mode) ? Kind.directory :
                   S_ISREG(a.st_mode) ? Kind.file : Kind.other;
     }
@@ -197,9 +204,68 @@ private MsResult!T* readAll(T)(const(char)* p, MsPanicContext* panic)
 extern(C) MsResult!(char*)* readFile(const(char)* p, MsPanicContext* panic) { return readAll!(char*)(p, panic); }
 extern(C) MsResult!(MsArray*)* ms_fs_read_bytes(const(char)* p) { return readAll!(MsArray*)(p, null); }
 
+// Пишет во временный файл рядом и ставит его на место целиком: сбой или обрыв посреди записи не портит старый файл,
+// а читатель не увидит половину. false: так нельзя, писать прямо в файл. Иначе в error 0 или errno.
+// shortcut: только POSIX. На Windows замена идёт через ReplaceFileW (права, открытые читатели), её надо проверять там
+version (Posix) private bool replaceFile(const(char)* p, const(void)* data, size_t n, ref int error)
+{
+    stat_t old;
+    const bool exists = stat(p, &old) == 0;
+    if (exists) {
+        // Каталог, устройство, канал, жёсткая ссылка, чужой файл или файл только для чтения: подменять нельзя
+        if (!S_ISREG(old.st_mode) || old.st_nlink > 1 || old.st_uid != geteuid() || access(p, W_OK)) return false;
+        version (linux) if (getxattr(p, "system.posix_acl_access", null, 0) > 0) return false;
+    } else if (errno != ENOENT || lstat(p, &old) == 0) return false; // ссылка в никуда: файл создаст обычная запись
+
+    char* resolved = exists ? realpath(p, null) : null; // подменяем цель ссылки, а не саму ссылку
+    if (exists && !resolved) return false;
+    scope(exit) free(resolved);
+    const(char)* target = exists ? resolved : p;
+    size_t folder = strlen(target);
+    while (folder && target[folder - 1] != '/') --folder;
+    if (!target[folder]) return false; // "" и "каталог/"
+
+    enum SUFFIX = 48;
+    auto temporary = cast(char*)malloc(folder + SUFFIX);
+    if (!temporary) return false;
+    scope(exit) free(temporary);
+    memcpy(temporary, target, folder);
+    int fd = -1;
+    foreach (attempt; 0 .. 100) {
+        snprintf(temporary + folder, SUFFIX, ".ms-%d-%u.tmp", cast(int)getpid(), atomicOp!"+="(temporaryNumber, 1));
+        fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 438); // 0666 с учётом umask
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    if (fd < 0) return false;
+
+    stat_t fresh;
+    if (exists && (fstat(fd, &fresh) || (fresh.st_gid != old.st_gid && fchown(fd, cast(uint)-1, old.st_gid))
+                   || fchmod(fd, old.st_mode & 4095))) { // 07777
+        close(fd);
+        unlink(temporary);
+        return false;
+    }
+    error = 0;
+    for (size_t done = 0; done < n && !error;) {
+        const written = posixWrite(fd, data + done, n - done);
+        if (written > 0) done += written;
+        else if (written == 0) error = EIO;
+        else if (errno != EINTR) error = errno;
+    }
+    if (close(fd) && !error && errno != EINTR) error = errno;
+    if (!error && !rename(temporary, target)) return true;
+    unlink(temporary);
+    return error != 0; // подмена не удалась (файл примонтирован отдельно): пишем напрямую
+}
+
 private MsResultVoid* put(const(char)* p, const(void)* data, size_t n, const(char)* mode, const(char)* op)
 {
     char[512] msg;
+    version (Posix) {
+        int failed;
+        if (!strcmp(mode, "wb") && replaceFile(p, data, n, failed))
+            return failed ? resultVoidErr(codeOf(failed), describe(msg, op, "write", p, failed)) : resultVoidOk();
+    }
     auto f = openFile(p, mode);
     if (!f) {
         int e = errno;
@@ -375,10 +441,14 @@ version (Windows) {
         return ms_fs_rmdir(p);
     }
 } else {
-    import core.sys.posix.fcntl : openat, AT_FDCWD, AT_REMOVEDIR, O_NOFOLLOW, O_DIRECTORY, O_CLOEXEC, O_RDONLY;
-    import core.sys.posix.unistd : unlinkat, close;
+    import core.sys.posix.fcntl : AT_FDCWD, AT_REMOVEDIR, O_NOFOLLOW, O_DIRECTORY, O_RDONLY;
     import core.sys.posix.dirent : DIR;
-    private extern(C) DIR* fdopendir(int);
+    // Не во всех версиях druntime эти функции POSIX объявлены, поэтому объявляем их сами.
+    private extern(C) {
+        DIR* fdopendir(int);
+        int openat(int, const(char)*, int, ...);
+        int unlinkat(int, const(char)*, int);
+    }
 
     // Открываем каждое звено относительно уже проверенного каталога. unlinkat без
     // AT_REMOVEDIR удаляет саму ссылку, а openat с O_NOFOLLOW не откроет её цель.
