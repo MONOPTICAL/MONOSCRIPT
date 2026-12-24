@@ -8,6 +8,13 @@ ms
 *.ms
 !/tests/**/*.ms
 !/mono/std/**/*.ms
+!/monovm/**/*.ms
+!/examples/**/*.ms
+# Пишет ms plugin build
+/monovm/example/*_plugin.*
+/monovm/example/*.wasm
+/examples/**/*_plugin.*
+/examples/**/*.wasm
 /msTests
 # Локальные бенчмарки (не коммитятся)
 /bench/

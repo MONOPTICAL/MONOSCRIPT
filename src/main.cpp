@@ -7,6 +7,7 @@
 #include "CLI/headers/test_runner.h"
 #include "CLI/headers/ui.h"
 #include "CLI/headers/repl.h"
+#include "CLI/headers/plugin.h"
 #include "errors/headers/ErrorEngine.h"
 #include "loader/headers/loader.h"
 #include "runtime/headers/CodeGenContext.h"
@@ -28,6 +29,9 @@ int main(int argc, char* argv[]) {
     }
     if (argc > 1 && std::string(argv[1]) == "--repl-compile") {
         return replCompileMain(argc, argv);
+    }
+    if (argc > 1 && std::string(argv[1]) == "plugin") {
+        return pluginMain(argc, argv);
     }
 
     try {

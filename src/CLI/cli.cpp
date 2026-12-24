@@ -20,6 +20,7 @@ void printHelp(const char* programName) {
     option("run FILE", "Run a program through the JIT");
     option("--compile OUT FILE", "Build a native executable");
     option("test FILE", "Run the @test functions of a program");
+    option("plugin build FILE", "Wrap a C library into a .wasm plugin by its extern declaration");
     option("--offOptimization", "Run or build without LLVM optimization");
     option("--target OS", "Check the program for linux or windows");
     option("--timings", "Show how long each compiler stage took");
