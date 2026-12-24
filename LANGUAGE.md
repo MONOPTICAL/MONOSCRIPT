@@ -1,42 +1,102 @@
-# The MONOSCRIPT Language
+# MONOSCRIPT language guide
 
-The full tour: types, syntax, error handling and the native ABI. For the short pitch, see the [README](README.md).
+Write a single `.ms` file, check it with `ms` and run it through the JIT or compile it to a native executable. See [installation](README.md#install) for setup and [examples](examples/README.md) for complete programs.
 
-## Paradigms
+| Topic | Sections |
+| --- | --- |
+| Getting started | [First program](#first-program) · [CLI](#compiler-commands) · [Source files](#source-files) |
+| Values | [Types](#data-types) · [Declarations](#typing) · [Arrays](#array-length-and-capacity) · [Copying](#copying-array-elements) |
+| Expressions | [Operators](#operators) · [Pipes](#pipes) · [Control flow](#control-structures) · [Multiline strings](#multi-line-strings) |
+| Functions | [Functions](#functions) · [Generics](#generic-functions) · [Function parameters](#passing-functions) · [Lambdas](#lambdas) · [Overloads](#overloading) |
+| Checks | [Contracts](#function-contracts) · [MONOSAFE](#optional-monosafe-analysis) · [Labels](#labels) · [Effects](#effects) · [Tests](#testing) |
+| Data modeling | [Structs](#structs) · [Optional fields](#late-fields-and-option) · [Enums](#enums) · [Modules](#modules) |
+| Execution | [Errors and panics](#errors-without-crashes) · [Tasks](#tasks) · [C FFI](#c-ffi) · [Plugins](#plugins) |
+| Library | [Module index](#standard-library-modules) · [Standard streams](#standard-streams) · [Arguments](#command-line-arguments) · [Files](#files) · [Networking](#networking) · [JSON](#json) |
 
-|Paradigm|Description|
-|---|---|
-|Imperative|`if`, `for`, `while`, mutable variables, step-by-step execution.|
-|Modular|`use`, `@private` and `@overwrite`.|
-|Structural|Custom `struct`s, no class inheritance.|
-|Functional|Pure functions with `@pure`, lambdas with closures, pipes with `|>`.|
+## First program
 
-## Data Types
+Save the following as `hello.ms`. The function returns the process exit code. A leading `|` marks one level of nesting.
 
-### Primitive Types
+```ms
+use mono.core.os
+
+[i32]main()
+|   args ^= os.args()
+|   if len(args) == 0: echo("Hello, world!")
+|   else: echo("Hello, " + args[0] + "!")
+|   return 0
+```
+
+```bash
+ms hello.ms
+ms run hello.ms Ada
+ms --compile hello hello.ms
+```
+
+The first command checks the file without running it. The second prints `Hello, Ada!` followed by the JIT exit status. The third builds a native executable. Run `./hello Ada` on Linux or `.\hello.exe Ada` on Windows. See [build requirements](README.md#quick-start) for linker and runtime dependencies.
+
+## Compiler commands
+
+Put compiler flags before the file. In `ms run hello.ms --timings` the script receives `--timings` as an argument. Use `ms --timings run hello.ms` to measure compilation.
+
+| Command | Purpose |
+| --- | --- |
+| `ms` | Open the REPL in a terminal or read source code from standard input. |
+| `ms FILE` | Parse the file, resolve imports and check types and effects. |
+| `ms run FILE [ARGS...]` | Run through the JIT. Its status line goes to stdout. Use a compiled executable for a clean data stream. |
+| `ms --compile OUT FILE` | Build a native program. Both build and run support `--offOptimization`. |
+| `ms test FILE` | Run the program’s `@test` functions, including imported tests. Supply a file path. |
+| `ms --target windows FILE` | Check platform-specific code. The other supported target is `linux`. |
+| `ms --tokens FILE`, `ms --ast FILE`, `ms --semantic FILE` | Inspect the compiler stages. |
+| `ms --effects FILE`, `ms --effects-json FILE` | Inspect inferred [effects](#effects). |
+| `ms --verify FILE`, `ms --verify-strict FILE` | Run [MONOSAFE](monosafe/README.md) when available. |
+| `ms --help`, `ms --version` | Show available flags or the compiler version. |
+
+## Source files
+
+- Use ASCII identifiers. Strings and comments can contain UTF-8. A UTF-8 byte order mark at the beginning of a file is accepted.
+- Write `//` for a line comment or enclose a block in `/*` and `*/`.
+- Use one `|` per block level. Spaces and tabs separate tokens. An inline branch takes a single statement after `:`.
+- Define a parameterless `main` or mark a function with `@entry`. The entry point returns `i32` or `void`. Read command-line arguments with [`os.args()`](#command-line-arguments).
+- Import modules with `use`. A module can contain functions, types, constants and namespaces. See [Modules](#modules) for visibility rules.
+
+## Data types
+
+### Primitive types
 
 - `i1` — boolean, `true` and `false`
 - `i8`, `i16`, `i32`, `i64` — signed integers
 - `u8`, `u16`, `u32`, `u64` — unsigned integers. Division, `%`, comparison and `shr` work without sign
 - `float` — 32-bit floating-point numbers
 - `f64` — 64-bit floating-point numbers
-- `string` — immutable UTF-8 bytes with a stored length; embedded NUL bytes are rejected
-- `char` — one byte: `'a'`, `'\\n'`. `s[i]`, `for c in s` and `len(s)` work in bytes
-- `void` — absence of value (used for functions)
+- `string` — immutable UTF-8 bytes with a stored length. Embedded NUL bytes are rejected. Escapes in quotes are `\n`, `\t`, `\r`, `\f`, `\b`, `\'`, `\"` and `\\`. Any other one is an error. `bytes.toString()` and `stream.readText()` return an error for invalid UTF-8. `input()`, `fs.readFile` and `substr` keep the bytes as they are
+- `char` — one byte, such as `'a'` or `'\n'`. `s[i]`, `for c in s` and `len(s)` work in bytes
+- `isize`, `usize` — signed and unsigned pointer-sized integers (`i64` and `u64` on the supported 64-bit targets)
+- `void` — absence of a return value
 
-### Containers and Structs
+### Containers and structs
 
 - `array<T>` — arrays
 - `map<K, V>` — key-value mappings
-- `struct` — user-defined structures, also generic: `[struct]Stack<T>`
+- `struct` — user-defined structures such as `[struct]Stack<T>`
 
-A generic struct gets its type arguments from where the value goes: `Stack<i32> s = Stack()`, a `return Stack()` from a function returning `Stack<i32>`, or a field default. A regular field of type `T` may have no value and starts as the zero value of its type: `0`, `""`, an empty collection or a new struct. Each `Stack<i32>` is a separate copy, like a generic function; an operation `T` does not support is reported when that copy is checked. A generic function cannot take `Stack<T>` yet, use a method instead.
+The target type supplies the arguments of a generic struct. For example, `Stack<i32> s = Stack()` selects `i32`. A field default or a return type can supply the same context. A plain field of type `T` starts with the type's default value, such as zero, an empty string, an empty collection or a new struct.
 
-An integer converts implicitly only when every value fits: `u8` into `u16`, `i16` or `i32`, `i8` into `i64`. A signed value never becomes unsigned implicitly, and mixing `i32` with `u32` in one expression is an error, so write `->u32`. An explicit integer cast keeps the low bits: `300->u8` is 44 and `(-1)->u8` is 255. A float that does not fit the target integer type panics. An unsigned literal is at most the `i64` maximum; build larger `u64` values with an expression, such as `bnot 0->u64`.
+The compiler checks a separate specialization for each set of type arguments. It reports unsupported operations when checking that specialization. Use a method for operations on `Stack<T>` where a generic function parameter cannot express that type.
 
-Like in Python, numbers are copied, while objects are passed by reference. Use `copy(x)` when you need a separate shallow copy. In `@pure` functions, copies that still share nested mutable objects with an argument are rejected. Returning or wrapping borrowed mutable objects is also rejected; this check is conservative. Objects live on a garbage-collected heap, and a reference is never null.
+A generic struct cannot be declared inside a generic function or another generic struct. A generic function or struct cannot use itself with a type that grows every time, such as `deep([x])` inside `deep<T>(T: x)`. The compiler stops after 64 nested copies.
 
-```go
+### Numeric conversions
+
+An integer converts implicitly only when all values fit. For example, `u8` widens to `u16`, `i16` or `i32`. An `i8` widens to `i64`. A signed value never becomes unsigned implicitly, and mixing `i32` with `u32` in one expression is an error, so write `->u32`. An explicit integer cast keeps the low bits. For example, `300->u8` is 44 and `(-1)->u8` is 255. A cast to `i1` asks "is it not zero" instead, so `2->i1` is `true`. A float that does not fit the target integer type panics. An unsigned literal is at most the `i64` maximum. Build larger `u64` values with an expression, such as `bnot 0->u64`.
+
+An expression made only of integer literals is computed by the compiler. When the type is given, the result and every step must fit it. For example, `u8 x = 255 + 1` and `u32 x = 5 - 10` are errors. With `^=` the type is the smallest signed one that holds the result, so `x ^= 1` is `i1`, `x ^= 1 + 1` is `i8` and `x ^= 100 * 100` is `i16`. Comparing an unsigned value with a negative literal is an error too, because the answer would never change.
+
+### Values and references
+
+Numbers are copied. Arrays, maps and ordinary structs are passed by reference. Use `copy(x)` when you need a separate shallow copy. In `@pure` functions, copies that still share nested mutable objects with an argument are rejected. Returning or wrapping borrowed mutable objects is also rejected. This check is conservative. Objects live on a garbage-collected heap, and a reference is never null.
+
+```ms
 [i32]main()
 |   array<i32> scores = [10, 20, 30]
 |   scores[0] = 5
@@ -53,17 +113,21 @@ Like in Python, numbers are copied, while objects are passed by reference. Use `
 |   return len(scores) + len(ports)
 ```
 
-Map keys are integers or strings. An index out of bounds, a missing map key, an integer division by zero, or a cast from `float` that does not fit stops the program with a message, the line number and exit code 101:
+Map keys are integers or strings. Updating a value keeps its position in the map. Adding or deleting keys during iteration can panic. Check for a key with `has` or work on a snapshot from `maps.keys`.
 
-```
+### Diagnostics
+
+An invalid index, absent map key, integer division by zero or out-of-range float-to-integer cast raises a [catchable panic](#errors-without-crashes). An uncaught panic prints a diagnostic and exits with code 101.
+
+```text
 Runtime Error: index 3 out of bounds (len 3) at line 5
 ```
 
 When the error happens inside an imported module, including the standard library (`mono.*`), the line is the one in your main file that called it, not a line inside the module. Compile errors in a module name its file and the line in it.
 
-Compile errors show the file, line and column, the line of code with the exact place underlined, and a hint when there is one:
+Compile errors show the file, line and column, the line of code with the exact place underlined, and a hint when there is one.
 
-```
+```text
 error: Variable not found: cuont
   --> app.ms:4:12
   │
@@ -72,25 +136,62 @@ error: Variable not found: cuont
   = hint: did you mean 'count'?
 ```
 
-Integer addition, subtraction and multiplication wrap around on overflow, so `2147483647 + 1` in `i32` is `-2147483648`. The one integer operation that stops the program is dividing the smallest value of a type by `-1`.
+At runtime, integer addition, subtraction and multiplication wrap on overflow. Adding 1 to an `i32` variable holding 2147483647 produces -2147483648. A literal-only expression with an explicit target type is checked at compile time. Dividing the minimum signed value by `-1` panics. Use [checked arithmetic](#math-and-time) to handle overflow as a result.
 
 ### Typing
 
-|Form|Example|
-|---|---|
-|Explicit type|`i32 count = 0`|
-|Inferred type|`name ^= "value"`|
-|Constant|`const i32 limit = 10`, `final limit ^= 10`|
-|Assigned once, later|`final i32 limit`, then `limit = 10` on every path before it is read|
-|Cast|`value->i8`|
+Use `typeof(value)` to inspect the type as a string and `cstr(value)` to convert a printable value to text.
+
+| Form | Example |
+| --- | --- |
+| Explicit type | `i32 count = 0` |
+| Inferred type | `name ^= "value"` |
+| Constant | `const i32 limit = 10`, `final limit ^= 10` |
+| Assigned once, later | `final i32 limit`, then `limit = 10` on every path before it is read |
+| Cast | `value->i8` |
+
+Global variables are created from top to bottom, before `main`. The value of a global can use only globals declared above it, also through the functions it calls. Otherwise the program does not compile:
+
+```ms
+i32 first = second()                 // error: 'numbers' is used before it is created
+array<i32> numbers = [1, 2]
+
+[i32]second()
+|   return numbers[1]
+```
+
+Move `numbers` above `first` to fix it.
+
+A constant reference protects the object's fields, elements and nested objects. The compiler rejects writes through that reference and attempts to create mutable aliases by assignment, return or a call to an impure function. Iterating over a constant collection yields constant elements. Use `copy` for a mutable outer object.
+
+```ms
+use
+|> mono.core.arrays
+
+const array<string> NAMES = ["ann", "bob"]
+
+[i32]total(array<string>: names) @pure
+|   return len(names)
+
+[i32]main()
+|   echo(cstr(total(NAMES)))            // @pure functions take constants
+|   echo(cstr(arrays.contains(NAMES, "bob")))
+|   array<string> mine = copy(NAMES)    // push(NAMES, "x") and mine = NAMES are errors
+|   push(mine, "eve")
+|   return 0
+```
+
+`copy` detaches only the outer object, so for an array of arrays copy the inner ones too. A local constant made from an existing variable still sees changes made through that variable (`const array<i32> a = b`, then `push(b, 2)`). Write `= copy(b)` if it should not. A global constant always gets its own copy. A lambda that captures a constant sees a constant. `spawn`, `send` and `wait` copy by themselves.
 
 ## Syntax
 
-### Multi-line Strings
+### Multi-line strings
 
-Each line of a multi-line string starts with `\\`. Everything after `\\` up to the end of the line is taken as is, without escapes, so quotes and backslashes need nothing special. Lines that follow each other are joined with a newline; there is no newline after the last one:
+Each line of a multi-line string starts with `\\`. Everything after `\\` up to the end of the line is taken as is, without escapes, so quotes and backslashes need nothing special. Lines that follow each other are joined with a newline. There is no newline after the last one.
 
-```go
+```ms
+use mono.json
+
 [i32]main()
 |   string query =
 |   |   \\SELECT name FROM users
@@ -105,13 +206,13 @@ Each line of a multi-line string starts with `\\`. Everything after `\\` up to t
 |   return 0
 ```
 
-The first line can follow `=` on the statement line, or start on the next line one level deeper. All further lines use that same indent, and each must be the very next line of the file: an empty line or a comment ends the string. A line with `)`, `,` or `]` one level shallower continues the expression after the string. Because a `\\` line runs to the end of the line, `f(\\text)` takes `text)` as the text; close the call on the next line.
+The first line can follow `=` on the statement line, or start on the next line one level deeper. All further lines use that same indent, and each must be the very next line of the file. An empty line or a comment ends the string. A line with `)`, `,` or `]` one level shallower continues the expression after the string. Because a `\\` line runs to the end of the line, `f(\\text)` takes `text)` as the text. Close the call on the next line.
 
 ### Functions
 
-The return type goes in square brackets, and the parameter type goes before its name:
+Put the return type in square brackets and the parameter type before its name.
 
-```go
+```ms
 [i32]sum(i32: a, i32: b)
 |   return a + b
 
@@ -122,7 +223,7 @@ The return type goes in square brackets, and the parameter type goes before its 
 
 ### Function contracts
 
-Put `requires` and then `ensures` at the start of a named function or method, before executable statements. Each clause is an `i1` expression. The same syntax works in generic functions.
+Put `requires` and then `ensures` at the start of a named function or method, before executable statements. A free function cannot be named `requires` or `ensures`. A method can. Each clause is an `i1` expression. The same syntax works in generic functions.
 
 ```ms
 [void]append<T>(array<T>: a, T: x)
@@ -146,37 +247,39 @@ Contracts use the purity rules of `@pure` even in impure functions. They cannot 
 
 #### Optional MONOSAFE analysis
 
-When the Z3 development library is installed, CMake builds the `monosafe` static library by default. Configure with `-DMS_MONOSAFE=OFF` for runtime checks alone. The compiler reports an error if verification is requested in that build.
+MONOSAFE uses Z3 to check contracts and selected operations before execution. With a [MONOSAFE build](monosafe/README.md#build-and-test), run these commands from the repository root.
 
-```sh
-./ms --verify tests/monosafe/proven.ms
-./ms --verify run tests/monosafe/proven.ms
-./ms --verify-strict --verbose --timings run tests/monosafe/modular.ms
-./ms --verify --compile build/checked tests/monosafe/unsigned.ms
+```bash
+ms --verify examples/04-contracts/proven.ms
+ms --verify-strict --verbose examples/04-contracts/proven.ms
+ms --verify --timings run examples/04-contracts/proven.ms
 ```
 
-MONOSAFE builds control-flow graphs, computes reachability and data flow, then uses Z3 to check selected calls, returns, loop iterations and buffer accesses. For direct `@pure` calls it can reuse scalar postconditions over `result` and `old(...)` after a normal return. `--verify-strict` rejects possible violations and unresolved findings. `--verbose` shows individual proofs and graph statistics. A condition that always fails on a reachable modeled path stops compilation. A possible counterexample produces a warning. Unsupported expressions or solver timeouts leave the obligation unresolved. Runtime checks stay enabled in every case. The summary counts analyzed obligations per path, not program-wide coverage. See [MONOSAFE](monosafe/README.md) for analysis limits.
+`--verify` rejects definite violations. `--verify-strict` also rejects possible violations and unresolved checks. Both modes retain runtime checks. The totals count individual checks on modeled paths. See [analysis coverage and limits](monosafe/README.md#how-it-works) and the [contract walkthrough](examples/04-contracts/README.md).
 
 ### Operators
 
-|Operator|Meaning|
-|---|---|
-|`=`|Assignment|
-|`^=`|Declaration with inferred type|
-|`+ - * / %`|Arithmetic, `+` also joins strings|
-|`**`|Power, binds tighter than `*` and from the right: `2 ** 3 ** 2` is `2 ** 9`. Integer power with a negative exponent panics|
-|`band bor xor shl shr bnot`|Bitwise operations on integers, written as words because `\|` marks indentation. They bind tighter than comparison: `x band 1 == 0` is `(x band 1) == 0`. `shr` keeps the sign of a signed value and fills an unsigned one with zeros; shifting by a negative amount or by the type's width or more panics|
-|`== != > < >= <=`|Comparison of numbers and strings|
-|`and or !`|Logical operations|
-|`->`|Cast|
-|`\|>`|Pipe the input into a call or expression|
-|`\|!>`|Run a stage for its effects and pass the original input on|
+| Operator | Meaning |
+| --- | --- |
+| `=` | Assignment |
+| `+=`, `-=` | Update a value in place |
+| `^=` | Declaration with inferred type |
+| `+ - * / %` | Arithmetic, `+` also joins strings |
+| `**` | Power, binds tighter than `*` and from the right. For example, `2 ** 3 ** 2` is `2 ** 9`. Integer power with a negative exponent panics |
+| `band bor xor shl shr bnot` | Bitwise operations on integers, written as words because `\|` marks indentation. They bind tighter than comparison. For example, `x band 1 == 0` is `(x band 1) == 0`. `shr` keeps the sign of a signed value and fills an unsigned one with zeros. Shifting by a negative amount or by the type's width or more panics |
+| `== != > < >= <=` | Comparison of numbers and strings |
+| `and or !` | Logical operations |
+| `->` | Cast |
+| `\|>` | Pipe the input into a call or expression |
+| `\|!>` | Run a stage for its effects and pass the original input on |
 
-Both operators group from the left and bind more loosely than `or`. For example, `2 + 3 |> _ * _` yields 25. Use parentheses to compare the output of a call, as in `(text |> len) > 0`.
+### Pipes
+
+The pipe and tap operators group from the left and bind more loosely than `or`. For example, `2 + 3 |> _ * _` yields 25. A pipe may continue on the next line, which starts with `|>` and is indented at least as much as the statement it continues. Use parentheses to compare the output of a call, as in `(text |> len) > 0`.
 
 Without a placeholder, a function name, lambda or `func` value receives the input as its first argument. A call keeps its written arguments after the input.
 
-```go
+```ms
 [i32]add(i32: a, i32: b)
 |   return a + b
 
@@ -209,17 +312,19 @@ A leading `.method(args)` means `_.method(args)`. A tap (`|!>`) keeps the input,
 
 Postfix `?` unwraps the stage output. The next pipe runs after either the successful value or the fallback in `? else`. Parenthesize a pipeline intended only for the fallback. A plain `|>` does not unwrap results automatically. A new line starting with either operator continues the expression.
 
+Code can be nested up to 256 levels (brackets, blocks and types together), and one expression can chain up to 1000 operations. An `else if` chain has the same limit of 1000. Deeper code is a compile error.
 
-### Control Structures
+### Control structures
 
 - `if`, `else if`, `else`
-- `for i in range(n)`, `for i in range(a, b)`, `for x in array`, `for key in map`
+- `for i in range(n)` visits 0 through `n - 1`. `range(a, b)` excludes `b`.
+- `for x in array` visits elements, `for key in map` visits keys in insertion order and `for c in text` visits bytes. A [channel loop](#tasks) waits for values until the channel closes and drains.
 - `while ...`
 - `break`, `continue`
 
-A single simple statement can follow `:` on the same line. After an inline branch, `else` and `else if` can continue on the same line or start their own; inline and indented branches can be mixed:
+A single simple statement can follow `:` on the same line. After an inline branch, `else` and `else if` can continue on the same line or start their own. Inline and indented branches can be mixed.
 
-```go
+```ms
 [i32]sign(i32: n)
 |   if n < 0: return -1
 |   else if n == 0: return 0
@@ -231,27 +336,29 @@ A single simple statement can follow `:` on the same line. After an inline branc
 
 An inline branch contains exactly one statement. Nested control blocks use the indented form.
 
+Code after `return`, `break`, `continue` or `panic` in the same block never runs. The compiler warns about it, and the program still builds. A `return` that ends the function after `panic` is fine, and so is code after an exit that exists for one platform only (`comptime if`).
+
 ### Labels
 
-Labels go after the function declaration:
+Place labels after the function signature.
 
-|Label|Effect|
-|---|---|
-|`@entry`|Marks the entry point instead of `main`|
-|`@strict`|No implicit casts or type inference. Declare nonempty effects|
-|`@effects(...)`|Upper bound on the effects of a function|
-|`@pure`|No side effects, checked by the compiler|
-|`@private`|Hidden from imports|
-|`@overwrite`|Replaces an imported function on purpose|
-|`@test`|A unit test, run only by `ms test`, see [Testing](#testing)|
+| Label | Effect |
+| --- | --- |
+| `@entry` | Marks the entry point instead of `main` |
+| `@strict` | No implicit casts or type inference. Declare nonempty effects |
+| `@effects(...)` | Upper bound on the effects of a function |
+| `@pure` | No side effects, checked by the compiler |
+| `@private` | Restrict a function, method or field to its declaring module |
+| `@overwrite` | Replaces an imported function on purpose |
+| `@test` | A unit test, run only by `ms test`, see [Testing](#testing) |
 
-A `@pure` function can take `func` parameters; the caller must pass a `@pure` function or a lambda. Inside it, a lambda is `@pure` too, and a local `func` can hold only a lambda, a `func` parameter or a `@pure` function. A `func` from a struct field, array or map cannot be called there, since nothing says it has no side effects. A `@pure` function and a contract can read a global constant of a scalar type, an enum or a `string`; mutable globals and constant arrays, maps and structs stay hidden there.
+A function marked `@pure` can take `func` parameters. The caller must pass a function marked `@pure` or a lambda. Inside it, a lambda is `@pure` too, and a local `func` can hold only a lambda, a `func` parameter or a function marked `@pure`. A `func` from a struct field, array or map cannot be called there, since nothing says it has no side effects. A pure function and a contract can read a global constant of a scalar type, an enum or a `string`. Mutable globals and constant arrays, maps and structs stay hidden there.
 
 ### Effects
 
 The compiler infers effects on resolved calls. An explicit declaration sets an upper bound. Callers see that bound even when the current implementation uses a subset. Without a label, callers see the inferred set. Recursive calls and mutually recursive calls are solved together until the sets stop growing.
 
-```go
+```ms
 use mono.core.fs
 
 [result<string>]loadConfig(string: path) @effects(fs.read)
@@ -268,14 +375,14 @@ use mono.core.fs
 |   return 0
 ```
 
-- `@effects()` requires an empty set. `@pure` also enforces ownership and aliasing rules. The existing trusted `@pure` extern exception remains visible as `ffi` and `mem.unsafe`.
+- `@effects()` requires an empty set. `@pure` also enforces ownership and aliasing rules. A user-declared `@pure` extern contributes `ffi`. Its enclosing `unsafe` block contributes `mem.unsafe`.
 - `@effects(fs.*)` expands to the current filesystem effects. Unknown and duplicate names are errors.
 - A callback name in the list stands for the effects of the argument at that call site. This also works through forwarding functions. To restrict a parameter, write `@pure func<i32, i32>: f` or `@effects(io.stdout) func<void>: f`. A bounded callback contributes its upper bound when called.
-- For an indexed call through a map or array of functions, the compiler combines the effects of the possible targets across all keys. It tracks literals, indexed writes, aliases, factory returns and struct fields. A collection supplied by an unknown caller or containing an unresolved callback still contributes `unknown`. Reassignment of function values is conservative. An unresolved effect cannot satisfy a finite declaration.
+- For an indexed call through a map or array of functions, the compiler combines the effects of the possible targets across all keys. It tracks literals, indexed writes, aliases, factory returns and struct fields. A collection supplied by an unknown caller or containing an unresolved callback still contributes `unknown`. Reassignment of function values is conservative. An unresolved effect does not fit a declaration unless it lists `unknown`.
 - `@strict` requires a declaration for effectful functions. A missing or exceeded bound gives E0421 with a call path. E0422 identifies an incompatible callback.
 
 | Operation | Effects |
-|---|---|
+| --- | --- |
 | Files | `fs.read`, `fs.write`, `fs.delete` |
 | Sockets | `net.read`, `net.write`, `net.listen`, `net.connect` |
 | Process and environment | `proc.spawn`, `proc.kill`, `env.read`, `env.write` |
@@ -284,8 +391,18 @@ use mono.core.fs
 | Native operations | `mem.unsafe`, `ffi` |
 | Shared state | `state.read` for mutable globals, `state.mutate` for external writes including borrowed objects |
 | Concurrency | `thread.spawn`, `sync` |
+| Anything at all | `unknown` means the compiler cannot tell what the call does |
 
-An extern declaration can specify additional effects with `@effects(...)`. The compiler always counts `ffi` and recognizes selected native symbols, including socket operations. It cannot inspect arbitrary native implementations. The analysis includes both sides of branches, instantiated templates, struct defaults and global initializers at entry. It grants no permissions.
+### Effects at native boundaries
+
+- **Standard library.** The compiler trusts declarations under the installed `mono.*` standard library. For example, `time.current` contributes `time.read`.
+- **User externs.** The compiler adds `ffi`, any declared effects and known effects of recognized symbols. It also adds `unknown` unless the declaration promises `@pure`. The surrounding `unsafe` block adds `mem.unsafe`.
+- **D runtime.** A function in `mono.toml` with no `pure = true` flag and no entry in [Effects.cpp](src/visitors/Effects.cpp) contributes `unknown`.
+- **[Plugins](#plugins).** Calls contribute no inferred effects. They can return errors.
+
+Trust covers effects only. It does not make the standard library proven.
+
+The analysis includes both sides of branches, instantiated templates, struct defaults and global initializers at entry. It grants no permissions.
 
 ```bash
 ms --effects app.ms
@@ -297,11 +414,11 @@ ms --verify --verbose app.ms
 
 Normal compilation infers silently. `--effects` prints summaries and warns about missing declarations. `--effects-strict` requires them throughout the input file. `--effects-json` reports the function, source line, declared effects (`null` if absent) and inferred effects. Add `--verbose` to include imports. `--fix-effects` adds missing declarations in the input file, preserves explicit bounds and skips unresolved calls. MONOSAFE shows effect summaries for active functions with `--verify --verbose`.
 
-### Generic Functions
+### Generic functions
 
-A function can work with any type. The types are worked out from the arguments, and the compiler checks and generates a separate copy for each set of types:
+A function can work with any type. The types are worked out from the arguments, and the compiler checks and generates a separate copy for each set of types.
 
-```go
+```ms
 [T]first<T>(array<T>: items)
 |   return items[0]
 
@@ -315,11 +432,11 @@ A function can work with any type. The types are worked out from the arguments, 
 |   return 0
 ```
 
-### Passing Functions
+### Passing functions
 
-A function can be passed by name to a parameter of type `func`. Together with generic functions this is enough to write `filter`, `map` or `sort` in the language itself:
+A function can be passed by name to a parameter of type `func`. Together with generic functions this is enough to write `filter`, `map` or `sort` in the language itself.
 
-```go
+```ms
 [array<T>]filter<T>(array<T>: items, func: keep(T: x) -> i1)
 |   array<T> out = []
 |   for x in items
@@ -335,9 +452,9 @@ A function can be passed by name to a parameter of type `func`. Together with ge
 |   return len(even)
 ```
 
-A named function can only be passed as an argument. `push(a, x)` and `pop(a)` grow and shrink an array.
+Pass a named function directly when the parameter specifies its signature. Wrap an overloaded function in a lambda to choose an overload. In `func<i32, i32>` the last type is the return type and the preceding types are arguments. `func<void>` takes no arguments and returns nothing.
 
-Pipes call the same functions without nesting: `xs |> arrays.filter(isEven) |> arrays.mapped(twice)`.
+Pipes call the same functions without nesting, as in `xs |> arrays.filter(isEven) |> arrays.mapped(twice)`.
 
 ### Array length and capacity
 
@@ -358,7 +475,7 @@ use
 |   return 0
 ```
 
-Sizes count elements and use `i32`. Only indices below `len(a)` and at least zero are valid.
+`push(a, x)` appends an element. `pop(a)` removes and returns the last element and panics on an empty array. Sizes count elements and use `i32`. Only indices below `len(a)` and at least zero are valid.
 
 - `make<T>(length)` creates a new array with capacity equal to its length. An optional second argument sets its exact initial capacity. Negative lengths and capacities below the length panic.
 - `capacity(a)` returns how many elements the buffer can hold before it has to grow.
@@ -380,18 +497,20 @@ Sizes count elements and use `i32`. Only indices below `len(a)` and at least zer
 |   return 0
 ```
 
-`copyInto(dst, dstOffset, src, srcOffset, count)` copies `count` elements between arrays of the same element type. The three-argument form copies the entire source. Arguments are evaluated once, from left to right. Overlapping ranges work in either direction. Object references are shared. The operation returns `void` and leaves length and capacity unchanged.
+`copyInto(dst, dstOffset, src, srcOffset, count)` copies `count` elements between arrays of the same element type. A `string` source is also accepted when `dst` is an `array<char>`. Offsets and count are then in bytes. The three-argument form copies the entire source. Arguments are evaluated once, from left to right. Overlapping ranges work in either direction. Object references are shared. The operation returns `void` and leaves length and capacity unchanged.
 
-Offsets and count are non-negative `i32` values measured in elements. Both ranges must fit within the current lengths. A zero-length copy allows an offset exactly at the end. An invalid range panics before any elements are copied. The destination must be writable. In a `@pure` function, copying from a borrowed array is allowed only when the copied elements cannot expose mutable references.
+Offsets and count are non-negative `i32` values measured in elements. Both ranges must fit within the current lengths. A zero-length copy allows an offset exactly at the end. An invalid range panics before any elements are copied. The destination must be writable. In a function marked `@pure`, copying from a borrowed array is allowed only when the copied elements cannot expose mutable references.
 
 ### Lambdas
 
-A lambda is written like a function header without a name, with `->` and an expression or `:` and a block:
+A lambda is written like a function header without a name, with `->` and an expression or `:` and a block.
 
-```go
+```ms
+use mono.core.arrays
+
 [i32]main()
 |   i32 k = 10
-|   array<i32> big = filter([1, 20, 30], [i1](i32: x) -> x > k)
+|   array<i32> big = arrays.filter([1, 20, 30], [i1](i32: x) -> x > k)
 |   func<i32, i32> twice = [i32](i32: x) -> x * 2
 |   f ^= [i32](i32: x):
 |   |   echo("got " + x)
@@ -399,20 +518,25 @@ A lambda is written like a function header without a name, with `->` and an expr
 |   return twice(f(1))
 ```
 
-A lambda captures the local variables it sees by value, at the moment it is created: changing `k` later does not change the lambda. A captured variable cannot be assigned inside the lambda, but the object it refers to can change, so `push(log, x)` on a captured array works. A lambda can be kept in a local variable declared as `func<...>` or with `^=`.
+A lambda captures the local variables its text mentions by value, at the moment it is created. Changing `k` later does not change the lambda. A `final` that has no value yet cannot be read inside the lambda. A captured variable cannot be assigned inside the lambda, but the object it refers to can change, so `push(log, x)` on a captured array works. A lambda can be kept in a local variable declared as `func<...>` or with `^=`.
 
-A lambda with a block can be written inside a call: the block ends where the call continues, on a line that starts with `)` or `,` at the call's indentation.
+A lambda with a block can be written inside a call. The block ends where the call continues, on a line that starts with `)` or `,` at the call's indentation.
 
-```go
-array<i32> tens = arrays.mapped(a, [i32](i32: v):
-|   i32 r = v * 10
-|   return r
-)
+```ms
+use mono.core.arrays
+
+[void]main()
+|   array<i32> a = [1, 2, 3]
+|   array<i32> tens = arrays.mapped(a, [i32](i32: v):
+|   |   i32 r = v * 10
+|   |   return r
+|   )
+|   echo(cstr(tens[2]))     // 30
 ```
 
-Functions and lambdas can also be stored in arrays, maps and struct fields, for example a table of handlers, and called right there: `table["k"](3)`, `list[0](x)`, `h.run(4)`. A global variable cannot hold a function.
+Functions and lambdas can also be stored in arrays, maps and struct fields, for example a table of handlers, and called directly as `table["k"](3)`, `list[0](x)`, `h.run(4)`. A global variable cannot hold a function.
 
-```go
+```ms
 [struct]Button
 |   string label = "ok"
 |   func<i32, i32> onClick = [i32](i32: x) -> x + 1   // a field default captures nothing
@@ -428,9 +552,9 @@ Functions and lambdas can also be stored in arrays, maps and struct fields, for 
 
 ### Overloading
 
-Functions with the same name and different parameters are separate functions. A call picks the one whose parameters fit the arguments best: an exact type, then the nearest lossless widening, then an integer to a float. An integer literal fits `i32` best and a decimal literal fits `f64`. Two equally good candidates make the call ambiguous; add `->` to choose. An overloaded function cannot be passed by name; wrap the one you need in a lambda. Generic functions and `main` cannot be overloaded. Overloads work the same across modules: an imported `show` picks among all of the module's `show` functions, also under an alias.
+Functions with the same name and different parameters are separate functions. A call picks the one whose parameters fit the arguments best. It prefers an exact type, then the nearest lossless widening, then an integer to a float. An integer literal fits `i32` best and a decimal literal fits `f64`. Two equally good candidates make the call ambiguous. Add `->` to choose. An overloaded function cannot be passed by name. Wrap the one you need in a lambda. Generic functions and `main` cannot be overloaded. Overloads work the same across modules. An imported `show` picks among all of the module's `show` functions, also under an alias.
 
-```go
+```ms
 [string]show(i32: x)
 |   return "int " + x
 
@@ -443,11 +567,11 @@ Functions with the same name and different parameters are separate functions. A 
 |   return 0
 ```
 
-### Errors Without Crashes
+## Errors without crashes
 
-Something that can fail returns `result<T>`. The caller checks it, and the program keeps running:
+Something that can fail returns `result<T>`. The caller checks it, and the program keeps running.
 
-```go
+```ms
 [result<i32>]parseDigit(string: s)
 |   if len(s) != 1
 |   |   return err(1, "expected one digit")
@@ -465,9 +589,9 @@ Something that can fail returns `result<T>`. The caller checks it, and the progr
 |   return 0
 ```
 
-Postfix `r?` unwraps a successful result. Without a local handler, an error immediately returns the original error code and message from the enclosing function, which must return `result<U>`; `U` may differ from the unwrapped type. Prefix `?r` remains a boolean success check. The operand is evaluated once; postfix `?` binds before arithmetic and works with `result<void>` as a standalone statement.
+Postfix `r?` unwraps a successful result. Without a local handler, an error immediately returns the original error code and message from the enclosing function, which must return `result<U>`. `U` may differ from the unwrapped type. Prefix `?r` remains a boolean success check. The operand is evaluated once. Postfix `?` binds before arithmetic and works with `result<void>` as a standalone statement.
 
-```go
+```ms
 use
 |> mono.core.parse
 
@@ -479,11 +603,11 @@ use
 
 Use `r?->i64` for a cast after unwrapping. A nested result can be unwrapped with `r??`. Mutable values borrowed from arguments remain subject to `@pure` checks.
 
-`parse.int32(s)` returns `result<i32>`: it accepts decimal digits with an optional leading `+` or `-`. Empty input, whitespace, trailing characters and values outside the `i32` range return errors (code 1 for syntax, 2 for range). Check `.ok` before reading `.value`.
+`parse.int32(s)` returns `result<i32>`. It accepts decimal digits with an optional leading `+` or `-`. Empty input, whitespace, trailing characters and values outside the `i32` range return errors (code 1 for syntax, 2 for range). Check `.ok` before reading `.value`.
 
-Reading `r.value` from an error raises a runtime panic with the original message; it exits with code 101 if no panic handler catches it. A result that is never read is a compile error, write `_ ^= save()` to ignore one on purpose. Use `result<void>` and `return ok()` when there is no value. A native function in D returns the same layout with `resultOk`, `resultErr`, `resultVoidOk` and `resultVoidErr` from `mono/std/core/abi.d`.
+Reading `r.value` from an error raises a runtime panic with the original message. It exits with code 101 if no panic handler catches it. The compiler rejects unused results, including a local binding such as `r ^= save()` if no later expression reads `r`. Write `_ ^= save()` to ignore one on purpose. Use `result<void>` and `return ok()` when there is no value. A native function in D returns the same layout with `resultOk`, `resultErr`, `resultVoidOk` and `resultVoidErr` from `mono/std/core/abi.d`.
 
-Local handling also works in ordinary functions such as `[i32]main()`:
+Local handling also works in ordinary functions such as `[i32]main()`.
 
 ```ms
 use
@@ -506,7 +630,7 @@ use
 |   return 0
 ```
 
-`? else expression` evaluates the result once and evaluates the replacement only on error. The replacement must fit the unwrapped type; use parentheses to delimit it inside a larger expression. `result<void>` has no replacement value. `? else: statements` binds the original error as `error` (`result<void>`, read-only `.ok`, `.code`, `.error`) and must end in `return`, `break` or `continue`; semicolons separate statements in this inline handler. Its binding is scoped to the handler. The action form consumes the remainder of the line and should be used as the final expression of a statement.
+`? else expression` evaluates the result once and evaluates the replacement only on error. The replacement must fit the unwrapped type. Use parentheses to delimit it inside a larger expression. `result<void>` has no replacement value. `? else: statements` binds the original error as `error` (`result<void>`, read-only `.ok`, `.code`, `.error`) and must end in `return`, `break` or `continue`. Semicolons separate statements in this inline handler. Its binding is scoped to the handler. The action form consumes the remainder of the line and should be used as the final expression of a statement.
 
 Within an `attempt`, bare `?` sends an error to the nearest enclosing `else name` handler in the **same function**. Called functions still propagate their results through their own return values. An `attempt` needs at least one of `else name`, `panic name` or `finally`. Each can appear once. A failure inside a handler targets an outer handler. Each block has its own scope. Declare resources before `attempt` to use them in `finally`.
 
@@ -514,13 +638,17 @@ Within an `attempt`, bare `?` sends an error to the nearest enclosing `else name
 
 The return expression is evaluated before cleanup. When cleanup finishes normally, the pending exit resumes. **A new exit from `finally` replaces the pending one**, so a `return` there can suppress a panic. Errors and panics escaping cleanup go to the enclosing scope.
 
-`panic info` catches controlled runtime failures, including those in deeper calls: integer division by zero/overflow, invalid numeric casts, array/string bounds, empty `pop`, missing map keys, map mutation during iteration, stack overflow, erroneous `.value` access, and checked standard-library string operations. It binds an immutable `panic_info` snapshot with `.message` and `.line` (0 if unknown). `? else` handles returned result errors only: a panic while evaluating the operand or replacement still goes to a surrounding panic handler. Side effects are not rolled back. OOM and arbitrary native crashes remain fatal. Fatal failures bypass `finally`. Closing files and releasing locks require explicit cleanup.
+`panic info` catches controlled runtime failures, including those in deeper calls. These include integer division by zero/overflow, invalid numeric casts, array/string bounds, empty `pop`, missing map keys, map mutation during iteration, stack overflow, erroneous `.value` access, and checked standard-library string operations. It binds an immutable `panic_info` snapshot with `.message` and `.line` (0 if unknown). `? else` handles returned result errors only. A panic while evaluating the operand or replacement still goes to a surrounding panic handler. Side effects are not rolled back. OOM and arbitrary native crashes remain fatal. Fatal failures bypass `finally`. Closing files and releasing locks require explicit cleanup.
 
-The compiler passes an explicit hidden `MsPanicContext*` through language calls, including methods, constructors and `func<>` calls; ordinary values keep their existing layouts. After a failed call, the compiler checks the channel before using its return value. Each program invocation owns its context; there is no global error flag. Language function symbols are internal to the compiled module, so their private calling convention cannot override C runtime functions with the same name.
+### Native runtime ABI
 
-Native functions opt in with `panic_context = true` in `mono.toml` and accept a final `MsPanicContext*` argument, in addition to their declared language arguments. They report a controlled failure with `ms_raise(message, line, context)` and **return immediately**. They must also propagate failures from their own helpers before using any placeholder return value. `ms_raise` copies the message into a language string. A native function without this contract remains an ordinary C call; calling `ms_panic` still exits. Rebuild executables and native libraries after this calling-convention change; an old binary is not compatible with the updated checked standard-library entry points.
+The compiler passes an explicit hidden `MsPanicContext*` through language calls, including methods, constructors and `func<>` calls. Ordinary values keep their existing layouts. After a failed call, the compiler checks the channel before using its return value. Each program invocation owns its context. There is no global error flag. Language function symbols are internal to the compiled module, so their private calling convention cannot override C runtime functions with the same name.
+
+Native functions opt in with `panic_context = true` in `mono.toml` and accept a final `MsPanicContext*` argument, in addition to their declared language arguments. They report a controlled failure with `ms_raise(message, line, context)` and **return immediately**. They must also propagate failures from their own helpers before using any placeholder return value. `ms_raise` copies the message into a language string. A native function without this contract remains an ordinary C call. Calling `ms_panic` still exits. Rebuild executables and native libraries after this calling-convention change. An old binary is not compatible with the updated checked standard-library entry points.
 
 Native string returns must use `newString(length)`, `stringFromBytes(data, length)` or `stringFromCString(text)` from the same ABI module. Strings still pass a C-compatible data pointer, but now carry a `u64` byte length immediately before it. Do not return raw C/D literals or `malloc` buffers as language strings. `resultErr` copies native error messages into this format. Rebuild native extensions and executables against the updated runtime.
+
+## Native integration
 
 ### C FFI
 
@@ -540,7 +668,7 @@ comptime if target.os == "windows"
 |   return 0
 ```
 
-An extern declaration may end with `@pure`. It is a promise from the author, which the compiler does not check: the C function has no side effects and touches only memory reachable from its arguments. A `@pure` function may contain `unsafe` blocks. Inside them it can call only `@pure` extern functions, `store` and `callback` are rejected, and `data`/`addr` cannot point into an array or record the function was given. Only its own local storage can be written:
+An extern declaration may end with `@pure`. The author promises that the C function has no side effects and touches only memory reachable from its arguments. The compiler cannot verify this promise. A function marked `@pure` may contain `unsafe` blocks. Inside them it can call only `@pure` extern functions, `store` and `callback` are rejected, and `data`/`addr` cannot point into an array or record the function was given. Only its own local storage can be written.
 
 ```ms
 [extern]c("c")
@@ -553,9 +681,9 @@ An extern declaration may end with `@pure`. It is a promise from the author, whi
 |   |   return (hit - data(text))->i32
 ```
 
-`comptime if target.os == "linux"` and `comptime if target.os != "windows"` select indented source lines before parsing and resolving imports. Use separate conditions for each branch. The target is the host running the compiler unless `--target linux` or `--target windows` is given. For now `--target` with another OS only checks the program, so the branches for every platform can be type-checked on one machine; running and building still need that OS. In the test suite, `// target: windows` does the same for a test.
+`comptime if target.os == "linux"` and `comptime if target.os != "windows"` select indented source lines before parsing and resolving imports. An unknown platform name is an error. Use separate conditions for each branch. The target is the host running the compiler unless `--target linux` or `--target windows` is given. For now `--target` with another OS only checks the program, so the branches for every platform can be type-checked on one machine. Running and building still need that OS. In the test suite, `// target: windows` does the same for a test.
 
-JIT and REPL load `libNAME.so` on Linux (with special handling for libc and libm) or `NAME.dll` on Windows. Native builds add `-lNAME` to the linker command, so the corresponding development or import library must be available. Use plain library names and exact symbol names. All libraries share one symbol namespace.
+JIT and REPL load `libNAME.so` on Linux (with special handling for libc and libm) or `NAME.dll` on Windows. Native builds add `-lNAME` to the linker command, so the corresponding development or import library must be available. Use plain library names and exact symbol names. JIT and REPL take each function only from the library named in its block, and report an error if it is not there. All libraries share one symbol namespace: declaring one name from two libraries, with two different C signatures, or with the name of a runtime function such as `substr` or `count` is an error. In a native build the system linker picks the library, as for any C program, so avoid names that the C library also exports.
 
 Use fixed signatures with `i8` through `i64`, `u8` through `u64`, `char`, `float`, `f64`, `ptr<T>` or a `void` return. `usize` and `isize` are unsigned and signed integers the size of a host pointer. A `cstr` parameter borrows the NUL-terminated bytes of a MONOSCRIPT string for the call. The callee must neither modify nor retain it. Use a pointer for C string returns. Variadic functions and records passed by value are unsupported.
 
@@ -578,7 +706,7 @@ Use fixed signatures with `i8` through `i64`, `u8` through `u64`, `char`, `float
 C records are zero-initialized and use the target's natural layout. Fields can be C scalars, pointers or fixed arrays of those types. Indexing a fixed array checks its bounds. Pass the record address with `addr(h)`, or the first element with `addr(h.tag[0])`. `sizeof(T)` and `alignof(T)` return byte counts and work outside `unsafe`.
 
 | Inside unsafe | Meaning |
-|---|---|
+| --- | --- |
 | `addr(x)` | Address of writable storage or a C record |
 | `data(array)` | Pointer to the array's element storage |
 | `data(string)` | Borrow a `ptr<char>` to the first byte, including the NUL terminator for an empty string. Keep the string alive and never write through this pointer. |
@@ -610,11 +738,43 @@ For example, on Linux, `qsort` can call a MONOSCRIPT comparison function.
 |   return 0
 ```
 
-### Tasks
+### Plugins
 
-`spawn(f)` runs a function without parameters in a new OS thread and returns a `task<T>` right away. `wait(t)` blocks until the task ends and gives a `result<T>`: the value, or `err` with the panic message if the task panicked. A panic in a task never stops the program, and a task can be waited on any number of times.
+A library name ending in `.wasm` selects MonoVM. The guest runs with separate memory and restricted imports. Its calls need no `unsafe` block and contribute no inferred effects. They can still fail.
 
-```go
+Save the declaration as `math.ms`. Generate the header with `ms plugin build math.ms` and follow the [C implementation](monovm/README.md#implement-the-function) to build `math.wasm`. The builder uses [Zig](https://ziglang.org/download/) from `PATH` or the `ZIG` environment variable.
+
+```ms
+// math.ms
+[extern]math("math.wasm")
+|   [result<i32>]sum(array<u8>: data)
+```
+
+Place `main.ms` in the same directory and run `ms run main.ms`. Both the JIT and native compiler embed the module bytes.
+
+```ms
+// main.ms
+use math
+
+[i32]main()
+|   array<u8> data = [97, 98, 99]
+|   total ^= math.sum(data)? else: eecho(error.error); return 1
+|   echo("sum " + total)
+|   return 0
+```
+
+- **Parameters** can be fixed-width integers from 8 through 64 bits, `float`, `f64`, `string` and `array<u8>`. All of them together must fit in 64 KiB, and so must the answer.
+- **The return type** is always `result<T>` with a number, `string`, `array<u8>` or `void`. `code` is the positive number the C function returned, or `-1` if the plugin traps or exceeds a resource limit.
+- **Every call starts with fresh memory.** A plugin keeps nothing between calls.
+- **Host services** are restricted. The wrapper discards supported standard output calls. A module with unresolved host imports fails to load.
+
+Validate guest output before using it. Running plugins currently requires Linux and an [ms build with Wasmtime](monovm/README.md#requirements).
+
+## Tasks
+
+`spawn(f)` runs a function without parameters in a new OS thread and returns a `task<T>` right away. `wait(t)` blocks until the task ends and returns a `result<T>` containing either the value or `err` with the panic message if the task panicked. A panic in a task never stops the program, and a task can be waited on any number of times.
+
+```ms
 [i64]work(i64: n)
 |   i64 s = 0
 |   for i in range(n)
@@ -628,11 +788,11 @@ For example, on Linux, `qsort` can call a MONOSCRIPT comparison function.
 |   return 0
 ```
 
-A program that never calls `spawn` allocates exactly as before; the first `spawn` switches the allocator to Boehm's per-thread lists. When `main` returns, unfinished tasks are stopped with the process.
+The first `spawn` enables Boehm’s per-thread allocation lists. When `main` returns, the process stops all unfinished tasks. Use `wait` before returning if a task must finish.
 
-A channel `chan<T>` passes values between tasks. `chan(n)` creates one with room for `n` values; like `ok()`, it takes its type from where it is stored, so declare the variable as `chan<T>`. `send(c, x)` waits while the channel is full, `recv(c)` waits for a value, and `close(c)` says no more values will come. `for x in c` reads until the channel is closed and empty:
+A channel `chan<T>` passes values between tasks. `chan(n)` creates one with room for `n` values. Like `ok()`, it takes its type from where it is stored, so declare the variable as `chan<T>`. `send(c, x)` waits while the channel is full, `recv(c)` waits for a value, and `close(c)` says no more values will come. `for x in c` reads until the channel is closed and empty.
 
-```go
+```ms
 [void]worker(chan<string>: jobs, chan<i32>: done)
 |   i32 n = 0
 |   for job in jobs                 // ends after close(jobs) and the last value
@@ -650,15 +810,15 @@ A channel `chan<T>` passes values between tasks. `chan(n)` creates one with room
 |   return 0
 ```
 
-Values left in a closed channel can still be received. Sending to a closed channel, receiving from a closed empty one, closing twice and `chan(0)` are panics, which `attempt` can catch. If every task waits on a channel that nobody will use, the program hangs; there is no deadlock detection.
+Values left in a closed channel can still be received. Sending to a closed channel, receiving from a closed empty one, closing twice and `chan(0)` are panics, which `attempt` can catch. If every task waits on a channel that nobody will use, the program hangs. There is no deadlock detection.
 
-Threads never share a mutable object, so there are no data races and no locks:
+The compiler and runtime enforce these rules for data passed between tasks. External resources such as [socket handles](#networking) have separate sharing rules.
 
-- **Copies at the boundary.** Arrays, maps and structs captured by a `spawn` lambda or passed to `send` are copied with everything inside them. Strings are immutable and shared as they are; channels and tasks are shared on purpose.
-- **No globals in tasks.** Code a task runs, including every function it calls, cannot read or write a mutable global; constants and enum values are fine. The compiler names the global and the function that uses it.
-- **`spawn` takes a lambda or a function name**, not a `func` variable: what a `func` value captured cannot be copied.
+- **Copies at the boundary.** Everything captured by the function given to `spawn`, passed to `send` or taken with `wait` is copied recursively. This includes arrays, maps, structs, the value of a `result` and what a `func` captured. Every `wait` returns a new copy, so waiting in a loop for a large value costs a copy each time. Strings are immutable and shared as they are. Channels and tasks are shared on purpose.
+- **Mutable globals in tasks.** Code a task runs, including every function it calls, cannot read or write a mutable global. Constants and enum values are fine. A global constant that holds a `func` is prohibited because threads would share its captures. The compiler names the global and the function that uses it.
+- **A `func` that uses such a global cannot leave its thread.** When the compiler does not see which function the value holds, for example because it came as a parameter, `spawn`, `send` and `wait` can panic with a diagnostic such as `bump uses global variable 'total', it cannot be passed to another thread`.
 
-```go
+```ms
 [i32]grow(array<i32>: a)
 |   push(a, 99)
 |   return len(a)
@@ -671,11 +831,15 @@ Threads never share a mutable object, so there are no data races and no locks:
 |   return 0
 ```
 
-A lambda captures every local it can see, so `spawn` copies all of them, used or not; keep big data out of the function that spawns, or pass it through a channel. Objects that reference themselves in a loop cannot be copied yet. `func` and `result` values are passed as they are, so objects inside them stay shared.
+Each object is copied once. A loop of references stays a loop, and two variables that point to one object still point to one copy.
+
+## User-defined types
 
 ### Structs
 
-```go
+Fields have a declared or inferred type. A method named `init` initializes a new instance. Use `self` to access the current instance. A field or method marked `@private` is visible throughout its declaring module. For example, `i32 count = 0 @private` allows functions in the same file to access the counter. Namespaces can define distinct structs with the same short name. See [Modules](#modules).
+
+```ms
 [struct]User
 |   i32 age = 18
 |   string name = "anon"
@@ -693,7 +857,9 @@ A lambda captures every local it can see, so `spawn` copies all of them, used or
 |   return 0
 ```
 
-Inside a method, `self` is the object. A constant object can only call `@pure` methods, and a `@pure` method cannot change `self`.
+`@private` is the only label accepted on a field. It can also follow a `late` field, as in `late string name @private`.
+
+Inside a method, `self` is the object. A constant object can only call `@pure` methods (see [Typing](#typing)), and a `@pure` method cannot change `self`.
 
 ### Late fields and Option
 
@@ -736,7 +902,7 @@ use mono.core.option
 
 ### Enums
 
-```go
+```ms
 [enum]Color
 |   Red
 |   Green
@@ -751,9 +917,9 @@ use mono.core.option
 
 An enum is its own type stored as `i32`. Its values only support `==` and `!=`, cannot be assigned or mixed with numbers implicitly, and convert with `->` to and from integers. `cstr` prints the number.
 
-An enum can also live inside a namespace; it is the only declaration allowed there. Inside the namespace it has its short name, outside only the full one:
+Namespaces can contain enums, structs and functions. Declare enum members with decimal integer literals in the signed `i32` range or omit the value for automatic numbering. The next implicit value must also fit in `i32`. Inside the namespace it has its short name, outside only the full one.
 
-```go
+```ms
 [namespace]json
 |   [enum]Kind
 |   |   Null
@@ -770,12 +936,13 @@ An enum can also live inside a namespace; it is the only declaration allowed the
 
 Inside the namespace the short name wins over a global enum with the same name.
 
+## Programs and modules
 
-### Command-line Arguments
+### Command-line arguments
 
-`os.args()` from `mono.core.os` returns the arguments without the program name. Everything after the file in `ms run` belongs to the program, the same as for a built executable; compiler flags go before the file.
+`os.args()` from `mono.core.os` returns the arguments without the program name. Everything after the file in `ms run` belongs to the program, the same as for a built executable. Compiler flags go before the file.
 
-```go
+```ms
 use
 |> mono.core.os
 
@@ -787,27 +954,37 @@ use
 
 ### Modules
 
-Import a whole module, a single function or a function under an alias. Functions can stay `@private`, and replacing an imported function has to be intentional:
+Import a whole module or select functions by name. Use `:` to give an imported function a local alias. A local function that intentionally replaces an imported one needs `@overwrite`.
 
-```go
+```ms
 use
-|> http_server
-|> math -> sqrt
-|> math -> pow : power
+|> mono.core.parse
+|> mono.core.math -> math.sqrt
+|> mono.core.strings -> strings.trim : clean
 
-[i32]helper() @overwrite    // without @overwrite, a name clash is a compile error
-|   return 100
+[i32]main()
+|   n ^= parse.int32(clean(" 81 "))? else 0
+|   echo(cstr(sqrt(n->f64)))
+|   return 0
 ```
 
-The same imports fit on one line, separated by commas: `use mono.core.bytes, mono.core.math -> math.sqrt`. Both forms can be mixed in one file.
+Imports also fit on one line, separated by commas, as in `use mono.core.bytes, mono.core.math -> math.sqrt`. Both forms can be mixed in one file.
 
-A function inside a namespace is imported by its full name and is then called by its short name or by its alias: `use mono.core.strings -> strings.reverse : rev` gives `rev("abc")`. Its private helpers keep working, since the module is compiled whole and `->` only chooses which names you see. An alias renames one function, never a whole module. Generic functions cannot be imported by name yet.
+A function inside a namespace is imported by its full name and is then called by its short name or by its alias. For example, `use mono.core.strings -> strings.reverse : rev` gives `rev("abc")`. Its private helpers keep working, since the module is compiled whole and `->` only chooses which names you see. An alias renames one function, never a whole module. Generic functions cannot be imported by name yet.
+
+Each file must import the module that provides a namespace before naming it. If `main.ms` imports both `mono.json` and `report.ms`, `report.ms` still needs its own `use mono.json` to write `json.parse` or `json.Value`. A selective import such as `use lib -> ns.f` also makes the namespace visible.
+
+Values received from another file retain their public fields and methods. Private functions and members remain local to the declaring module. Visibility rules do not restrict native access or prevent another file from declaring its own `[extern]` block.
+
+Top-level structs and enums share a program-wide scope. Two modules cannot both declare a top-level `Item`. Use namespaces to distinguish `a.Item`, `b.Item` and a top-level `Item`.
+
+For a short struct name, the compiler checks the current namespace first, then the top level, then a unique match in other namespaces. If the last step finds several matches, specify the full name.
 
 ### Testing
 
-A function marked `@test` is a unit test. It lives next to the code it checks and sees the module's `@private` functions. `ms run` and `ms --compile` leave tests out, and `ms test` runs them instead of `main`:
+A function marked `@test` is a unit test. It lives next to the code it checks and sees the module's `@private` functions. `ms run` and `ms --compile` leave tests out, and `ms test` runs them instead of `main`.
 
-```go
+```ms
 use
 |> mono.tests
 
@@ -826,7 +1003,7 @@ use
 |   return ok()
 ```
 
-```
+```text
 $ ms test half.ms
   ok    half_of_ten
   ok    odd_is_an_error
@@ -834,36 +1011,120 @@ $ ms test half.ms
 2 passed, 0 failed
 ```
 
-A test is a top-level function without parameters that returns `void` or `result<void>`. It cannot be generic, a method, a local function or `@entry`, and ordinary code cannot call it. A test fails on any panic, including a failed assertion, or when it returns an error, for example through `?`. Tests run in declaration order in one process, and the remaining tests still run after a failure. Global variables are initialized once before the first test. `ms test` exits with code 1 if any test failed; a program run with `ms test` does not need `main`. A larger example with a table-driven test and `assert_panics` is in [unit_tests.ms](tests/frontend/examples/unit_tests.ms).
+A test is a top-level function without parameters that returns `void` or `result<void>`. It cannot be generic, a method, a local function or `@entry`, and ordinary code cannot call it. A test fails on any panic, including a failed assertion, or when it returns an error, for example through `?`. Tests run in declaration order in one process, and the remaining tests still run after a failure. Global variables are initialized once before the first test. `ms test` exits with code 1 if any test failed. A program run with `ms test` does not need `main`. A larger example with a table-driven test and `assert_panics` is in [unit_tests.ms](tests/frontend/examples/unit_tests.ms).
 
-`mono.tests` provides the assertions, written in MONOSCRIPT on top of `panic`:
+`mono.tests` provides the assertions, written in MONOSCRIPT on top of `panic`.
 
-|Function|Fails when|
-|---|---|
-|`assert(cond)`, `assert(cond, msg)`|`cond` is false|
-|`assert_eq(got, want)`|the values differ, the message shows both|
-|`assert_err(r)`|the result is not an error|
-|`assert_panics(f)`|calling `f` does not panic|
-|`fail(msg)`|always|
+| Function | Fails when |
+| --- | --- |
+| `assert(cond)`, `assert(cond, msg)` | `cond` is false |
+| `assert_eq(got, want)` | the values differ, the message shows both |
+| `assert_err(r)` | the result is not an error |
+| `assert_panics(f)` | calling `f` does not panic |
+| `fail(msg)` | always |
 
-The line in a failed assertion's message points into `mono.tests`, not at the test; runtime panics such as an out-of-bounds index report their own line. Tests share the global state of one process: a panic does not undo side effects, so a test that changes a global or a file can affect the tests after it. `ms test` runs every `@test` of the program, including tests in imported modules.
+A failed assertion reports the call site in the test file. A panic does not roll back changes to globals or files. Keep tests independent and clean up resources in `finally`. See the [module test walkthrough](examples/09-modules-tests/README.md).
 
-### Standard library modules
+## Standard library modules
 
-Import a core module with `use` and call its functions through its namespace. Existing global calls still work. For new code, use the following names.
+Import a module with `use`. Functions generally live under the namespace in the second column. Types such as `Option<T>`, `bytes` and `StringBuilder` are available directly.
 
-| Import | Calls |
-|---|---|
-| `mono.core.fs` | `fs.readFile`, `fs.writeFile`, `fs.appendFile` |
-| `mono.core.parse` | `parse.int32` (formerly `toInt`) |
-| `mono.core.strings` | `strings.trim` (formerly `strim`), `strings.indexOf` (`strfind`), `strings.concat` (`scat`) |
+| Import | Common names |
+| --- | --- |
+| [`mono.core.os`](mono/std/core/os.ms) | [`os.args()`](#command-line-arguments) |
+| [`mono.core.strings`](mono/std/core/strings.ms) | [`strings`](#strings-and-parsing), [`StringBuilder`](#stringbuilder) |
+| [`mono.core.parse`](mono/std/core/parse.ms) | `parse.int32` |
+| [`mono.core.arrays`](mono/std/core/arrays.ms) | [`arrays.sort`, `arrays.mapped`, `arrays.filter`](#collections) |
+| [`mono.core.maps`](mono/std/core/maps.ms) | [`maps.keys`, `maps.getOr`, `maps.merge`](#collections) |
+| [`mono.core.collections`](mono/std/core/collections.ms) | `pair<T, Q>`, `set<T>` |
+| [`mono.core.option`](mono/std/core/option.ms) | [`Option<T>`](#late-fields-and-option) |
+| [`mono.core.bytes`](mono/std/core/bytes.ms) | [`bytes`](#binary-data) |
+| [`mono.core.math`](mono/std/core/math.ms) | [`math.sqrt`, `math.clamp`, `math.checkedAdd`](#math-and-time) |
+| [`mono.core.time`](mono/std/core/time.ms) | [`time.current`, `time.utc`, `time.sleep`](#math-and-time) |
+| [`mono.core.fs`](mono/std/core/fs.ms) | [`fs.readFile`, `fs.writeFile`, `fs.walk`](#files) |
+| [`mono.core.path`](mono/std/core/path.ms) | [`path.join`, `path.normalize`](#paths) |
+| [`mono.net.socket`](mono/std/net/socket.ms) | [`NetAddress`, `sockets.resolve`, `sockets.timedOut`](#networking) |
+| [`mono.net.tcp`](mono/std/net/tcp.ms) | [`tcp.connect`, `tcp.listen`](#networking) |
+| [`mono.net.udp`](mono/std/net/udp.ms) | [`udp.bind`](#networking) |
+| [`mono.json`](mono/std/json.ms) | [`json.Value`, `json.parse`, `json.stringify`](#json) |
+| [`mono.tests`](mono/std/tests.ms) | [`assert`, `assert_eq`, `assert_err`, `assert_panics`](#testing) |
 
-The remaining string functions keep their names under `strings` — `substr`, `startsWith`, `endsWith`, `count`, `isNumeric`, `isSpace`, `split`, `reverse`, `lower`, `upper` and `toArray`. Offsets and lengths are in bytes. Reversing bytes can break UTF-8. Case conversion only handles ASCII.
+### Standard streams
+
+These built-ins need no import. `echo(text)` writes a line to stdout, `print(text)` omits the newline and `eecho(text)` writes a line to stderr. `input()` reads one line from stdin and returns `result<string>`.
 
 ```ms
-use
-|> mono.core.strings
-|> mono.core.parse
+[i32]main()
+|   while true
+|   |   line ^= input()
+|   |   if !line.ok
+|   |   |   if line.code == 7: break
+|   |   |   eecho(line.error)
+|   |   |   return 1
+|   |   echo(line.value)
+|   return 0
+```
+
+An empty line succeeds with `""`. End of input before any bytes returns code 7. A final line without a newline still succeeds. The [reader](mono/std/io/io.d) strips the line ending, rejects embedded NUL bytes and accepts up to 65,535 bytes of content per line. Use a file argument to `ms run` so the program can read stdin.
+
+### Collections
+
+| Operation | Behavior |
+| --- | --- |
+| `arrays.sort(a)`, `arrays.reverse(a)` | Mutate the array. `sorted` and `reversed` return new arrays. |
+| `arrays.filter(a, keep)`, `arrays.mapped(a, f)` | Select elements or transform each element into a new array. |
+| `arrays.contains(a, x)`, `arrays.count(a, x)`, `arrays.indexOf(a, x)` | Test membership, count matches or find the first index. |
+| `arrays.insert(a, i, x)`, `arrays.removeAt(a, i)`, `arrays.clear(a)` | Change the contents in place. |
+| `maps.keys(m)`, `maps.values(m)`, `maps.entries(m)` | Collect keys, values or pairs in iteration order. |
+| `maps.getOr(m, k, fallback)`, `maps.getOrInsert(m, k, fallback)` | Both return the fallback for a missing key. Only the second stores it. |
+| `maps.merge(a, b)` | Return a new map. Values in `b` win on duplicate keys. |
+| `maps.filter(m, keep)`, `maps.mapValues(m, f)` | Filter by key and value or transform values while keeping keys. |
+
+`pair<T, Q>` has fields `first` and `second`. A `set<T>` stores unique keys and supports `add`, `remove`, `contains`, `len` and `values`.
+
+```ms
+use mono.core.maps, mono.core.collections
+
+[void]main()
+|   map<string, i32> counts = {"red": 2}
+|   counts["blue"] = maps.getOr(counts, "blue", 0) + 1
+|   set<string> colors = set()
+|   for key in maps.keys(counts)
+|   |   colors.add(key)
+|   echo(cstr(colors.len()))      // 2
+```
+
+### Binary data
+
+Import `mono.core.bytes` for a mutable byte buffer. `get`, `set`, `resize` and `slice` return results. `append` accepts a byte, an `array<u8>` or another buffer. `fromString` copies string bytes into the buffer. `toString()` rejects malformed UTF-8 and NUL bytes.
+
+```ms
+use mono.core.bytes
+
+[i32]main()
+|   bytes packet = bytes()
+|   packet.appendU16BE(8080)
+|   port ^= packet.readU16BE(0)? else: eecho(error.error); return 1
+|   echo(cstr(port))
+|   return 0
+```
+
+Use `read`, `write` or `append` with `U16`, `U32` or `U64` and a byte order suffix. `BE` means big-endian and `LE` means little-endian. Offsets count bytes.
+
+### Math and time
+
+- `mono.core.math` supplies numeric helpers such as `math.min`, `math.max`, `math.clamp`, `math.sqrt`, `math.pow`, `math.isNaN` and `math.isFinite`. Trigonometric functions use radians.
+- For signed 64-bit arithmetic, `math.checkedAdd`, `math.checkedSub`, `math.checkedMul` and `math.checkedPow` return `result<i64>`. Error code 1 indicates overflow. A negative exponent gives code 2.
+- `mono.core.time` provides `time.current()` and `time.local()` for local time, `time.utc()` for UTC and `time.date()` for the local date. These return `result<string>` in `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DD` format. `time.sleep(seconds)` takes a `u32` duration in seconds.
+
+### Strings and parsing
+
+Use `strings.trim`, `strings.indexOf`, `strings.concat` and `parse.int32` in new code. Older code can use the global names `strim`, `strfind`, `scat` and `toInt`.
+
+The `strings` namespace also provides `substr`, `startsWith`, `endsWith`, `count`, `isNumeric`, `isSpace`, `split`, `reverse`, `lower`, `upper` and `toArray`. Offsets and lengths count bytes. Reversing bytes can break UTF-8. Case conversion handles ASCII.
+
+```ms
+use mono.core.strings, mono.core.parse
 
 [i32]main()
 |   string text = strings.trim(" 8080 ")
@@ -893,14 +1154,31 @@ use
 
 `StringBuilder()` starts empty. Pass a string for initial text or an `i32` for initial capacity. `length()` and `capacity()` count bytes. `reserve(n)` ensures space for at least `n` bytes without changing the content. Negative capacities panic.
 
-`append` accepts a string or an `array<char>` and copies its bytes. `appendLine()` writes a single LF, and `appendLine(text)` writes the text followed by LF. `build()` copies the current content into an independent string and panics if the buffer contains a NUL byte. `clear()` resets the length and keeps the allocated storage.
+`append` accepts a string, a `char` or an `array<char>`. `appendChar` also writes a single byte. `appendLine()` writes a single LF, and `appendLine(text)` writes the text followed by LF. `build()` copies the current content into an independent string and panics if the buffer contains a NUL byte. `clear()` resets the length and keeps the allocated storage.
+
+A string holds at most 2147483647 bytes, and appending past that panics. `fits(n)` tells whether `n` more bytes still fit. `--verify-strict` proves this by itself for literals, numbers and loops over a string or a range with a known bound. For text of unknown length, ask first:
+
+```ms
+use mono.core.strings
+
+[string]joinRows(array<string>: rows)
+|   StringBuilder sb = StringBuilder()
+|   for row in rows
+|   |   if !sb.fits(len(row)): return "too long"
+|   |   sb.append(row)
+|   return sb.build()
+
+[i32]main()
+|   echo(joinRows(["a", "b"]))
+|   return 0
+```
 
 ### Paths
 
 Import `mono.core.path` for lexical operations. These functions never query the filesystem or resolve symlinks. Linux uses `/` and Windows accepts both slash styles. `path.SEPARATOR` is the native directory separator and `path.PATH_SEPARATOR` separates entries in a search path.
 
 | Call | Result |
-|---|---|
+| --- | --- |
 | `path.join(a, b)`, `path.join(parts)` | Combine components. A rooted component resets the preceding path. |
 | `path.split(p)` | Nonempty components without the root, drive or UNC share. |
 | `path.normalize(p)` | Collapse duplicate separators, `.` and matching `..` components. An empty relative path becomes `.`. |
@@ -912,6 +1190,8 @@ Import `mono.core.path` for lexical operations. These functions never query the 
 | `path.relative(base, target)` | Path from a directory to the target. Returns the normalized target for different volumes or incompatible roots. |
 
 ### Files
+
+Run this example in a fresh directory. It creates `project/src` and overwrites `project/src/notes.txt` if the file exists.
 
 ```ms
 use
@@ -935,12 +1215,14 @@ use
 |   return 0
 ```
 
+On Linux `writeFile` and `writeBytes` write to a temporary file (`.ms-*.tmp`) in the same directory and then put it in place, so a failed or interrupted write keeps the old contents and a reader never sees half of a file. A process killed during the write can leave that temporary file behind. Permissions and symbolic links are kept. The file is written in place, without this guarantee, on Windows and when it cannot be swapped: a device, a file with several hard links, an ACL or another owner, or a directory where new files are not allowed. The data is not flushed to disk, so a power loss can still lose it.
+
 All operations return `result<T>`. Paths use UTF-8 on Windows and native filename bytes on Linux. Directory order is unspecified.
 
 | Call | Success value and behavior |
-|---|---|
+| --- | --- |
 | `fs.readFile(p)`, `fs.readBytes(p)` | Whole file as `string` or `bytes`. Text rejects NUL. |
-| `fs.writeFile(p, text)`, `fs.writeBytes(p, data)` | `void`. Create or truncate. |
+| `fs.writeFile(p, text)`, `fs.writeBytes(p, data)` | `void`. Create a file or replace its contents. |
 | `fs.appendFile(p, text)`, `fs.appendBytes(p, data)` | `void`. Create or append. |
 | `fs.create(p)`, `fs.copy(src, dst)` | `void`. Create an empty file or copy contents. An existing destination is an error. |
 | `fs.rename(src, dst)` | `void`. May replace an existing destination file. |
@@ -959,7 +1241,11 @@ Compare errors with `fs.INVALID` (1), `fs.OUT_OF_RANGE` (2), `fs.NOT_FOUND` (3),
 
 ### Networking
 
-`mono.net.tcp` and `mono.net.udp` use blocking IPv4 sockets. The system resolver supplies the first IPv4 address for a hostname. Ports are i32 values from 0 through 65535. Bind to port 0 to request an available port. Operations return `result<T>`. Close each stream, listener and UDP socket explicitly, including on error paths. The GC does not close sockets.
+`mono.net.tcp` and `mono.net.udp` use blocking IPv4 sockets. Ports range from 0 through 65535. Bind to port 0 to let the OS pick a port or use an empty host to listen on all interfaces.
+
+TCP connections and binds try resolved IPv4 addresses in order until one succeeds. The hostname overload of UDP `sendTo` resolves a single address per call. Import `mono.net.socket` for `sockets.host`, `sockets.port`, `sockets.format`, `sockets.resolve` and `sockets.resolveAll`.
+
+Close each socket explicitly, including on error paths. The GC does not close sockets. Copies of a socket, including those captured by `spawn`, share a handle. Closing one closes all copies and wakes tasks waiting in `accept`, `read` or `receive` with a `socket closed` error.
 
 ```ms
 use mono.net.tcp
@@ -977,25 +1263,39 @@ use mono.net.tcp
 If the write fails, `?` returns the write error after closing the stream. If the write succeeds, the caller receives the close result.
 
 | Call | Successful result |
-|---|---|
+| --- | --- |
 | `tcp.listen(host, port)`, `listener.accept()` | A `TcpListener` and a connected `TcpStream`, respectively |
 | `tcp.connect(host, port)` | A connected `TcpStream` |
 | `stream.write(text)`, `stream.write(buffer)` | Writes a string or all bytes of an `array<u8>`, looping over partial sends |
 | `stream.read(buffer)` | Number of bytes read into an existing `array<u8>`. Zero with a nonempty buffer means EOF |
-| `stream.readText()` | One chunk of up to 4096 bytes, empty at EOF. Use binary reads for embedded NULs or protocol framing |
+| `stream.readText()` | A text chunk, empty at EOF. Invalid UTF-8 is an error. Use binary reads for embedded NULs or protocol framing |
 | `udp.bind(host, port)` | A `UdpSocket` |
 | `socket.sendTo(host, port, buffer)` | Sends one datagram from an `array<u8>` |
 | `socket.receive()` | A `UdpPacket` with `data` and `peer`. Reply with `socket.sendTo(packet.peer, buffer)` |
 | `listener.localPort()`, `socket.localPort()` | Assigned local port |
-| `close()` | Releases the handle. Repeated calls on the same wrapper are allowed |
+| `stream.peer()` | Remote `NetAddress` for a connected stream |
+| `stream.shutdownWrite()` | Finish sending while keeping the read side open |
+| `stream.setTimeout(ms)`, `listener.setTimeout(ms)`, `socket.setTimeout(ms)` | Set the blocking I/O timeout in milliseconds. Zero restores indefinite waits. Negative values return an error. |
+| `close()` | Closes the socket for all its copies. Repeated calls are allowed |
 
-TCP reads can split or combine messages. There are no timeouts, TLS or automatic retries across resolved addresses in this API.
+Use `sockets.timedOut(r.code)` on a failed operation to recognize a timeout across platforms. Setting a timeout after `tcp.connect` cannot limit DNS lookup or connection setup. The API provides no TLS layer.
+
+TCP can split or combine messages. `readText` keeps an incomplete UTF-8 sequence for the next read. For UDP, a single datagram can carry at most 65,507 payload bytes. See the [loopback example](examples/06-network/README.md).
 
 ### JSON
 
-`mono.json` parses and writes JSON without a dynamic type: every value is a `json.Value` with a `kind` (`json.Kind.Null`, `Bool`, `Int`, `Float`, `String`, `Array`, `Object`). Accessors return `result`, so a missing key or a wrong type is an error you can handle or pass on with `?`:
+Use a pipe to extract one field and propagate lookup and conversion errors. Each `?` unwraps the preceding stage. The last stage already returns `result<string>`.
 
-```go
+```ms
+use mono.json
+
+[result<string>]readName(string: line)
+|   return json.parse(line)? |> .get("name")? |> .asString()
+```
+
+`mono.json` parses and writes JSON without a dynamic type. Every value is a `json.Value` with a `kind` (`json.Kind.Null`, `Bool`, `Int`, `Float`, `String`, `Array`, `Object`). Accessors return `result`, so a missing key or a wrong type is an error you can handle or pass on with `?`.
+
+```ms
 use
 |> mono.json
 
@@ -1020,14 +1320,16 @@ use
 |   return 0
 ```
 
-|Function|Result|
-|---|---|
-|`json.parse(text)`, `json.parseWith(text, maxDepth)`|`result<json.Value>`; error 1 is syntax, 2 is nesting deeper than the limit (512 by default), 3 is a number outside `f64`. The message starts with `json: line L, column C:`|
-|`json.stringify(v)`, `json.pretty(v, indent)`|compact or indented text; NaN and infinity are written as `null`|
-|`json.nullValue()`, `boolValue`, `intValue`, `floatValue`, `stringValue`, `arrayValue()`, `objectValue()`|a new value|
-|`v.get(key)`, `v.at(i)`|`result<json.Value>`|
-|`v.asString()`, `asBool()`, `asInt()`, `asFloat()`|`result` of the value; `asInt` also takes a float without a fractional part|
-|`v.put(key, x)`, `v.add(x)`, `v.removeKey(key)`|change an object or an array; a wrong kind panics|
-|`v.len()`, `v.hasKey(key)`, `v.isNull()`, `v.typeName()`|information about the value|
+| Function | Result |
+| --- | --- |
+| `json.parse(text)`, `json.parseWith(text, maxDepth)` | `result<json.Value>`. Error 1 is syntax, 2 is nesting deeper than the limit (512 by default), 3 is a number outside `f64`. The message starts with `json: line L, column C:` |
+| `json.stringify(v)`, `json.pretty(v, indent)` | compact or indented text. NaN and infinity are written as `null` |
+| `json.nullValue()`, `boolValue`, `intValue`, `floatValue`, `stringValue`, `arrayValue()`, `objectValue()` | a new value |
+| `v.get(key)`, `v.at(i)` | `result<json.Value>` |
+| `v.asString()`, `asBool()`, `asInt()`, `asFloat()` | `result` of the value. `asInt` also takes a float without a fractional part |
+| `v.put(key, x)`, `v.add(x)`, `v.removeKey(key)` | change an object or an array. A wrong kind panics |
+| `v.len()`, `v.hasKey(key)`, `v.isNull()`, `v.typeName()` | information about the value |
 
-An integer without `.` or an exponent that fits `i64` is `Int`, any other number is `Float`. Object fields keep their order in `v.keys` and `v.items`; a repeated key keeps the last value. Strings are UTF-8, `\u` escapes and surrogate pairs are decoded, and `\u0000` is an error because strings cannot hold a NUL byte.
+A number with no decimal point or exponent becomes `Int` if it fits in `i64`. Other numbers become `Float`. Strings accept UTF-8, `\u` escapes and surrogate pairs. `\u0000` is an error because MONOSCRIPT strings cannot hold NUL bytes.
+
+Objects preserve insertion order in `v.keys` and `v.items`. A repeated key keeps the last value. Prefer `put` and `removeKey` to editing those arrays directly. If their lengths differ, `get` returns error 3 for a key without a value. The mutating methods fill missing values with `null` and drop values without keys. Serialization skips unpaired values.

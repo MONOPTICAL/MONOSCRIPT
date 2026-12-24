@@ -27,6 +27,9 @@
 
 <br>
 
+> [!WARNING]
+> MONOSCRIPT is still in early development. Not recommended for production yet. 
+
 MONOSCRIPT is a small, statically typed language that **reads like a script and runs like C**. Write a plugin in a few minutes, run it instantly through the JIT, or compile it to a native executable. The compiler checks types, purity and narrowing before anything runs, so the bug in the branch nobody tested never makes it to production.
 
 The same program as the animation above is in [`tests/frontend/examples/restarts.ms`](tests/frontend/examples/restarts.ms).
@@ -38,7 +41,7 @@ The same program as the animation above is in [`tests/frontend/examples/restarts
 - **Native speed.** LLVM backend: a JIT for development, real executables for deployment.
 - **Easy to extend.** Call C libraries from MONOSCRIPT with [extern and unsafe](LANGUAGE.md#c-ffi), or add runtime functions in D through TOML.
 
-The full tour of types, syntax, modules and the standard library is in [LANGUAGE.md](LANGUAGE.md).
+The full tour of types, syntax, modules and the standard library is in [LANGUAGE.md](LANGUAGE.md). Small commented programs, each with its own explanation, are in [examples](examples) (in Russian).
 
 ## Why another language?
 
@@ -217,6 +220,8 @@ For [MONOSAFE](monosafe/README.md), install the Z3 development files before conf
 
 After a full build, `ctest --test-dir build --output-on-failure` runs the language suite, test-runner checks and CLI path tests. You can also run `./ms --run_tests`. Runtime cases exercise JIT and native execution with and without optimization.
 
+The compiler checks the LLVM IR it generates on every run and build. `Compiler bug: invalid code was generated` means a bug in MONOSCRIPT, not in your program: please report it with the program attached.
+
 To build and test only the frontend, without LLVM or a D compiler:
 
 ```bash
@@ -299,6 +304,7 @@ MONOSCRIPT is young and the syntax can still change. Here's where it stands:
 - [x] Garbage collection, runtime errors with line numbers
 - [x] JIT, native executables, REPL, `@test`
 - [x] C FFI (`extern`, `unsafe`)
+- [x] [Sandboxed C plugins](LANGUAGE.md#plugins) in WebAssembly (Linux)
 - [x] Tasks and channels
 - [x] Standard library: files, paths, JSON, TCP/UDP, time
 - [ ] Stable standard library API
