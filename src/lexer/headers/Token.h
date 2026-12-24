@@ -32,6 +32,7 @@ struct Token {
     TokenType type;
     std::string value;
     int line, column;
+    bool platform = false; // Строка из comptime if: для другой ОС её может и не быть
 };
 
 inline std::string TokenTypeToString(TokenType type)

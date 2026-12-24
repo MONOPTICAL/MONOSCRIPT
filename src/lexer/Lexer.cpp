@@ -4,7 +4,8 @@
 
 Lexer::Lexer(const std::string &sourceCode)
 {
-    this->sourceCode = ParsingFunctions::split(sourceCode, "\n");
+    // Метку BOM в начале файла ставят редакторы на Windows, к программе она не относится
+    this->sourceCode = ParsingFunctions::split(sourceCode.rfind("\xEF\xBB\xBF", 0) == 0 ? sourceCode.substr(3) : sourceCode, "\n");
     this->currentLine = 1;
     this->currentIndex = -1;
     this->currentTokenType = TokenType::None;
@@ -22,10 +23,12 @@ void Lexer::tokenize()
         {
             currentIndex++;
             if (this->isInMultilineComment)
-                if(y!='*' || peek(1)!='/') // Комментарий закрывает только пара */
-                    continue;
-                else
-                    this->isInMultilineComment=false;
+            {
+                // Комментарий закрывает только пара */
+                if (isCommentClosing) isInMultilineComment = isCommentClosing = false;
+                else isCommentClosing = y == '*' && peek(1) == '/';
+                continue;
+            }
             else if (isStringnotFinished)
             {
                 // Кавычка экранирована, только если перед ней нечётное число обратных слешей
@@ -89,11 +92,22 @@ void Lexer::tokenize()
                 continue;
             }
 
+            // Вне строк и комментариев только ASCII: иначе минус U+2212 или невидимый символ молча пропал бы
+            if (static_cast<unsigned char>(y) >= 0x80)
+            {
+                size_t width = 1;
+                while (currentIndex + width < x.size() && (static_cast<unsigned char>(x[currentIndex + width]) & 0xC0) == 0x80) width++;
+                fail("Unexpected character '" + x.substr(currentIndex, width) + "'", "only strings, chars and comments can hold non-ASCII text", currentIndex);
+            }
+
+            const bool space = y == ' ' || y == '\t' || (y == '\r' && currentIndex + 1 == static_cast<int>(x.size()));
+            checkCharacter(y, space);
+
             TokenType type = IdentifyTokenType(y);
             TokenType keywordCheck;
 
             // Закрываем предыдущий токен и перед пайпом без пробела: x|>f.
-            if (y == ' ' || type == TokenType::Pipe)
+            if (space || type == TokenType::Pipe)
             {
                 if(currentTokenValue!="")
                 {
@@ -111,12 +125,6 @@ void Lexer::tokenize()
             if(keywordCheck != TokenType::Identifier)
             {
                 std::optional<char> peekChar = peek(0);
-                if (currentTokenValue == "i1" && y == '6')
-                {
-                    currentTokenValue += y;
-                    currentIndex++;
-                    continue;
-                }
                 if(peekChar.has_value() && IdentifyTokenType(peekChar.value())!=TokenType::Identifier && IdentifyTokenType(peekChar.value())!=TokenType::Number)
                 {
                     addToken(keywordCheck, currentTokenValue);
@@ -215,8 +223,8 @@ void Lexer::tokenize()
                 }
                 currentTokenValue += y;
 
-                // Просто скипает */
-                if (currentTokenValue == "*/"){resetValues();continue;}
+                if (currentTokenValue == "*/")
+                    fail("This */ closes a comment that was never opened", "", currentIndex - 1);
 
                 // Склеиваем только настоящие пары, иначе x=-1 станет оператором =-
                 static const std::vector<std::string> operatorPairs = {
@@ -260,6 +268,8 @@ void Lexer::tokenize()
                 {
                     resetValues();
                     this->isInMultilineComment = true;
+                    commentLine = currentLine;
+                    commentColumn = currentIndex - 1;
                     continue;
                 }
                 else // Двойные слеши
@@ -306,6 +316,10 @@ void Lexer::tokenize()
         currentLine++; // Increment the line number
 
     }
+    if (isInMultilineComment) {
+        currentLine = commentLine;
+        fail("Comment is not closed", "close it with */", commentColumn);
+    }
     removeEmpty();
     // Select target branches before imports and template bodies are parsed.
     std::vector<std::vector<Token>> selected;
@@ -322,11 +336,16 @@ void Lexer::tokenize()
                 row[indent+4].value != "os" || (row[indent+5].value != "==" && row[indent+5].value != "!=") ||
                 row[indent+6].type != TokenType::String)
                 fail("Expected comptime if target.os == a quoted platform", "");
+            // Опечатка в имени молча выключила бы ветку на всех системах
+            const std::string platform = row.back().value.substr(1, row.back().value.size() - 2);
+            if (!knownOS(platform)) fail("Unknown platform '" + platform + "'", "known platforms: linux, windows",
+                static_cast<int>(sourceCode[currentLine - 1].find(row.back().value)));
             bool matches = row.back().value == "\"" + targetOS + "\"";
             branches.emplace_back(indent, matches == (row[indent+5].value == "=="));
             continue;
         }
         row.erase(row.begin(), row.begin() + branches.size());
+        if (!branches.empty()) for (auto& token : row) token.platform = true;
         selected.push_back(std::move(row));
     }
     allTokens = std::move(selected);
@@ -360,10 +379,31 @@ void Lexer::addToken(TokenType type, const std::string &value)
         return;
     char first = trimmed[0]; if(first-0 < 33) return; // ёбанный компилятор сука
     //IC(trimmed);
+    if (type == TokenType::Identifier && first == '@')
+        fail("Unknown label '" + trimmed + "'", "", static_cast<int>(sourceCode[currentLine - 1].find(trimmed)));
     if (type == TokenType::Type && trimmed == "usize") trimmed = sizeof(void*) == 8 ? "u64" : "u32";
     if (type == TokenType::Type && trimmed == "isize") trimmed = sizeof(void*) == 8 ? "i64" : "i32";
     Token token = {type, trimmed, currentLine, currentIndex};
     currentTokens.push_back(token);
+}
+
+/// Всё, что не входит в язык, раньше становилось частью имени: $a, a#b, a<таб>b
+void Lexer::checkCharacter(char value, bool space) const
+{
+    if (space || isalnum(static_cast<unsigned char>(value))) return;
+    if (value == '@' && currentTokenType != TokenType::Identifier) return; // Метка: @pure
+    if (value != '\0' && std::string("_.\"+-*%/^=!<>?()[]{},;:|").find(value) != std::string::npos) return;
+
+    std::string shown(1, value), hint;
+    if (static_cast<unsigned char>(value) < 32 || value == 127) {
+        const char* digits = "0123456789ABCDEF";
+        shown = std::string("\\x") + digits[value >> 4] + digits[value & 15];
+        hint = "this control character is invisible in most editors";
+    }
+    else if (value == '&') hint = peek(1) == '&' ? "logical and is written as a word: and" : "bitwise operations are words: band, bor, xor, bnot";
+    else if (value == '~') hint = "bitwise operations are words: band, bor, xor, bnot";
+    else if (value == '#') hint = "comments start with //";
+    fail("Unexpected character '" + shown + "'", hint, currentIndex);
 }
 
 TokenType Lexer::IdentifyTokenType(const char &value) const
@@ -497,7 +537,7 @@ void Lexer::removeEmpty()
     // Сделано так а не .erase(remove(.begin(), .end(), std::vector<Token>()))
     // Для будущего а то вдруг, хуй знает
 }
-void Lexer::fail(const std::string& message, const std::string& hint) const
+void Lexer::fail(const std::string& message, const std::string& hint, int column) const
 {
     Diagnostic diagnostic;
     diagnostic.message = message;
@@ -509,7 +549,8 @@ void Lexer::fail(const std::string& message, const std::string& hint) const
         diagnostic.fallbackSource = text;
         // Незакрытый литерал начинается с последней кавычки строки
         const size_t quote = text.find_last_of("\"'");
-        if (quote != std::string::npos) { diagnostic.column = static_cast<int>(quote); diagnostic.width = static_cast<int>(text.size() - quote); }
+        if (column >= 0) { diagnostic.column = column; diagnostic.width = 1; }
+        else if (quote != std::string::npos) { diagnostic.column = static_cast<int>(quote); diagnostic.width = static_cast<int>(text.size() - quote); }
     }
     ErrorEngine::getInstance().fail(diagnostic);
 }

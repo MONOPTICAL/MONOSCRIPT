@@ -28,7 +28,8 @@ public:
     Lexer(const std::string& sourceCode);
     std::string sourcePath; // Файл для сообщений об ошибках, пустой в REPL
     void tokenize();
-    [[noreturn]] void fail(const std::string& message, const std::string& hint) const; // Ошибка в текущей строке
+    void checkCharacter(char value, bool space) const;
+    [[noreturn]] void fail(const std::string& message, const std::string& hint, int column = -1) const; // Ошибка в текущей строке
     void printTokens();
     const std::vector<std::vector<Token>>& getTokens() const; // Returns a vector of vectors of tokens
     /* Token Vector:
@@ -70,6 +71,8 @@ private:
     bool isCharNotFinished = false;
     bool isStringnotFinished = false;
     bool isInMultilineComment = false;
+    bool isCommentClosing = false; // Звёздочка из */ прочитана, осталась косая черта
+    int commentLine = 0, commentColumn = 0; // Где открыт комментарий
     bool isInMultilineExpression = false;
 
     void addToken(TokenType type, const std::string& value);
