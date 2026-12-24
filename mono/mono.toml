@@ -403,12 +403,14 @@ args = ["array<u8>"]
 
 [[function]]
 name = "ms_bytes_read_uint"
+panic_context = true
 pure = true
 ret = "u64"
 args = ["array<u8>", "i32", "i32", "i1"]
 
 [[function]]
 name = "ms_bytes_write_uint"
+panic_context = true
 ret = "void"
 args = ["array<u8>", "i32", "i32", "u64", "i1"]
 

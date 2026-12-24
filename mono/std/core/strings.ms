@@ -1,10 +1,3 @@
-// Own name, so a program can still declare [extern]libc.
-// @pure: each reads only its arguments, and memcpy here always writes into a fresh local array.
-[extern]ms_strings_libc("c")
-|   [ptr<void>]memcpy(ptr<void>: dst, ptr<void>: src, usize: n) @pure
-|   [i32]memcmp(ptr<void>: lhs, ptr<void>: rhs, usize: n) @pure
-|   [ptr<char>]strstr(ptr<char>: haystack, ptr<char>: needle) @pure
-
 [struct]StringBuilder
 |   array<char> buffer = []
 |
@@ -15,38 +8,46 @@
 |   |   reserve(self.buffer, initialCapacity)
 |
 |   [void]init(string: text)
-|   |   self.buffer = toArray(text)
+|   |   ensures len(self.buffer) == len(text)
+|   |   resize(self.buffer, 0)
+|   |   self.append(text)
+|
+|   // Строка не длиннее 2147483647 байт: влезет ли ещё n. Когда длина заранее не известна, спроси до append
+|   [i1]fits(i32: n) @pure
+|   |   return n >= 0 and n <= 2147483647 - len(self.buffer)
 |
 |   [void]append(string: text)
+|   |   ensures len(self.buffer) == old(len(self.buffer)) + len(text)
+|   |   if len(text) > 2147483647 - len(self.buffer): panic("StringBuilder: string too long")
 |   |   i32 start = len(self.buffer)
-|   |   i32 count = len(text)
-|   |   if count == 0: return
-|   |   if count > 2147483647 - start
-|   |   |   panic("StringBuilder: string too long")
-|   |   resize(self.buffer, start + count)
-|   |   // data(string) это ptr<char>, а copyInto принимает только массив. Копируем байты напрямую.
-|   |   unsafe
-|   |   |   ms_strings_libc.memcpy(ptrAdd(data(self.buffer), start), data(text), count->usize)
-|   
+|   |   if len(text) == 0: return
+|   |   resize(self.buffer, start + len(text))
+|   |   copyInto(self.buffer, start, text)
+|
 |   [void]append(char: c)
+|   |   ensures len(self.buffer) == old(len(self.buffer)) + 1
 |   |   push(self.buffer, c)
 |
 |   [void]append(array<char>: chars)
+|   |   ensures len(self.buffer) == old(len(self.buffer)) + old(len(chars))
+|   |   if len(chars) > 2147483647 - len(self.buffer): panic("StringBuilder: string too long")
 |   |   i32 start = len(self.buffer)
 |   |   i32 count = len(chars)
-|   |   if count > 2147483647 - start
-|   |   |   panic("StringBuilder: string too long")
 |   |   resize(self.buffer, start + count)
 |   |   // Сохраняем исходную длину и при добавлении собственного буфера.
-|   |   copyInto(self.buffer, start, chars, 0, count)
+|   |   if count <= len(chars): copyInto(self.buffer, start, chars, 0, count)
 |
 |   [void]appendChar(char: c)
+|   |   ensures len(self.buffer) == old(len(self.buffer)) + 1
 |   |   push(self.buffer, c)
 |
 |   [void]appendLine()
+|   |   ensures len(self.buffer) == old(len(self.buffer)) + 1
 |   |   push(self.buffer, '\n')
 |
 |   [void]appendLine(string: text)
+|   |   ensures len(self.buffer) == old(len(self.buffer)) + len(text) + 1
+|   |   if len(text) >= 2147483647 - len(self.buffer): panic("StringBuilder: string too long")
 |   |   self.append(text)
 |   |   self.appendLine()
 |
@@ -60,6 +61,7 @@
 |   |   return capacity(self.buffer)
 |
 |   [void]clear()
+|   |   ensures len(self.buffer) == 0
 |   |   resize(self.buffer, 0)
 |
 |   // cstr копирует байты. Готовая строка не зависит от дальнейших изменений буфера.
@@ -73,40 +75,82 @@
 |
 |   // Offsets and lengths are in bytes
 |   [string]substr(string: text, i32: start, i32: length) @pure
+|   |   ensures len(result) == length
 |   |   if start < 0 or length < 0 or start > len(text) or length > len(text) - start
 |   |   |   panic("substr: range is outside the string")
 |   |   if length == 0: return ""
 |   |   array<char> chars = make<char>(length)
-|   |   unsafe
-|   |   |   ms_strings_libc.memcpy(data(chars), ptrAdd(data(text), start), length->usize)
+|   |   copyInto(chars, 0, text, start, length)
 |   |   return cstr(chars)
 |
+|   [i32]matched(string: text, string: part, i32: start) @pure @private
+|   |   if start < 0 or start > len(text): return 0
+|   |   for i in range(len(part))
+|   |   |   i32 at = start + i
+|   |   |   if at < 0 or at >= len(text): return i 
+|   |   |   if text[at] != part[i]: return i
+|   |   return len(part)
+|
+|   [i32]findFrom(string: text, string: needle, i32: start) @pure @private
+|   |   ensures result >= -1 and result <= len(text)
+|   |   if start < 0 or start > len(text): return -1
+|   |   if len(needle) == 0: return start
+|   |   char first = needle[0]
+|   |   char last = needle[len(needle) - 1]
+|   |   i64 wasted = 0
+|   |   for i in range(start, len(text) - len(needle) + 1)
+|   |   |   if text[i] == first
+|   |   |   |   i32 end = i + len(needle) - 1
+|   |   |   |   if end >= 0 and end < len(text) and text[end] == last
+|   |   |   |   |   i32 same = matched(text, needle, i)
+|   |   |   |   |   if same == len(needle): return i
+|   |   |   |   |   wasted += same
+|   |   |   |   |   if wasted > 4 * ((i - start)->i64 + len(needle)): return findLinear(text, needle, i + 1)
+|   |   return -1
+|
+|   [i32]findLinear(string: text, string: needle, i32: start) @pure @private
+|   |   ensures result >= -1 and result <= len(text)
+|   |   i32 size = len(needle)
+|   |   if size == 0 or start < 0: return -1
+|   |   array<i32> borders = make<i32>(size)
+|   |   i32 k = 0
+|   |   for i in range(1, size)
+|   |   |   k = advance(needle, borders, k, needle[i])
+|   |   |   if i >= len(borders): return -1      // never happens, Z3 needs it to prove the index
+|   |   |   borders[i] = k
+|   |   k = 0
+|   |   for i in range(start, len(text))
+|   |   |   k = advance(needle, borders, k, text[i])
+|   |   |   if k == size and size <= i + 1: return i - size + 1      // always fits, Z3 needs it to prove ensures
+|   |   return -1
+|
+|   [i32]advance(string: needle, array<i32>: borders, i32: before, char: c) @pure @private
+|   |   i32 k = before
+|   |   while k >= 0 and k < len(needle)
+|   |   |   if needle[k] == c: return k + 1
+|   |   |   i32 last = k - 1
+|   |   |   if last < 0 or last >= len(borders): return 0
+|   |   |   k = borders[last]                    
+|   |   return 0
+|
 |   [i32]indexOf(string: text, string: needle) @pure
-|   |   unsafe
-|   |   |   const ptr<char> found = ms_strings_libc.strstr(data(text), data(needle))
-|   |   |   if ptrNull(found): return -1
-|   |   |   return (found - data(text))->i32
+|   |   ensures result >= -1 and result <= len(text)
+|   |   return findFrom(text, needle, 0)
 |
 |   [i1]startsWith(string: text, string: prefix) @pure
-|   |   if len(prefix) > len(text): return false
-|   |   unsafe
-|   |   |   return ms_strings_libc.memcmp(data(text), data(prefix), len(prefix)->usize) == 0
+|   |   return matched(text, prefix, 0) == len(prefix)
 |
 |   [i1]endsWith(string: text, string: suffix) @pure
-|   |   i32 start = len(text) - len(suffix)
-|   |   if start < 0: return false
-|   |   unsafe
-|   |   |   return ms_strings_libc.memcmp(ptrAdd(data(text), start), data(suffix), len(suffix)->usize) == 0
+|   |   if len(suffix) > len(text): return false
+|   |   return matched(text, suffix, len(text) - len(suffix)) == len(suffix)
 |
-|   // Non-overlapping matches; an empty part matches between every byte, len(text) + 1 times
 |   [i32]count(string: text, string: part) @pure
 |   |   if len(part) == 0: return len(text) + 1
 |   |   i32 found = 0
-|   |   unsafe
-|   |   |   ptr<char> at = ms_strings_libc.strstr(data(text), data(part))
-|   |   |   while !ptrNull(at)
-|   |   |   |   found += 1
-|   |   |   |   at = ms_strings_libc.strstr(ptrAdd(at, len(part)), data(part))
+|   |   i32 at = findFrom(text, part, 0)
+|   |   while at >= 0
+|   |   |   found += 1
+|   |   |   at = findFrom(text, part, at + len(part))
 |   |   return found
 |
 |   [i1]isNumeric(string: text) @pure
@@ -126,6 +170,7 @@
 |   |   return true
 |
 |   [string]trim(string: text) @pure
+|   |   ensures len(result) <= len(text)
 |   |   i32 start = 0
 |   |   i32 end = len(text) - 1
 |   |   while start >= 0 and start <= end and end < len(text) and (text[start] == ' ' or text[start] == '\t' or text[start] == '\n' or text[start] == '\r')
@@ -135,27 +180,24 @@
 |   |   |   char c = text[end]
 |   |   |   if c != ' ' and c != '\t' and c != '\n' and c != '\r': break
 |   |   |   end -= 1
+|   |   if start < 0 or end < start or end >= len(text): return ""
 |   |   return substr(text, start, end - start + 1)
 |
-|   // Non-overlapping split; an empty separator is a panic
 |   [array<string>]split(string: text, string: separator) @pure
 |   |   if len(separator) == 0: panic("split: empty delimiter")
 |   |   array<string> parts = []
 |   |   i32 start = 0
-|   |   unsafe
-|   |   |   const ptr<char> base = data(text)
-|   |   |   ptr<char> at = ms_strings_libc.strstr(base, data(separator))
-|   |   |   while !ptrNull(at)
-|   |   |   |   const i32 end = (at - base)->i32
-|   |   |   |   if len(parts) < 2147483647: push(parts, substr(text, start, end - start))
-|   |   |   |   start = end + len(separator)
-|   |   |   |   if start < 0 or start > len(text): break
-|   |   |   |   at = ms_strings_libc.strstr(ptrAdd(data(text), start), data(separator))
-|   |   if len(parts) < 2147483647: push(parts, substr(text, start, len(text) - start))
+|   |   i32 end = findFrom(text, separator, 0)
+|   |   while end >= start and end <= len(text)      // end past the text never happens, Z3 needs it to prove substr
+|   |   |   if len(parts) < 2147483647: push(parts, substr(text, start, end - start))
+|   |   |   start = end + len(separator)
+|   |   |   if start < 0 or start > len(text): break
+|   |   |   end = findFrom(text, separator, start)
+|   |   if start >= 0 and start <= len(text) and len(parts) < 2147483647: push(parts, substr(text, start, len(text) - start))
 |   |   return parts
 |
-|   // Reverses bytes, so it can break UTF-8
 |   [string]reverse(string: text) @pure
+|   |   ensures len(result) == len(text)
 |   |   const i32 n = len(text)
 |   |   array<char> chars = make<char>(n)
 |   |   for i in range(0, n)
@@ -163,6 +205,7 @@
 |   |   return cstr(chars)
 |
 |   [string]lower(string: text) @pure
+|   |   ensures len(result) == len(text)
 |   |   string result = ""
 |   |   for c in text
 |   |   |   if c >= 'A' and c <= 'Z'
@@ -172,6 +215,7 @@
 |   |   return result
 |
 |   [string]upper(string: text) @pure
+|   |   ensures len(result) == len(text)
 |   |   string result = ""
 |   |   for c in text
 |   |   |   if c >= 'a' and c <= 'z'
@@ -181,9 +225,8 @@
 |   |   return result
 |
 |   [array<char>]toArray(string: text) @pure
+|   |   ensures len(result) == len(text)
 |   |   const i32 n = len(text)
 |   |   array<char> result = make<char>(n)
-|   |   if n == 0: return result
-|   |   unsafe
-|   |   |   ms_strings_libc.memcpy(data(result), data(text), n->usize)
+|   |   copyInto(result, 0, text)
 |   |   return result

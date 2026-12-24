@@ -87,8 +87,18 @@ extern(C) void ms_bytes_append(MsArray* dst, MsArray* src, MsPanicContext* panic
     dst.length = cast(int) needed;
 }
 
-// Числа: size байт (2, 4 или 8) по смещению, bigEndian это сетевой порядок.
-// Границы проверяет bytes.ms, здесь только раскладка
+// Числа: size байт (от 1 до 8) по смещению, bigEndian это сетевой порядок.
+// bytes.ms проверяет границы сам и возвращает err, но эти функции можно позвать и напрямую, поэтому здесь паника
+private bool checkUint(int length, int offset, int size, MsPanicContext* panic) nothrow @nogc
+{
+    import mono.std.core.rt : ms_raise;
+
+    if (size >= 1 && size <= 8 && offset >= 0 && offset <= length - size)
+        return true;
+    ms_raise("bytes: number out of bounds", 0, panic);
+    return false;
+}
+
 private void storeUint(ubyte* to, int size, ulong value, bool bigEndian) nothrow @nogc
 {
     foreach (i; 0 .. size)
@@ -98,8 +108,10 @@ private void storeUint(ubyte* to, int size, ulong value, bool bigEndian) nothrow
     }
 }
 
-extern(C) ulong ms_bytes_read_uint(MsArray* array, int offset, int size, bool bigEndian) nothrow @nogc
+extern(C) ulong ms_bytes_read_uint(MsArray* array, int offset, int size, bool bigEndian, MsPanicContext* panic) nothrow @nogc
 {
+    if (!checkUint(array.length, offset, size, panic))
+        return 0;
     const ubyte* from = cast(const ubyte*) array.data + offset;
     ulong value = 0;
     foreach (i; 0 .. size)
@@ -110,13 +122,17 @@ extern(C) ulong ms_bytes_read_uint(MsArray* array, int offset, int size, bool bi
     return value;
 }
 
-extern(C) void ms_bytes_write_uint(MsArray* array, int offset, int size, ulong value, bool bigEndian) nothrow @nogc
+extern(C) void ms_bytes_write_uint(MsArray* array, int offset, int size, ulong value, bool bigEndian, MsPanicContext* panic) nothrow @nogc
 {
+    if (!checkUint(array.length, offset, size, panic))
+        return;
     storeUint(cast(ubyte*) array.data + offset, size, value, bigEndian);
 }
 
 extern(C) void ms_bytes_append_uint(MsArray* dst, int size, ulong value, bool bigEndian, MsPanicContext* panic) nothrow @nogc
 {
+    if (!checkUint(size, 0, size, panic)) // места ещё нет, проверяем только сам size
+        return;
     const long needed = cast(long) dst.length + size;
     if (!reserveBytes(dst, needed, panic))
         return;
@@ -184,11 +200,54 @@ extern(C) MsArray* ms_bytes_from_string(const char* str) nothrow @nogc
 }
 
 // Строка из байт. Ошибка 1: нулевой байт, строка в языке его хранить не может
+// Сколько байт с начала это правильный UTF-8. Отвергает и длинные записи короткого символа (C0 AF вместо "/"):
+// ими обходят проверки по байтам. Ещё суррогаты и всё, что больше U+10FFFF
+private size_t validUtf8(const(ubyte)* s, size_t length) nothrow @nogc
+{
+    size_t i = 0;
+    while (i < length)
+    {
+        const ubyte first = s[i];
+        if (first < 0x80) { i++; continue; }
+
+        size_t size;
+        ubyte low = 0x80, high = 0xBF; // Границы второго байта, у остальных они всегда 80..BF
+        if (first >= 0xC2 && first <= 0xDF) size = 2;
+        else if (first >= 0xE0 && first <= 0xEF)
+        {
+            size = 3;
+            if (first == 0xE0) low = 0xA0;
+            if (first == 0xED) high = 0x9F;
+        }
+        else if (first >= 0xF0 && first <= 0xF4)
+        {
+            size = 4;
+            if (first == 0xF0) low = 0x90;
+            if (first == 0xF4) high = 0x8F;
+        }
+        else return i;
+
+        if (length - i < size || s[i + 1] < low || s[i + 1] > high) return i;
+        foreach (k; 2 .. size)
+            if ((s[i + k] & 0xC0) != 0x80) return i;
+        i += size;
+    }
+    return length;
+}
+
 extern(C) MsResult!(char*)* ms_bytes_to_string(MsArray* array, MsPanicContext* panic) nothrow @nogc
 {
     import core.stdc.string : memchr, memcpy;
     if (array.length > 0 && memchr(array.data, 0, array.length) !is null)
         return resultErr!(char*)(1, "bytes contain a NUL byte");
+    const size_t valid = validUtf8(cast(const(ubyte)*) array.data, array.length);
+    if (valid < array.length)
+    {
+        import core.stdc.stdio : snprintf;
+        char[64] message;
+        snprintf(message.ptr, message.length, "invalid UTF-8 at byte %d", cast(int) valid);
+        return resultErr!(char*)(1, message.ptr);
+    }
     auto str = newString(array.length, panic);
     if (str is null) return null;
     if (array.length > 0)
