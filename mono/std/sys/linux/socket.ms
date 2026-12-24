@@ -15,25 +15,32 @@
 |   ptr<void> canonical
 |   ptr<NetAddrInfo> next
 
+// Компилятор верит эффектам, которые объявлены здесь, поэтому они должны быть правдой.
+// @effects() значит, что функция трогает только свой дескриптор и наружу ничего не делает
 [extern]netos("c")
-|   [ptr<i32>]__errno_location()
-|   [i32]close(i32: fd) 
-|   [i32]getaddrinfo(cstr: host, cstr: service, ptr<NetAddrInfo>: hints, ptr<ptr<NetAddrInfo>>: output)
-|   [void]freeaddrinfo(ptr<NetAddrInfo>: first)
-|   [i32]socket(i32: family, i32: kind, i32: protocol)
-|   [i32]connect(i32: fd, ptr<NetAddress>: address, u32: size)
-|   [i32]bind(i32: fd, ptr<NetAddress>: address, u32: size)
-|   [i32]listen(i32: fd, i32: backlog)
-|   [i32]accept(i32: fd, ptr<NetAddress>: peer, ptr<u32>: size)
-|   [i32]getsockname(i32: fd, ptr<NetAddress>: address, ptr<u32>: size)
-|   [u16]ntohs(u16: port)
-|   [u32]ntohl(u32: ip)
-|   [i32]setsockopt(i32: fd, i32: level, i32: name, ptr<void>: value, u32: size)
-|   [i32]shutdown(i32: fd, i32: how)
-|   [isize]send(i32: fd, ptr<u8>: buffer, usize: length, i32: flags)
-|   [isize]recv(i32: fd, ptr<u8>: buffer, usize: length, i32: flags)
-|   [isize]sendto(i32: fd, ptr<u8>: buffer, usize: length, i32: flags, ptr<NetAddress>: peer, u32: size)
-|   [isize]recvfrom(i32: fd, ptr<u8>: buffer, usize: length, i32: flags, ptr<NetAddress>: peer, ptr<u32>: size)
+|   // Общий номер сокета из mono/std/core/handles.d
+|   [ptr<void>]ms_handle_new(i64: fd) @effects()
+|   [i64]ms_handle_enter(ptr<void>: handle) @effects()
+|   [i64]ms_handle_leave(ptr<void>: handle) @effects()
+|   [i64]ms_handle_close(ptr<void>: handle) @effects()
+|   [ptr<i32>]__errno_location() @effects()
+|   [i32]close(i32: fd) @effects()
+|   [i32]getaddrinfo(cstr: host, cstr: service, ptr<NetAddrInfo>: hints, ptr<ptr<NetAddrInfo>>: output) @effects(net.connect)
+|   [void]freeaddrinfo(ptr<NetAddrInfo>: first) @effects()
+|   [i32]socket(i32: family, i32: kind, i32: protocol) @effects()
+|   [i32]connect(i32: fd, ptr<NetAddress>: address, u32: size) @effects(net.connect)
+|   [i32]bind(i32: fd, ptr<NetAddress>: address, u32: size) @effects(net.listen)
+|   [i32]listen(i32: fd, i32: backlog) @effects(net.listen)
+|   [i32]accept(i32: fd, ptr<NetAddress>: peer, ptr<u32>: size) @effects(net.listen)
+|   [i32]getsockname(i32: fd, ptr<NetAddress>: address, ptr<u32>: size) @effects()
+|   [u16]ntohs(u16: port) @pure
+|   [u32]ntohl(u32: ip) @pure
+|   [i32]setsockopt(i32: fd, i32: level, i32: name, ptr<void>: value, u32: size) @effects()
+|   [i32]shutdown(i32: fd, i32: how) @effects(net.write)
+|   [isize]send(i32: fd, ptr<u8>: buffer, usize: length, i32: flags) @effects(net.write)
+|   [isize]recv(i32: fd, ptr<u8>: buffer, usize: length, i32: flags) @effects(net.read, state.mutate)
+|   [isize]sendto(i32: fd, ptr<u8>: buffer, usize: length, i32: flags, ptr<NetAddress>: peer, u32: size) @effects(net.write)
+|   [isize]recvfrom(i32: fd, ptr<u8>: buffer, usize: length, i32: flags, ptr<NetAddress>: peer, ptr<u32>: size) @effects(net.read, state.mutate)
 
 /*
 __errno_location() returns a pointer to the thread-local errno variable.

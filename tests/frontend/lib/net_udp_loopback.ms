@@ -3,6 +3,7 @@
 use
 |> mono.tests
 |> mono.net.udp
+|> mono.net.socket
 
 [result<void>]run()
 |   UdpSocket a = udp.bind("", 0)?

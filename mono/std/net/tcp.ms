@@ -4,7 +4,7 @@ use mono.net.socket
 [i32]ms_tcp_utf8_cut(array<u8>: bytes) @private @pure
 |   i32 n = len(bytes)
 |   i32 i = n - 1
-|   while i >= 0 and i >= n - 4
+|   while i >= 0 and i < n and i >= n - 4
 |   |   i32 b = bytes[i]->i32
 |   |   if b < 128 or b >= 192
 |   |   |   i32 need = 1
@@ -23,36 +23,10 @@ use mono.net.socket
 |
 |   // Number of bytes read; 0 means the peer closed the connection
 |   [result<i32>]read(array<u8>: buffer)
-|   |   if self.socket.fd == -1: return err("socket closed")
-|   |   if len(buffer) == 0: return ok(0)
-|   |   while true
-|   |   |   unsafe
-|   |   |   |   comptime if target.os == "linux"
-|   |   |   |   |   isize n = netos.recv(self.socket.fd, data(buffer), len(buffer)->usize, 0)
-|   |   |   |   comptime if target.os == "windows"
-|   |   |   |   |   i32 n = netos.recv(self.socket.fd, data(buffer), len(buffer), 0)
-|   |   |   |   if n >= 0: return ok(n->i32)
-|   |   |   i32 code = sockets.lastError()
-|   |   |   if !sockets.interrupted(code): return err(code, sockets.message(code, "recv failed"))
-|   |   return err("unreachable")
+|   |   return self.socket.read(buffer)
 |
 |   [result<void>]write(array<u8>: buffer)
-|   |   if self.socket.fd == -1: return err("socket closed")
-|   |   i32 sent = 0
-|   |   while sent < len(buffer)
-|   |   |   unsafe
-|   |   |   |   ptr<u8> start = ptrAdd(data(buffer), sent)
-|   |   |   |   comptime if target.os == "linux"
-|   |   |   |   |   // MSG_NOSIGNAL: a closed peer gives EPIPE instead of killing the process with SIGPIPE
-|   |   |   |   |   isize n = netos.send(self.socket.fd, start, (len(buffer) - sent)->usize, 16384)
-|   |   |   |   comptime if target.os == "windows"
-|   |   |   |   |   i32 n = netos.send(self.socket.fd, start, len(buffer) - sent, 0)
-|   |   |   |   if n > 0: sent += n->i32
-|   |   |   |   else if n == 0: return err("send made no progress")
-|   |   |   |   else
-|   |   |   |   |   i32 code = sockets.lastError()
-|   |   |   |   |   if !sockets.interrupted(code): return err(code, sockets.message(code, "send failed"))
-|   |   return ok()
+|   |   return self.socket.write(buffer)
 |
 |   [result<void>]write(string: text)
 |   |   return self.write(ms_bytes_from_string(text))
@@ -94,25 +68,9 @@ use mono.net.socket
 |   NetSocket socket = NetSocket()
 |
 |   [result<TcpStream>]accept()
-|   |   if self.socket.fd == -1: return err("socket closed")
 |   |   TcpStream client = TcpStream()
-|   |   NetAddress peer = NetAddress()
-|   |   sockets.startup()?
-|   |   while true
-|   |   |   unsafe
-|   |   |   |   comptime if target.os == "linux"
-|   |   |   |   |   u32 size = 16
-|   |   |   |   comptime if target.os == "windows"
-|   |   |   |   |   i32 size = 16
-|   |   |   |   client.socket.fd = netos.accept(self.socket.fd, addr(peer), addr(size))
-|   |   |   if client.socket.fd != -1
-|   |   |   |   client.socket.remote = peer
-|   |   |   |   return ok(client)
-|   |   |   i32 code = sockets.lastError()
-|   |   |   if !sockets.interrupted(code)
-|   |   |   |   sockets.cleanup()
-|   |   |   |   return err(code, sockets.message(code, "accept failed"))
-|   |   return err("unreachable")
+|   |   client.socket = self.socket.accept()?
+|   |   return ok(client)
 |
 |   [result<i32>]localPort()
 |   |   return self.socket.localPort()
@@ -127,11 +85,11 @@ use mono.net.socket
 [namespace]tcp
 |   [result<TcpStream>]connect(string: host, i32: port)
 |   |   TcpStream stream = TcpStream()
-|   |   stream.socket.open(host, port, 1, false)?
+|   |   stream.socket.connect(host, port, 1)?
 |   |   return ok(stream)
 |
 |   // host "" listens on all interfaces, port 0 picks a free port
 |   [result<TcpListener>]listen(string: host, i32: port)
 |   |   TcpListener server = TcpListener()
-|   |   server.socket.open(host, port, 1, true)?
+|   |   server.socket.bind(host, port, 1)?
 |   |   return ok(server)

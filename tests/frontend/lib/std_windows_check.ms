@@ -4,6 +4,7 @@
 use
 |> mono.net.tcp
 |> mono.net.udp
+|> mono.net.socket
 |> mono.core.time
 |> mono.core.strings
 |> mono.core.fs
