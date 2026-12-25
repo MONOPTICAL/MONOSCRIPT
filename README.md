@@ -11,7 +11,7 @@
 
 <img src=".github/readme/tagline.svg" alt="reads like a script · runs like C · fails gracefully" width="860">
 
-[Install](#install) · [Quick start](#quick-start) · [Language guide](LANGUAGE.md) · [Performance](#performance) · [Status](#status)
+[Install](#install) · [Quick start](#quick-start) · [Projects](#projects) · [Language guide](LANGUAGE.md) · [Performance](#performance) · [Status](#status)
 
 ![status](https://img.shields.io/badge/status-early%20development-ffb224?style=flat-square)
 ![LLVM](https://img.shields.io/badge/compiled%20with-LLVM-3f3f46?style=flat-square&logo=llvm)
@@ -122,6 +122,60 @@ skip: expected a decimal integer
 
 More working programs live in [`tests/frontend/examples`](tests/frontend/examples): packets, unit tests, generics.
 
+## Projects
+
+One file is enough for a script. When it grows, make it a project:
+
+```bash
+ms new myapp
+cd myapp
+ms run
+```
+
+```
+myapp/
+├── monoscript.toml
+├── src/
+│   ├── main.ms
+│   └── greeting.ms
+├── tests/
+│   └── greeting_test.ms
+└── examples/
+    └── hello.ms
+```
+
+| Command | What it does |
+|---|---|
+| `ms new NAME`, `ms init` | create a project in a new folder or in the current one |
+| `ms run`, `ms run -- a b` | run it, with arguments after `--` |
+| `ms build` | build a native executable into `build/` |
+| `ms test` | run every `@test` in the project |
+| `ms check` | check the code without running it |
+| `ms clean` | delete `build/` |
+
+**Libraries get only what you allow.** A dependency is another project on disk, and the manifest says what it may do:
+
+```toml
+[dependencies]
+utils = { path = "../utils", effects = ["fs.read"] }
+```
+
+If `utils` also tries to write a file, the program doesn't build:
+
+```
+error: [E0423] Package 'utils' has no permission for effect 'fs.write' in utils::save
+  --> /home/you/utils/src/utils.ms:4:15
+  │
+4 │ |   return fs.writeFile("notes.txt", text)
+  │               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+This is checked at compile time. `fs.read` covers all files: limits by folder don't exist yet.
+
+**Names don't collide.** Everything from `utils` is called `utils.Item` or `utils.load()`, so your own `Item` can stay.
+
+There is no package registry yet, only local paths. The full manifest is in the [language guide](LANGUAGE.md#projects).
+
 ## The compiler has your back
 
 <p align="center">
@@ -174,7 +228,7 @@ index 9 out of bounds (len 1) at line 7
 
 ## What you get
 
-The language already has functions, modules, arrays, maps, structs, generics, lambdas, pipes, enums and `result<T>`. The standard library is usable and still settling:
+The language already has functions, modules, arrays, maps, structs, generics, lambdas, pipes, enums, `match` and `result<T>`. The standard library is usable and still settling:
 
 | Module | What it covers |
 |---|---|
@@ -299,13 +353,14 @@ MONOSCRIPT is young and the syntax can still change. Here's where it stands:
 - [x] Numbers, strings, casts, `if` / `for` / `while`
 - [x] Functions, recursion, modules, `@strict`, `@pure`, `@entry`
 - [x] Arrays, maps, structs with methods
-- [x] Generics, lambdas, pipes, enums, overloading, namespaces
+- [x] Generics, lambdas, pipes, enums, `match`, overloading, namespaces
 - [x] `result<T>`, `?`, `? else`, `attempt`, panic handlers and `finally`
 - [x] Garbage collection, runtime errors with line numbers
 - [x] JIT, native executables, REPL, `@test`
 - [x] C FFI (`extern`, `unsafe`)
 - [x] [Sandboxed C plugins](LANGUAGE.md#plugins) in WebAssembly (Linux)
 - [x] Tasks and channels
+- [x] [Projects](#projects) and local dependencies with declared effects
 - [x] Standard library: files, paths, JSON, TCP/UDP, time
 - [ ] Stable standard library API
 - [ ] Null safety

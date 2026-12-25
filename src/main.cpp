@@ -8,6 +8,7 @@
 #include "CLI/headers/ui.h"
 #include "CLI/headers/repl.h"
 #include "CLI/headers/plugin.h"
+#include "CLI/headers/project.h"
 #include "errors/headers/ErrorEngine.h"
 #include "loader/headers/loader.h"
 #include "runtime/headers/CodeGenContext.h"
@@ -35,8 +36,15 @@ int main(int argc, char* argv[]) {
     }
 
     try {
+        // Команда проекта либо уже выполнена, либо превращена в обычный вызов с файлом
+        std::vector<std::string> arguments(argv + 1, argv + argc);
+        int exitCode = 0;
+        if (projectCommand(arguments, exitCode)) return exitCode;
+        std::vector<char*> rewritten = {argv[0]};
+        for (auto& argument : arguments) rewritten.push_back(argument.data());
+
         // Парсинг аргументов
-        CLIOptions options = parseArgs(argc, argv);
+        CLIOptions options = parseArgs(static_cast<int>(rewritten.size()), rewritten.data());
         setProgramArguments(options.inputFile, options.programArgs);
         CodeGenContext::TestMode = options.testMode;
         if (!options.target.empty()) Lexer::targetOS = options.target;
@@ -76,6 +84,7 @@ int main(int argc, char* argv[]) {
 
         // Семантический анализ
         combinedAST = symanticParseModule(combinedAST, options.showSymantic, options);
+        if (options.verify || options.compileExecutable) warnPluginMemory(*combinedAST);
         if (options.verify) verifyContracts(*combinedAST, options);
         
         // Выполнение только если указан флаг --run или run

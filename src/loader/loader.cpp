@@ -75,6 +75,19 @@ std::string getExecutableDir() {
 }
 
 
+std::string getExecutablePath() {
+#if defined(_WIN32)
+    std::vector<char> path(PATH_MAX + 1, '\0');
+    const DWORD size = GetModuleFileNameA(NULL, path.data(), static_cast<DWORD>(path.size() - 1));
+    return std::string(path.data(), size);
+#elif defined(__linux__)
+    std::error_code ec;
+    return std::filesystem::read_symlink("/proc/self/exe", ec).string();
+#else
+    return getExecutableDir() + "/ms";
+#endif
+}
+
 // Это тупо где искать файлы языка:
 //   <exe>/../lib/monoscript  установка: <prefix>/bin/ms и <prefix>/lib/monoscript
 //   <exe>/mono               сборка из исходников: ms лежит в корне репозитория

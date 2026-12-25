@@ -2585,6 +2585,9 @@ class Analysis {
         // Обрабатываем блоки кода и другие узлы AST в зависимости от их типа
         if (auto block = dynamic_cast<BlockNode*>(node.get())) 
         {
+            // Полный match: ветки разобрали все члены enum, а другое число даёт только каст n->Color: make и resize для enum запрещены
+            if (auto& match = block->unreachable; match && !enumCasts().contains(match->type.substr(match->type.rfind('.') + 1))) return ctx.bool_val(false);
+
             // Обрабатываем каждое выражение в блоке по очереди
             for (auto& stmt : block->statements) 
             {

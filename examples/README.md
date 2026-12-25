@@ -24,7 +24,7 @@ To build an executable, run `ms --compile app main.ms` in the same directory. Ru
 | [05. Distribute work across tasks](05-tasks/README.md) | Worker threads, channels and task failures |
 | [06. Serve HTTP over TCP](06-network/README.md) | Loopback connections and socket lifetimes |
 | [07. Call libc directly](07-ffi/README.md) | Native pointers, callbacks and record layout |
-| [08. Run a WebAssembly plugin](08-plugin/README.md) | Guest memory, execution limits and error codes |
+| [08. Run a WebAssembly plugin](08-plugin/README.md) | Guest memory, execution limits and crashes |
 | [09. Split a bill and test a module](09-modules-tests/README.md) | Imports, overloads, visibility and unit tests |
 
 ## Requirements

@@ -100,7 +100,7 @@ esac
 # Без плагинов язык работает, поэтому тут не ошибка, а предупреждение.
 plugins=no
 if [ -f "$tmp/unpacked/lib/monoscript/libmonovm.so" ]; then
-    printf 'mvm:ping()->result<i32>' > "$tmp/check.wasm"
+    printf 'mvm2:ping()->result<i32>' > "$tmp/check.wasm"
     printf '[extern]p("check.wasm")\n|   [result<i32>]ping()\n\n[i32]main()\n|   echo(p.ping().error)\n|   return 0\n' > "$tmp/plugin.ms"
     "$candidate" run "$tmp/plugin.ms" >"$tmp/plugin.log" 2>&1 || true
     if grep -q "plugin was not loaded" "$tmp/plugin.log"; then

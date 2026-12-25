@@ -1,4 +1,5 @@
 #include "../headers/TypeSymbolVisitor.h"
+#include "../../loader/headers/project.h"
 
 std::string TypeSymbolVisitor::structFullName(const std::string& name, const std::shared_ptr<ASTNode>& node)
 {
@@ -12,9 +13,18 @@ std::string TypeSymbolVisitor::structFullName(const std::string& name, const std
     if (registry.findStruct(name)) return name;
     auto found = namespaceStructs.find(name);
     if (found == namespaceStructs.end()) return name;
-    if (found->second.size() > 1)
-        LogError("Struct name '" + name + "' is ambiguous: " + found->second[0] + " or " + found->second[1], node, "write the full name, for example " + found->second[0]);
-    return found->second[0];
+    // Структуры чужого пакета зовут только полным именем: иначе новая зависимость делала бы Value неоднозначным
+    const auto here = project::dependencyOfModule(moduleNameOf(currentModuleName));
+    std::vector<std::string> candidates;
+    for (const auto& full : found->second) {
+        const auto structure = registry.findStruct(full);
+        const auto package = structure ? project::dependencyOfModule(structure->module) : nullptr;
+        if (!package || package == here) candidates.push_back(full);
+    }
+    if (candidates.empty()) return name;
+    if (candidates.size() > 1)
+        LogError("Struct name '" + name + "' is ambiguous: " + candidates[0] + " or " + candidates[1], node, "write the full name, for example " + candidates[0]);
+    return candidates[0];
 }
 
 // Value -> json.Value во всём типе, включая result<Value> и array<Value>. Неизвестные имена не трогает

@@ -1,4 +1,4 @@
-// expect-error: A plugin has no effects
+// expect-error: A plugin takes no effect labels
 [extern]tools("tools.wasm")
 |   [result<i32>]count(string: text) @effects(fs.read)
 

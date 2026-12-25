@@ -18,6 +18,10 @@ env:
   DMD_SHA256: fe4e7cd23bab67d7fb0dcea6a8e25ece2934405e716e5ff3292122944a324a95 # меняется вместе с DMD_VERSION
   LDC_VERSION: 1.40.1
   LDC_SHA256: 6f3333e6c8b5650be0af67795b000d6ea588ccfecda987986c795ec4bd175e85 # ldc2-*-windows-x64.7z, меняется вместе с LDC_VERSION
+  WASMTIME_VERSION: 51.0.0
+  WASMTIME_SHA256: 515694e57d8b376f536280a7343a69b976e83d1ce6fb57bdb87c658b18b356d3 # wasmtime-*-x86_64-linux-c-api, меняется вместе с WASMTIME_VERSION
+  ZIG_VERSION: 0.17.1
+  ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a # zig-x86_64-linux-*, меняется вместе с ZIG_VERSION
 
 jobs:
   linux:
@@ -56,11 +60,27 @@ jobs:
           sudo apt-get install -y "./$deb"
           dmd --version | head -1
 
+      # Wasmtime нужен MonoVM: без него архив соберётся, но плагины .wasm работать не будут.
+      # Zig в архив не попадает, им ms plugin build собирает плагины в тестах
+      - name: Install Wasmtime and Zig for plugins
+        run: |
+          wasmtime="wasmtime-v$WASMTIME_VERSION-x86_64-linux-c-api"
+          zig="zig-x86_64-linux-$ZIG_VERSION"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/bytecodealliance/wasmtime/releases/download/v$WASMTIME_VERSION/$wasmtime.tar.xz"
+          curl -fsSLO "https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz"
+          echo "$WASMTIME_SHA256  $wasmtime.tar.xz" | sha256sum -c -
+          echo "$ZIG_SHA256  $zig.tar.xz" | sha256sum -c -
+          tar -xJf "$wasmtime.tar.xz"
+          tar -xJf "$zig.tar.xz"
+          echo "WASMTIME_DIR=$RUNNER_TEMP/$wasmtime" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/$zig" >> "$GITHUB_PATH"
+
       - name: Build
         # libstdc++ статически: иначе бинарник требует libstdc++ не старее, чем у gcc-12
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DMS_REQUIRE_SOUFFLE=ON -DMS_BUNDLE_Z3=ON \
-            -DLLVM_DIR=/usr/lib/llvm-$LLVM_VERSION/lib/cmake/llvm \
+            -DLLVM_DIR=/usr/lib/llvm-$LLVM_VERSION/lib/cmake/llvm "-DWASMTIME_DIR=$WASMTIME_DIR" \
             "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"
           cmake --build build -j"$(nproc)"
 
@@ -85,6 +105,7 @@ jobs:
           sha256sum "$ASSET" > "$ASSET.sha256"
           echo "Needs glibc: $(objdump -T staging/bin/ms | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
           ldd staging/bin/ms | grep 'libz3.*lib/monoscript/'
+          ldd staging/lib/monoscript/libmonovm.so | grep 'libwasmtime.*lib/monoscript/'
           staging/bin/ms --verify-strict --verbose tests/monosafe/proven.ms 2>&1 | grep 'Souffle:'
 
       # Ставим архив тем же install.sh, что и пользователи, с подставным сервером вместо GitHub,
@@ -98,11 +119,15 @@ jobs:
           # Прячем то, на что указывают зашитые при сборке пути, чтобы ms нашёл всё только в установке
           mv mono mono.hidden
           mv build/libm_std.so build/libm_std.so.hidden
-          MONOSCRIPT_BASE_URL=http://localhost:8000 MONOSCRIPT_VERSION=0.0.0 MONOSCRIPT_INSTALL="$RUNNER_TEMP/prefix" sh scripts/install.sh
+          mv build/libmonovm.so build/libmonovm.so.hidden
+          MONOSCRIPT_BASE_URL=http://localhost:8000 MONOSCRIPT_VERSION=0.0.0 MONOSCRIPT_INSTALL="$RUNNER_TEMP/prefix" sh scripts/install.sh | tee "$RUNNER_TEMP/install.log"
+          # У пользователя сломанные плагины это предупреждение, а в релизе ошибка
+          grep -q "Plugin self-test passed" "$RUNNER_TEMP/install.log"
           printf 'use\n|> mono.core.math\n\n[i32]main()\n|   echo("hello from release")\n|   return 0\n' > "$RUNNER_TEMP/hello.ms"
           "$RUNNER_TEMP/prefix/bin/ms" run "$RUNNER_TEMP/hello.ms" | grep -q "hello from release"
           mv mono.hidden mono
           mv build/libm_std.so.hidden build/libm_std.so
+          mv build/libmonovm.so.hidden build/libmonovm.so
 
       - uses: actions/upload-artifact@v4
         with:
@@ -241,6 +266,7 @@ jobs:
 
           Requires the Boehm GC library (`sudo apt install libgc1`, Fedora `gc`, Arch `gc`).
           `ms --compile` also needs `gcc` to link executables; `ms run` does not.
+          `ms plugin build` needs [Zig](https://ziglang.org/download/). `.wasm` plugins run only on Linux for now.
 
           Windows x64 (PowerShell):
           ```

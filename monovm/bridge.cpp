@@ -32,17 +32,15 @@ static const Loaded& findModule(wasm_engine_t* engine, const uint8_t* wasm, uint
     return loaded;
 }
 
-// Возвращает длину ответа, а сам ответ кладёт в *output.
-// Если не вышло, возвращает -1, текст кладёт в *error, а код в *code:
-//   больше нуля   его вернула функция автора плагина
-//   -1            сломался вызов: модуль упал, превысил лимит, не загрузился
-// Ответ и текст живут до следующего вызова в этом же потоке.
+// Возвращает 1, если вызов удался: тогда в buffer лежит ответ модуля, а в *text его текст, если он был.
+// Если не удался, возвращает 0 и кладёт причину в *error, а buffer не трогает.
+// memoryMiB: до скольких МиБ может вырасти память модуля, из monoscript.toml.
+// Текст и причина живут до следующего вызова в этом же потоке.
 extern "C" __attribute__((visibility("default")))
 int32_t ms_monovm_invoke(const uint8_t* wasm, uint64_t wasmSize, const char* function,
-                         const uint8_t* input, uint32_t inputSize,
-                         const uint8_t** output, const char** error, int32_t* code) noexcept {
+                         uint8_t* buffer, uint32_t size, const char** text, uint64_t* textSize,
+                         const char** error, uint32_t memoryMiB) noexcept {
     static thread_local VmResult result; // свой у каждого потока
-    *code = -1;
     try {
         static wasm_engine_t* engine = vmCreateEngine(); // создастся один раз, потоки тут не подерутся
 
@@ -50,24 +48,17 @@ int32_t ms_monovm_invoke(const uint8_t* wasm, uint64_t wasmSize, const char* fun
         if (loaded.module == nullptr) {
             result.error = "plugin was not loaded: " + loaded.error;
             *error = result.error.c_str();
-            return -1;
+            return 0;
         }
 
-        std::vector<uint8_t> bytes(input, input + inputSize);
-        result = vmCall(engine, loaded.module, bytes, function);
-        if (!result.ok) {
-            if (result.code > 0) {
-                *code = result.code;
-                result.error = "plugin returned error " + std::to_string(result.code);
-            }
-            *error = result.error.c_str();
-            return -1;
-        }
-        *output = result.bytes.data();
-        return int32_t(result.bytes.size()); // не больше WINDOW_SIZE, vmCall это проверил
+        result = vmCall(engine, loaded.module, buffer, size, function, int64_t(memoryMiB) * 1024 * 1024);
+        *text = result.text.data();
+        *textSize = result.text.size();
+        *error = result.error.c_str();
+        return result.ok;
     } catch (...) {
         // Исключение C++ не должно вылететь в программу на MONOSCRIPT: ловить его там некому.
         *error = "plugin call failed: not enough memory or threads";
-        return -1;
+        return 0;
     }
 }

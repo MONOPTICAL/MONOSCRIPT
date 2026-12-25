@@ -304,6 +304,7 @@ std::string TypeSymbolVisitor::instantiateGeneric(const std::shared_ptr<Function
     return instanceName;
 }
 #include "../../includes/ASTDebugger.hpp"
+#include "../../loader/headers/project.h"
 #include <string_view>
 #include <filesystem>
 #include <utility>
@@ -320,7 +321,17 @@ std::string moduleNameOf(const std::string& path) {
         std::replace(name.begin(), name.end(), '/', '.');
         return "mono." + name;
     }
+    // Модуль зависимости: utils.ms в пакете utils это utils, text.ms это utils.text
+    if (auto package = project::ownerOf(file); package && package->dependency && file.stem() != package->name)
+        return package->name + "." + file.stem().string();
     return file.stem().string();
+}
+
+// strings.f(i32) -> strings, utils.strings.f -> utils.strings
+static std::string namespaceOf(const std::string& function) {
+    const std::string name = function.substr(0, function.find('('));
+    const size_t dot = name.rfind('.');
+    return dot == std::string::npos ? name : name.substr(0, dot);
 }
 
 bool hasLabel(const std::shared_ptr<FunctionNode>& function, const std::string& label) {
@@ -418,6 +429,10 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
         }
         else if (auto function = std::dynamic_pointer_cast<FunctionNode>(statement); function && function->associated.empty()) {
             checkGenericParameters(function);
+            if (auto package = project::dependencyOfModule(module); package && module != mainModule && hasLabel(function, "@entry")) {
+                currentModuleName = module;
+                LogError("Package '" + package->name + "' is a dependency and cannot choose the entry point", function, "move @entry to a file that other packages do not import");
+            }
 
             ownFunctions[module].emplace(function->name, function);
 
@@ -500,9 +515,12 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
                 addImport(alias.empty() ? path[1] : alias, symbol->second);
             }
             else {
+                // Функции зависимости видны с именем пакета: utils.trim
+                const auto package = project::dependencyOfModule(path[0]);
+                const std::string prefix = package && package != project::dependencyOfModule(importer) ? package->name + "." : "";
                 for (const auto& [name, function] : source->second) {
                     if (!hasLabel(function, "@private"))
-                        addImport(name, function);
+                        addImport(prefix + name, function);
                 }
             }
         }
@@ -532,7 +550,7 @@ void TypeSymbolVisitor::collectDeclarations(ProgramNode &node)
     }
     for (const auto& [name, declared] : declaredFunctions)
         if (auto function = std::dynamic_pointer_cast<FunctionNode>(declared); function && function->typeParameters.empty()) {
-            const std::string space = name.substr(0, name.find('.'));
+            const std::string space = namespaceOf(name);
             contexts[0].currentNamespace = namespaceModules.count(space) ? space : "";
             qualifyFunction(function);
         }
@@ -555,7 +573,7 @@ void TypeSymbolVisitor::checkNamespaceVisible(const std::string& name, const std
 }
 
 void TypeSymbolVisitor::checkNotPrivate(const std::string& name, const std::shared_ptr<ASTNode>& node) {
-    auto owner = namespaceModules.find(name.substr(0, name.find('.')));
+    auto owner = namespaceModules.find(namespaceOf(name));
     auto declared = declaredFunctions.find(name);
     if (owner == namespaceModules.end() || declared == declaredFunctions.end()) return;
     auto function = std::dynamic_pointer_cast<FunctionNode>(declared->second);
@@ -895,6 +913,7 @@ static std::string leavesBlock(const std::shared_ptr<ASTNode>& node) {
     else if (std::dynamic_pointer_cast<ContinueNode>(node)) how = "continue";
     else if (auto call = std::dynamic_pointer_cast<CallNode>(node); call && call->callee == "panic") how = "panic";
     else if (auto block = std::dynamic_pointer_cast<BlockNode>(node)) {
+        if (block->unreachable) return "match";
         for (const auto& statement : block->statements)
             if (auto inner = leavesBlock(statement); !inner.empty()) return inner;
         return "";
@@ -905,6 +924,11 @@ static std::string leavesBlock(const std::shared_ptr<ASTNode>& node) {
     }
     // return под одну ОС не делает мёртвым код для другой
     return !how.empty() && ErrorEngine::getInstance().platformLine(node->line) ? "" : how;
+}
+
+static bool fromMatch(const std::shared_ptr<ASTNode>& node) {
+    auto block = std::dynamic_pointer_cast<BlockNode>(node);
+    return block && block->match;
 }
 
 void TypeSymbolVisitor::warnDeadCode(const BlockNode& block) {
@@ -921,11 +945,60 @@ void TypeSymbolVisitor::warnDeadCode(const BlockNode& block) {
         if (how == "panic" && std::dynamic_pointer_cast<ReturnNode>(statement) && statement == block.statements.back()) return;
         if (statement->line < 0 || !deadLines.insert(statement->line).second) return;
         ErrorEngine::getInstance().warn(statement->line, statement->column, how == "if"
-            ? "This code never runs: every branch of the if above leaves"
+            ? std::string("This code never runs: every branch of the ") + (fromMatch(exit) ? "match" : "if") + " above leaves"
             : "Code after " + how + " never runs",
             "remove it, or move it above line " + std::to_string(ErrorEngine::getInstance().displayLine(exit->line)));
         return;
     }
+}
+
+// Ветки match подходят к типу значения, не повторяются и разбирают все случаи
+void TypeSymbolVisitor::checkMatch(MatchInfo& match, const std::shared_ptr<ASTNode>& node) {
+    if (contexts.back().currentFunctionName.empty()) LogError("match outside of function", node);
+    match.subject->accept(*this);
+    const std::string type = match.subject->inferredType ? match.subject->inferredType->toString() : "";
+    match.type = type;
+    const bool isResult = type.starts_with("result<");
+    if (!isResult && !enumTypeNames().count(type))
+        LogError("match works on an enum or result<T>, got " + type, match.subject);
+    if (isResult != match.onResult)
+        LogError(isResult ? "The branches of a match on " + type + " are ok(name) and err(name)"
+                          : "ok and err branches need a result<T>, got " + type, match.arms.front().place);
+
+    if (isResult) {
+        for (const auto& arm : match.arms) {
+            const bool empty = arm.member == "ok" && type == "result<void>";
+            if (empty && !arm.binding.empty()) LogError("result<void> has no value: write ok()", arm.place);
+            if (!empty && arm.binding.empty())
+                LogError("Name the " + std::string(arm.member == "ok" ? "value" : "error") + ": " + arm.member + "(name), or "
+                    + arm.member + "(_) to ignore it on purpose", arm.place);
+        }
+        if (match.arms.size() == 1 && !match.hasElse)
+            LogError("match does not handle " + std::string(match.arms[0].member == "ok" ? "err" : "ok") + ": add the branch or else", node);
+        return;
+    }
+
+    // Имя члена -> число: у двух членов оно может быть общим, и тогда одна ветка закрывает оба
+    std::vector<std::pair<std::string, int64_t>> members;
+    auto declared = std::dynamic_pointer_cast<NamespaceNode>(registry.findNamespace(type));
+    if (auto body = declared ? std::dynamic_pointer_cast<BlockNode>(declared->body) : nullptr)
+        for (const auto& statement : body->statements)
+            if (auto member = std::dynamic_pointer_cast<VariableAssignNode>(statement))
+                if (auto number = std::dynamic_pointer_cast<NumberNode>(member->expression))
+                    members.emplace_back(member->name.substr(member->name.rfind('.') + 1), number->value); // после обхода имя уже полное: Color.Red
+    std::map<int64_t, std::string> handled;
+    for (const auto& arm : match.arms) {
+        auto member = std::find_if(members.begin(), members.end(), [&](const auto& m) { return m.first == arm.member; });
+        if (member == members.end()) LogError("Enum " + type + " has no member named " + arm.member, arm.place);
+        auto [first, added] = handled.emplace(member->second, arm.member);
+        if (!added) LogError(first->second == arm.member ? "Duplicate " + arm.member + " branch in match"
+            : "This branch never runs: " + arm.member + " has the same value as " + first->second, arm.place);
+    }
+    if (match.hasElse) return;
+    std::string missing;
+    for (const auto& [name, value] : members)
+        if (!handled.count(value)) missing += (missing.empty() ? "" : ", ") + type + "." + name;
+    if (!missing.empty()) LogError("match does not handle " + missing + ": add the branches or else", node);
 }
 
 void TypeSymbolVisitor::visit(BlockNode &node)
@@ -942,6 +1015,8 @@ void TypeSymbolVisitor::visit(BlockNode &node)
     struct Restore { std::shared_ptr<ASTNode>& slot; std::shared_ptr<ASTNode> value; ~Restore() { slot = value; } } restore{currentStatement, outerStatement};
     for (const auto& statement : node.statements) {
         if (statement && statement->line >= 0) currentStatement = statement;
+        // Перед цепочкой if, но после временной переменной: её тип уже известен
+        if (node.match && statement == node.statements.back()) checkMatch(*node.match, node.shared_from_this());
         statement->accept(*this);
 
         // Забытая проверка ошибки: write_text(...) без чтения результата молча теряет ошибку
@@ -954,6 +1029,7 @@ void TypeSymbolVisitor::visit(BlockNode &node)
         }
     }
     if (node.unsafeBlock) --contexts.back().unsafeDepth;
+    if (node.unreachable) contexts.back().returnedValue = true; // return в конце функции после полного match не нужен
     std::erase_if(node.statements, [](auto& s) { return std::dynamic_pointer_cast<StructNode>(s) != nullptr; });
 
 }
@@ -996,7 +1072,7 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
     bool isStrict = checkLabels("@strict");
 
     if (varType == "auto")
-        if(!isStrict || node.name == "_") // _ ^= f() ничего не заводит, это явный отказ от значения
+        if(!isStrict || node.fromMatch || node.name == "_") // _ ^= f() ничего не заводит, это явный отказ от значения
             isAuto = true;
         else
             LogError("auto is not allowed in strict mode", node.shared_from_this());
@@ -1110,7 +1186,13 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
         }
     }
 
-    checkPureAlias(node.expression);
+    // err(error) даёт только читать ok, code и error, как error в attempt: значения там нет, и поменять через неё нечего
+    if (node.bindsError) {
+        auto errorType = std::make_shared<GenericTypeNode>("result");
+        errorType->typeParameters.push_back(std::make_shared<SimpleTypeNode>("void"));
+        node.type = errorType;
+    }
+    else checkPureAlias(node.expression);
     if (!node.isConst) checkConstAlias(node.expression);
 
     // Добавляем переменную в реестр
@@ -1142,7 +1224,7 @@ void TypeSymbolVisitor::visit(VariableAssignNode &node)
     analysis.tableRef(node, varNode, node.type);
     contexts.back().variables[node.name] = varNode;
     if (contexts.size() == 1) analysis.global(varNode);
-    if (contexts.size() > 1 && !contexts.back().isStruct && storedType.starts_with("result<") && node.name != "_" && node.name[0] != '$')
+    if (contexts.size() > 1 && !contexts.back().isStruct && storedType.starts_with("result<") && node.name != "_" && node.name[0] != '$' && !node.bindsError)
         localResults.emplace_back(varNode, node.shared_from_this());
 }
 
@@ -1993,10 +2075,14 @@ void TypeSymbolVisitor::visit(CallNode& node) {
     if (!func->body && (func->name == "ms_bytes_append" || func->name == "ms_bytes_resize" ||
         func->name == "ms_bytes_append_uint" || func->name == "ms_bytes_write_uint"))
         trackMutation(node, node.arguments.front());
+    const bool pluginChanges = !func->pluginPath.empty() && pluginChangesArguments(*func);
+    if (pluginChanges)
+        for (size_t i = 0; i < node.arguments.size(); ++i)
+            if (func->parameters[i].first->toString().starts_with("array<")) trackMutation(node, node.arguments[i]);
     analysis.call(node, func.get(), node.arguments);
     checkCallArguments(node.arguments, func->parameters, 0, "Function " + node.callee);
-    // Встроенные функции рантайма аргументы не меняют, кроме записи в байты. Плагин получает копию
-    const bool changes = !func->body && (func->name == "ms_bytes_append" || func->name == "ms_bytes_resize" ||
+    // Встроенные функции рантайма аргументы не меняют, кроме записи в байты. Плагин меняет только массивы
+    const bool changes = pluginChanges || !func->body && (func->name == "ms_bytes_append" || func->name == "ms_bytes_resize" ||
         func->name == "ms_bytes_append_uint" || func->name == "ms_bytes_write_uint");
     if (!hasLabel(func, "@pure") && (func->body || changes)) checkConstArguments(node.arguments, node.callee);
 

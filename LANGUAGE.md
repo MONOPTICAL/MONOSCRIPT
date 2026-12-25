@@ -9,7 +9,7 @@ Write a single `.ms` file, check it with `ms` and run it through the JIT or comp
 | Expressions | [Operators](#operators) · [Pipes](#pipes) · [Control flow](#control-structures) · [Multiline strings](#multi-line-strings) |
 | Functions | [Functions](#functions) · [Generics](#generic-functions) · [Function parameters](#passing-functions) · [Lambdas](#lambdas) · [Overloads](#overloading) |
 | Checks | [Contracts](#function-contracts) · [MONOSAFE](#optional-monosafe-analysis) · [Labels](#labels) · [Effects](#effects) · [Tests](#testing) |
-| Data modeling | [Structs](#structs) · [Optional fields](#late-fields-and-option) · [Enums](#enums) · [Modules](#modules) |
+| Data modeling | [Structs](#structs) · [Optional fields](#late-fields-and-option) · [Enums](#enums) · [Match](#match) · [Modules](#modules) |
 | Execution | [Errors and panics](#errors-without-crashes) · [Tasks](#tasks) · [C FFI](#c-ffi) · [Plugins](#plugins) |
 | Library | [Module index](#standard-library-modules) · [Standard streams](#standard-streams) · [Arguments](#command-line-arguments) · [Files](#files) · [Networking](#networking) · [JSON](#json) |
 
@@ -317,6 +317,7 @@ Code can be nested up to 256 levels (brackets, blocks and types together), and o
 ### Control structures
 
 - `if`, `else if`, `else`
+- [`match`](#match) on an enum or a `result<T>`
 - `for i in range(n)` visits 0 through `n - 1`. `range(a, b)` excludes `b`.
 - `for x in array` visits elements, `for key in map` visits keys in insertion order and `for c in text` visits bytes. A [channel loop](#tasks) waits for values until the channel closes and drains.
 - `while ...`
@@ -398,7 +399,7 @@ use mono.core.fs
 - **Standard library.** The compiler trusts declarations under the installed `mono.*` standard library. For example, `time.current` contributes `time.read`.
 - **User externs.** The compiler adds `ffi`, any declared effects and known effects of recognized symbols. It also adds `unknown` unless the declaration promises `@pure`. The surrounding `unsafe` block adds `mem.unsafe`.
 - **D runtime.** A function in `mono.toml` with no `pure = true` flag and no entry in [Effects.cpp](src/visitors/Effects.cpp) contributes `unknown`.
-- **[Plugins](#plugins).** Calls contribute no inferred effects. They can return errors.
+- **[Plugins](#plugins).** A call with an array contributes `state.mutate`. Other calls contribute no effects.
 
 Trust covers effects only. It does not make the standard library proven.
 
@@ -607,7 +608,7 @@ Use `r?->i64` for a cast after unwrapping. A nested result can be unwrapped with
 
 Reading `r.value` from an error raises a runtime panic with the original message. It exits with code 101 if no panic handler catches it. The compiler rejects unused results, including a local binding such as `r ^= save()` if no later expression reads `r`. Write `_ ^= save()` to ignore one on purpose. Use `result<void>` and `return ok()` when there is no value. A native function in D returns the same layout with `resultOk`, `resultErr`, `resultVoidOk` and `resultVoidErr` from `mono/std/core/abi.d`.
 
-Local handling also works in ordinary functions such as `[i32]main()`.
+[`match`](#match) handles both outcomes and binds the value or the error. Local handling also works in ordinary functions such as `[i32]main()`.
 
 ```ms
 use
@@ -740,17 +741,26 @@ For example, on Linux, `qsort` can call a MONOSCRIPT comparison function.
 
 ### Plugins
 
-A library name ending in `.wasm` selects MonoVM. The guest runs with separate memory and restricted imports. Its calls need no `unsafe` block and contribute no inferred effects. They can still fail.
+A library name ending in `.wasm` selects MonoVM. The guest runs with separate memory and restricted imports. Its calls need no `unsafe` block. They can still fail.
 
-Save the declaration as `math.ms`. Generate the header with `ms plugin build math.ms` and follow the [C implementation](monovm/README.md#implement-the-function) to build `math.wasm`. The builder uses [Zig](https://ziglang.org/download/) from `PATH` or the `ZIG` environment variable.
+The declaration repeats the C signatures: the same function names, the same parameters in the same order, the same return type wrapped in `result<T>`. The name of the block is only a namespace. The library itself needs no changes and no special header.
+
+```c
+// math.c
+int sum(const unsigned char* data, int size) {
+    int total = 0;
+    for (int i = 0; i < size; i++) total += data[i];
+    return total;
+}
+```
 
 ```ms
 // math.ms
 [extern]math("math.wasm")
-|   [result<i32>]sum(array<u8>: data)
+|   [result<i32>]sum(array<u8>: data, i32: size)
 ```
 
-Place `main.ms` in the same directory and run `ms run main.ms`. Both the JIT and native compiler embed the module bytes.
+Build `math.wasm` with `ms plugin build math.ms math.c`. The builder uses [Zig](https://ziglang.org/download/) from `PATH` or the `ZIG` environment variable. Place `main.ms` in the same directory and run `ms run main.ms`. Both the JIT and native compiler embed the module bytes.
 
 ```ms
 // main.ms
@@ -758,14 +768,17 @@ use math
 
 [i32]main()
 |   array<u8> data = [97, 98, 99]
-|   total ^= math.sum(data)? else: eecho(error.error); return 1
+|   total ^= math.sum(data, len(data))? else: eecho(error.error); return 1
 |   echo("sum " + total)
 |   return 0
 ```
 
-- **Parameters** can be fixed-width integers from 8 through 64 bits, `float`, `f64`, `string` and `array<u8>`. All of them together must fit in 64 KiB, and so must the answer.
-- **The return type** is always `result<T>` with a number, `string`, `array<u8>` or `void`. `code` is the positive number the C function returned, or `-1` if the plugin traps or exceeds a resource limit.
-- **Every call starts with fresh memory.** A plugin keeps nothing between calls.
+- **Parameters** can be integers from 8 through 64 bits, `float`, `f64`, `string` and arrays of these numbers. An array becomes a plain pointer. If the function needs a length, pass it yourself.
+- **Arrays are copied in and back.** After a successful call the array holds what the function left in it. After a failed call it is unchanged. The array cannot grow.
+- **The return type** is `result<T>` with a number, `string` or `void`. A C function cannot return an array, because the length of a bare pointer is unknown. Pass an array for it to fill.
+- **Errors** mean the plugin crashed, exceeded a limit or returned `NULL` instead of a string. `code` is then `-1`. A status such as `return 1` is an ordinary value, and your program checks it.
+- **Purity.** A plugin without array parameters is `@pure`. With an array it contributes `state.mutate`, so it cannot take a constant array.
+- **Every call starts with fresh memory.** A plugin keeps nothing between calls, so there is nothing to free.
 - **Host services** are restricted. The wrapper discards supported standard output calls. A module with unresolved host imports fails to load.
 
 Validate guest output before using it. Running plugins currently requires Linux and an [ms build with Wasmtime](monovm/README.md#requirements).
@@ -936,6 +949,37 @@ Namespaces can contain enums, structs and functions. Declare enum members with d
 
 Inside the namespace the short name wins over a global enum with the same name.
 
+### Match
+
+`match` picks a branch by the member of an enum or by the outcome of a `result<T>`. The compiler rejects a `match` that misses a case and names what is missing.
+
+```ms
+use mono.core.parse
+
+[enum]Status
+|   Running
+|   Stopped
+|   Failed
+
+[string]describe(Status: status)
+|   match status
+|   |   Status.Running: return "running"
+|   |   Status.Stopped: return "stopped"
+|   |   Status.Failed:  return "failed"
+
+[void]show(string: text)
+|   match parse.int32(text)
+|   |   ok(value): echo("" + value)
+|   |   err(error): eecho(error.error)
+```
+
+A branch takes one simple statement after `:` or an indented block without `:`, like `if`. The value is evaluated once. When every branch returns, the function needs no `return` after the `match`.
+
+- **Enums.** A branch names one member. A final `else` covers the rest. Without `else` every member needs a branch, so a new member shows up as an error in each such `match`. An explicit cast such as `7->Status` can produce a number that is not a member. It goes to `else`, and without `else` it panics.
+- **Results.** The branches are `ok(name)` and `err(name)` in any order, or one of them and `else`. `name` is visible only in its branch. The error is a read-only `result<void>` with `.code` and `.error`. Write `ok(_)` or `err(_)` to ignore it on purpose, and `ok()` for `result<void>`.
+
+`match` is a statement and does not produce a value. It does not accept numbers or strings. The word is not reserved: functions and variables can still be named `match`.
+
 ## Programs and modules
 
 ### Command-line arguments
@@ -976,9 +1020,78 @@ Each file must import the module that provides a namespace before naming it. If 
 
 Values received from another file retain their public fields and methods. Private functions and members remain local to the declaring module. Visibility rules do not restrict native access or prevent another file from declaring its own `[extern]` block.
 
-Top-level structs and enums share a program-wide scope. Two modules cannot both declare a top-level `Item`. Use namespaces to distinguish `a.Item`, `b.Item` and a top-level `Item`.
+Top-level structs and enums of one package share a program-wide scope. Two modules cannot both declare a top-level `Item`. Use namespaces to distinguish `a.Item`, `b.Item` and a top-level `Item`.
 
 For a short struct name, the compiler checks the current namespace first, then the top level, then a unique match in other namespaces. If the last step finds several matches, specify the full name.
+
+### Projects
+
+A project is a folder with `monoscript.toml`. Single files still work without one.
+
+| Command | Action |
+| --- | --- |
+| `ms new NAME` | Create a project in a new folder |
+| `ms init` | Make a project of the current folder. Existing files are kept |
+| `ms run [-- ARGS]` | Run the entry file. Arguments after `--` go to the program |
+| `ms build` | Write a native executable to `build/` |
+| `ms test` | Run every file with `@test` functions in the module folders and `tests/` |
+| `ms check` | Check the entry file and everything it imports. In a library, check its main module |
+| `ms clean` | Delete `build/`, but only if `ms build` created it |
+
+The commands also work from a subfolder of the project. Compiler flags follow the command, as in `ms build --offOptimization`.
+
+```toml
+[package]
+name = "myapp"
+version = "0.1.0"
+
+[build]
+entry = "src/main.ms"      # default
+output = "myapp"           # default: the package name
+paths = ["src"]            # default: folders where use looks for modules
+
+[dependencies]
+utils = { path = "../utils", effects = ["fs.read"] }
+```
+
+`use config` looks next to the importing file and in every folder from `paths`, so a file in `tests/` can import a module from `src/`. Finding the same module in two places is an error.
+
+#### Dependencies
+
+A dependency is another project on disk. The key must match its package name. `use utils` imports `utils.ms` from its module folders and `use utils.text` imports `text.ms`.
+
+```ms
+use utils
+
+[i32]main()
+|   utils.Item item = utils.make(21)
+|   echo(item.name)
+|   return 0
+```
+
+Every top-level name of a dependency carries the package name: `utils.Item`, `utils.make`, `utils.LIMIT`. Both packages can declare `Item` without a conflict. Inside its own package the name stays short. Importing a function by name, as in `use utils -> make`, makes the short name available. A top-level namespace is written `utils.json.parse`, unless it has the same name as the package.
+
+`effects` lists what the dependency may do, with the names from [Effects](#effects) and groups such as `fs.*`. Without the list it may do nothing outside the program. The compiler checks every function in the imported modules and every global initializer, and rejects the build with E0423 when an effect is not allowed. `state.read` and `state.mutate` never need permission. C code needs `ffi`, `mem.unsafe` and usually `unknown`, which allows anything. A callback passed from your code counts as your effect. A package cannot give its own dependencies more than it was given.
+
+The list has no paths: `fs.read` allows reading any file.
+
+#### Plugin memory
+
+A [plugin](#plugins) may use 16 MiB in one call. `[plugins]` changes the limit. All numbers are whole MiB from 1 to 4096.
+
+```toml
+[plugins]
+memory = 32                # every plugin of this package
+max_memory = 256           # cap for all plugins of the program, dependencies included
+
+[plugins.limits]
+image = 128                # one plugin: image.wasm
+utils.parser = 64          # parser.wasm of the package utils
+```
+
+A dependency keeps the limits from its own manifest, so there is nothing to repeat. An entry such as `utils.parser` replaces them, and the manifest closest to the program wins. `max_memory` counts only in the project you build and lowers anything above it.
+
+`ms build`, `ms --compile` and `--verify` warn about every plugin with more than 64 MiB and name the manifest that set the limit. The limit is stored in the executable.
 
 ### Testing
 

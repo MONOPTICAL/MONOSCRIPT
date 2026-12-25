@@ -90,7 +90,7 @@ Diagnostic ErrorEngine::locate(const std::string& file, const std::vector<Token>
     size_t position = 0;
     for (const auto& token : lineTokens) {
         // Кусок многострочной строки в файле записан с \\ впереди: подчёркиваем вместе с ним
-        const std::string needle = token.type == TokenType::LineString ? "\\\\" + token.value : token.value;
+        const std::string needle = token.type == TokenType::LineString ? "\\\\" + token.value : token.source.empty() ? token.value : token.source;
         const size_t found = text.find(needle, position);
         if (found == std::string::npos) break;
         starts.push_back(static_cast<int>(found));

@@ -108,6 +108,9 @@ bool opensBlock(const std::string& line) {
     if (code.rfind("[", 0) == 0) return true;
     for (const char* word : {"if", "else", "while", "for", "attempt", "finally"})
         if (startsWithWord(code, word)) return code.find(':') == std::string::npos;
+    // match это и обычное имя: match = 1, match + 1 и match(x) блок не открывают
+    static const std::regex MATCH("^match\\s+(?!(?:and|or|is|in)\\b)[A-Za-z_]");
+    if (std::regex_search(code, MATCH) && !std::regex_search(code, ASSIGNMENT)) return code.find(':') == std::string::npos;
     return false;
 }
 

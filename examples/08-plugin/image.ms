@@ -1,5 +1,5 @@
-// Что умеет плагин. По этому объявлению ms plugin build пишет обёртку на C
+// Что умеет плагин. Сигнатуры те же, что в image.c
 [extern]image("image.wasm")
-|   [result<array<u8>>]blur(array<u8>: pixels, i32: width)
-|   [result<array<u8>>]invert(array<u8>: pixels)
-|   [result<void>]attack(i32: how)
+|   [result<i32>]blur(array<u8>: pixels, i32: width, i32: height)
+|   [result<void>]invert(array<u8>: pixels, i32: count)
+|   [result<i32>]attack(i32: how)

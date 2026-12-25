@@ -108,6 +108,7 @@ static const std::vector<std::vector<std::string>> TIPS = {
     {"has(m, k) checks a map key. Reading a missing key stops the program."},
     {"for k in m walks map keys in insertion order."},
     {"A function that can fail returns result<T>. Check it with ?r, then read r.value or r.error."},
+    {"match on an enum or a result must handle every case.", "Add else: to cover the rest."},
     {"Pass a function by name: filter(items, isValid). Inside, call it like any function."},
     {"push(a, x) and pop(a) grow and shrink an array. Changing it inside for x in a stops the program."},
     {"[T]first<T>(array<T>: a) is a generic function. The type comes from the arguments."},

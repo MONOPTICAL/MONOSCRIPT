@@ -74,6 +74,7 @@ public:
     void print(const Diagnostic& diagnostic);
     void note(const std::string& message, int line = -1, int column = -1);
     std::string location(int line) const;
+    std::string fileOf(int line) const { return files && line >= 0 && line < static_cast<int>(files->size()) ? (*files)[line] : ""; }
     // Место токена tokenIndex в строке lineTokens файла file: настоящая строка, колонка и ширина
     Diagnostic locate(const std::string& file, const std::vector<Token>& lineTokens, int tokenIndex) const;
 

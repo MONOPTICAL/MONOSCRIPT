@@ -93,6 +93,11 @@ private:
     std::shared_ptr<BlockNode> parseBlock(int);
     std::shared_ptr<ASTNode> parseAssignment(bool);
     std::shared_ptr<ASTNode> parseIf();
+    // Тело ветки if и match: один оператор после : или блок с отступом. Встаёт на следующую неразобранную строку.
+    // elseFollows: можно ли продолжить строку через else, и нашёлся ли он
+    std::shared_ptr<BlockNode> parseBranchBody(int indent, const std::string& kind, bool* elseFollows = nullptr);
+    bool isMatchStatement(); // match это обычное имя, оператором его делает форма строки
+    std::shared_ptr<ASTNode> parseMatch();
     std::shared_ptr<ASTNode> parseAttempt();
     std::shared_ptr<BlockNode> parseInlineHandler();
     std::shared_ptr<ASTNode> parseFor();

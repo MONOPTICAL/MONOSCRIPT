@@ -196,10 +196,11 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
             fn->foreignLibrary = foreignLibrary;
             fn->foreignSymbol = functionName;
             if (isPluginLibrary(foreignLibrary)) {
-                if (annotated) throwError("A plugin has no effects: it runs in a sandbox without access to files, network or memory of the program");
+                if (annotated) throwError("A plugin takes no effect labels: it runs in a sandbox without access to files, network or memory of the program");
                 // Память у плагина каждый раз новая, снаружи он ничего не видит: одинаковый вход всегда даёт
-                // одинаковый ответ. Тут @pure не обещание автора, как у C, а свойство песочницы
-                if (labels.empty()) fn->labels.push_back("@pure");
+                // одинаковый ответ. Тут @pure не обещание автора, как у C, а свойство песочницы.
+                // Но массив из аргумента плагин может поменять
+                if (labels.empty() && !pluginChangesArguments(*fn)) fn->labels.push_back("@pure");
                 fn->pluginPath = (std::filesystem::path(sourcePath).parent_path() / foreignLibrary).string();
             }
             fn->line = line; fn->column = token;
@@ -289,6 +290,8 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
     return nullptr; // Если ничего не найдено, возвращаем nullptr
 }
 
+static void castsTo(const std::string& type) { enumCasts().insert(type.substr(type.rfind('.') + 1)); }
+
 std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
 {
     consume(TokenType::Arrow, "Expected '->' after expression"); // Проверяем наличие стрелки после выражения
@@ -297,6 +300,7 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
     if (check(TokenType::Identifier) && typeSubstitution.count(current().value))
     {
         expression->implicitCastTo = parseTomlType(typeSubstitution.at(current().value));
+        castsTo(typeSubstitution.at(current().value));
         advance();
         return expression;
     }
@@ -305,6 +309,7 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
         && lines[lineIndex][tokenIndex + 2].type == TokenType::Identifier)
     {
         const std::string typeName = current().value + "." + lines[lineIndex][tokenIndex + 2].value;
+        castsTo(typeName);
         typeMentions.push_back({current().value, lineIndex, tokenIndex});
         expression->implicitCastTo = std::make_shared<SimpleTypeNode>(typeName);
         expression->implicitCastTo->line = lineIndex; expression->implicitCastTo->column = tokenIndex;
@@ -314,6 +319,7 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
     // n->Kind внутри [namespace]json это n->json.Kind
     if (check(TokenType::Identifier) && !namespaceName.empty() && enumTypeNames().count(namespaceName + "." + current().value))
     {
+        castsTo(current().value);
         expression->implicitCastTo = std::make_shared<SimpleTypeNode>(namespaceName + "." + current().value);
         expression->implicitCastTo->line = lineIndex; expression->implicitCastTo->column = tokenIndex;
         advance();
@@ -322,6 +328,7 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
     // n->Color: каст в enum, объявленный выше
     if (check(TokenType::Identifier) && enumTypeNames().count(current().value))
     {
+        castsTo(current().value);
         expression->implicitCastTo = std::make_shared<SimpleTypeNode>(current().value);
         expression->implicitCastTo->line = lineIndex; expression->implicitCastTo->column = tokenIndex;
         advance();
@@ -349,6 +356,191 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
     return nullptr; // Если ничего не найдено, возвращаем nullptr
 }
 
+std::shared_ptr<BlockNode> Parser::parseBranchBody(int indent, const std::string& kind, bool* elseFollows)
+{
+    if (match(TokenType::Colon)) {
+        if (isEndOfLine()) throwError("Expected a statement after ':'");
+        if (check(TokenType::LeftBracket) || (check(TokenType::Keyword) &&
+            current().value != "return" && current().value != "break" &&
+            current().value != "continue" && current().value != "unset" && current().value != "const" && current().value != "final" &&
+            !(current().value == "panic" && peek().type == TokenType::LeftParen)))
+            throwError("Inline " + kind + " requires a single simple statement");
+        auto body = std::make_shared<BlockNode>();
+        body->line = lineIndex; body->column = tokenIndex;
+        const int bodyLine = lineIndex;
+        body->statements.push_back(parseStatement());
+        if (elseFollows && lineIndex == bodyLine && !isEndOfLine() && check(TokenType::Keyword) && current().value == "else") {
+            *elseFollows = true; // else разберёт вызывающий, строка ещё не закончена
+            return body;
+        }
+        if (lineIndex != bodyLine || !isEndOfLine())
+            throwError("Inline " + kind + " requires a single simple statement");
+        nextLine();
+        return body;
+    }
+    if (!isEndOfLine()) throwError(kind == "if/else" ? "Expected ':' or end of line after condition" : "Expected ':' or end of line after the pattern");
+    nextLine();
+    if (isEndOfFile() || getIndentLevel(lines[lineIndex]) != indent + 1)
+        throwError("Expected indentation after " + kind);
+    return parseBlock(indent + 1);
+}
+
+bool Parser::isMatchStatement()
+{
+    if (!check(TokenType::Identifier) || current().value != "match") return false;
+    const auto& row = lines[lineIndex];
+    if (tokenIndex + 1 >= static_cast<int>(row.size())) return false;
+    // match = 1, match ^= f(): присваивание. match x = f(): переменная типа match
+    int depth = 0;
+    for (const auto& token : row) {
+        if (token.type == TokenType::LeftParen || token.type == TokenType::LeftBracket || token.type == TokenType::LeftBrace) ++depth;
+        if (token.type == TokenType::RightParen || token.type == TokenType::RightBracket || token.type == TokenType::RightBrace) --depth;
+        if (token.type == TokenType::Operator && (token.value == "=" || token.value == "^=" || isCompoundAssignment(token.value))) return false;
+    }
+    if (depth != 0) return false; // match([i32](i32: x) и тело лямбды на следующей строке
+    if (lineIndex + 1 < static_cast<int>(lines.size())) {
+        const auto& next = lines[lineIndex + 1];
+        const size_t indent = getIndentLevel(next);
+        if (static_cast<int>(indent) > getIndentLevel(row))
+            return indent >= next.size() || (next[indent].type != TokenType::PipeArrow && next[indent].type != TokenType::LineString);
+    }
+    // Веток нет. match f(x) ничем другим быть не может, пусть ошибка скажет про ветки
+    return peek().type == TokenType::Identifier && tokenIndex + 2 < static_cast<int>(row.size());
+}
+
+std::shared_ptr<ASTNode> Parser::parseMatch()
+{
+    /*
+    match status                    match parse.int32(text)
+    |   Status.Running: ...         |   ok(value): ...
+    |   else: ...                   |   err(error): ...
+    Получается if status == Status.Running ... else ..., а для result: if r.ok, value ^= r.value ... else error ^= r
+    */
+    const int line = lineIndex, column = tokenIndex;
+    const int indent = getIndentLevel(lines[lineIndex]);
+    auto at = [](auto node, int line, int column) { node->line = line; node->column = column; return node; };
+    advance(); // match
+
+    auto info = std::make_shared<MatchInfo>();
+    auto block = at(std::make_shared<BlockNode>(), line, column);
+    block->match = info;
+
+    // Значение вычисляется один раз. Переменной временная копия не нужна: все сравнения идут до тела ветки
+    const int subjectColumn = tokenIndex;
+    auto subject = parseExpression();
+    if (!isEndOfLine()) throwError("Unexpected '" + current().value + "' after the end of the statement");
+    // Пробел, чтобы не совпасть с именем из программы
+    std::string name = "match " + std::to_string(line) + " " + std::to_string(column);
+    if (auto variable = std::dynamic_pointer_cast<IdentifierNode>(subject); variable && !variable->implicitCastTo) name = variable->name;
+    else {
+        auto value = at(std::make_shared<VariableAssignNode>(name, false, std::make_shared<SimpleTypeNode>("auto"), subject), line, column);
+        value->fromMatch = true;
+        block->statements.push_back(value);
+    }
+    auto read = [&] { return at(std::make_shared<IdentifierNode>(name), line, subjectColumn); };
+    auto field = [&](const std::string& member) {
+        auto root = at(std::make_shared<AccessExpression>(member, read()), line, subjectColumn);
+        root->baseName = name; root->notation = ".";
+        auto next = at(std::make_shared<AccessExpression>("", at(std::make_shared<IdentifierNode>(member), line, subjectColumn)), line, subjectColumn);
+        next->baseName = member;
+        root->nextAccess = next;
+        return root;
+    };
+    info->subject = read();
+
+    nextLine();
+    if (isEndOfFile() || getIndentLevel(lines[lineIndex]) != indent + 1) throwError("Expected indented match branches");
+
+    std::vector<std::shared_ptr<IfNode>> branches;
+    std::shared_ptr<BlockNode> elseBody;
+    while (!isEndOfFile() && getIndentLevel(lines[lineIndex]) > indent) {
+        if (getIndentLevel(lines[lineIndex]) != indent + 1) throwError("Unexpected indentation");
+        tokenIndex = indent + 1;
+        if (isEndOfLine()) { nextLine(); continue; }
+        const int armLine = lineIndex, armColumn = tokenIndex;
+        if (elseBody) throwError("else must be the last branch of a match");
+        if (current().value == "else") {
+            if (branches.empty()) throwError("match needs at least one branch before else");
+            advance();
+            elseBody = parseBranchBody(indent + 1, "match branch");
+            info->hasElse = true;
+            continue;
+        }
+
+        grow("Too many match branches, the limit is 1000"); // каждая ветка это if внутри else
+        MatchInfo::Arm arm;
+        std::shared_ptr<ASTNode> condition;
+        std::vector<std::shared_ptr<ASTNode>> bindings;
+        const bool onResult = (current().value == "ok" || current().value == "err") && peek().type == TokenType::LeftParen;
+        if (!branches.empty() && onResult != info->onResult)
+            throwError("One match cannot mix ok/err with enum members");
+        info->onResult = onResult;
+        if (onResult) {
+            arm.member = current().value;
+            for (const auto& other : info->arms)
+                if (other.member == arm.member) throwError("Duplicate " + arm.member + " branch in match");
+            advance(); advance();
+            const int nameColumn = tokenIndex;
+            if (!check(TokenType::RightParen)) {
+                arm.binding = current().value;
+                consume(TokenType::Identifier, "Expected a name in " + arm.member + "(name)");
+            }
+            consume(TokenType::RightParen, "Expected ')' after the name in " + arm.member + "(name)");
+            condition = field("ok");
+            if (arm.member == "err") condition = at(std::make_shared<UnaryOpNode>("!", condition), armLine, armColumn);
+            if (!arm.binding.empty() && arm.binding != "_") {
+                const bool error = arm.member == "err";
+                std::shared_ptr<ASTNode> source = read();
+                if (!error) source = field("value");
+                auto binding = at(std::make_shared<VariableAssignNode>(arm.binding, error, std::make_shared<SimpleTypeNode>("auto"), source), armLine, nameColumn);
+                binding->fromMatch = true;
+                binding->bindsError = error;
+                bindings.push_back(binding);
+            }
+        } else {
+            // Только путь Color.Red: вызов или число здесь были бы сравнением, а не вариантом
+            int last = tokenIndex;
+            const auto& row = lines[lineIndex];
+            auto is = [&](int i, TokenType type) { return i < static_cast<int>(row.size()) && row[i].type == type; };
+            while (is(last, TokenType::Identifier) && is(last + 1, TokenType::Dot)) last += 2;
+            if (last == tokenIndex || !is(last, TokenType::Identifier) || (last + 1 < static_cast<int>(row.size()) && !is(last + 1, TokenType::Colon)))
+                throwError("Expected a match branch: an enum member like Color.Red, ok(name), err(name) or else");
+            arm.member = row[last].value;
+            auto pattern = parseMemberExpression();
+            condition = at(std::make_shared<BinaryOpNode>(read(), "==", pattern), armLine, armColumn);
+        }
+        arm.place = at(std::make_shared<IdentifierNode>(arm.member), armLine, armColumn);
+        info->arms.push_back(arm);
+        auto body = parseBranchBody(indent + 1, "match branch");
+        body->statements.insert(body->statements.begin(), bindings.begin(), bindings.end());
+        branches.push_back(at(std::make_shared<IfNode>(condition, body), armLine, armColumn));
+    }
+    --lineIndex; // как у if: следующую строку разбирает вызывающий
+    tokenIndex = static_cast<int>(lines[lineIndex].size());
+    if (branches.empty()) throwError("match has no branches");
+
+    std::shared_ptr<ASTNode> rest = elseBody;
+    if (info->onResult && branches.size() == 2) {
+        if (elseBody) throwError("else never runs: ok and err already cover a result");
+        rest = branches.back()->thenBlock;
+        branches.pop_back();
+    } else if (!info->onResult && !elseBody) {
+        // 7->Color компилятор пропускает, поэтому и у полного match может не найтись ветки
+        auto text = std::make_shared<StringNode>("match: the value is not a member of its enum");
+        auto fail = at(std::make_shared<CallNode>("panic", std::vector<std::shared_ptr<ASTNode>>{at(text, line, column)}), line, column);
+        auto missing = at(std::make_shared<BlockNode>(), line, column);
+        missing->statements.push_back(fail);
+        missing->unreachable = info;
+        rest = missing;
+    }
+    for (auto branch = branches.rbegin(); branch != branches.rend(); ++branch) {
+        (*branch)->elseBlock = rest;
+        rest = *branch;
+    }
+    block->statements.push_back(rest);
+    return block;
+}
+
 std::shared_ptr<ASTNode> Parser::parseIf()
 {
     int line = lineIndex; int token = tokenIndex; // Запоминаем строку и токен
@@ -357,33 +549,7 @@ std::shared_ptr<ASTNode> Parser::parseIf()
     consume(TokenType::Keyword, "Expected 'if' keyword");
     auto condition = parseExpression();
     bool elseOnSameLine = false; // if a: x else: y
-    auto branchBody = [&]() -> std::shared_ptr<BlockNode> {
-        if (match(TokenType::Colon)) {
-            if (isEndOfLine()) throwError("Expected a statement after ':'");
-            if (check(TokenType::LeftBracket) || (check(TokenType::Keyword) &&
-                current().value != "return" && current().value != "break" &&
-                current().value != "continue" && current().value != "unset" && current().value != "const" && current().value != "final" &&
-                !(current().value == "panic" && peek().type == TokenType::LeftParen)))
-                throwError("Inline if/else requires a single simple statement");
-            auto body = std::make_shared<BlockNode>();
-            body->line = lineIndex; body->column = tokenIndex;
-            const int bodyLine = lineIndex;
-            body->statements.push_back(parseStatement());
-            if (lineIndex == bodyLine && !isEndOfLine() && check(TokenType::Keyword) && current().value == "else") {
-                elseOnSameLine = true; // else разберёт вызывающий, строка ещё не закончена
-                return body;
-            }
-            if (lineIndex != bodyLine || !isEndOfLine())
-                throwError("Inline if/else requires a single simple statement");
-            nextLine();
-            return body;
-        }
-        if (!isEndOfLine()) throwError("Expected ':' or end of line after condition");
-        nextLine();
-        if (isEndOfFile() || getIndentLevel(lines[lineIndex]) != indent + 1)
-            throwError("Expected indentation after if/else");
-        return parseBlock(indent + 1);
-    };
+    auto branchBody = [&] { return parseBranchBody(indent, "if/else", &elseOnSameLine); };
     auto thenBlock = branchBody();
     std::shared_ptr<ASTNode> elseBlock;
     if (elseOnSameLine) {

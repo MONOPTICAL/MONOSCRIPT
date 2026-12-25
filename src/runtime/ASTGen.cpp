@@ -1,3 +1,4 @@
+#include "../loader/headers/project.h"
 #include "headers/ASTVisitors.h"
 #include "headers/CodeGenHandlers.h"
 #include "../CLI/headers/ui.h"
@@ -129,6 +130,7 @@ static void finishTestStart(CodeGenContext& context, ProgramNode& node, llvm::Ba
     for (auto& n : node.body) {
         if (!isTest(n)) continue;
         auto& test = static_cast<FunctionNode&>(*n);
+        if (test.library && project::current()) continue; // ms test запускает каждый файл проекта сам
         llvm::Function* function = context.TheModule->getFunction(test.name);
         llvm::Value* returned = B.CreateCall(function, {context.PanicContext});
         

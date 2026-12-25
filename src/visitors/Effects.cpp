@@ -1,5 +1,7 @@
+#include "../CLI/headers/plugin.h"
 #include "headers/Effects.h"
 #include "../errors/headers/ErrorEngine.h"
+#include "../loader/headers/project.h"
 #include <fstream>
 #include <algorithm>
 #include <deque>
@@ -40,7 +42,8 @@ Set primitive(const FunctionNode& f) {
         {"ms_bytes_write_uint",{"state.mutate"}}, {"ms_bytes_append_uint",{"state.mutate"}},
         {"ms_bytes_zeroed",{}}, {"ms_bytes_slice",{}}, {"ms_bytes_to_string",{}}, {"gc_collect",{}}
     };
-    if (!f.pluginPath.empty()) return {}; // MonoVM ничего плагину не даёт, делать наружу ему нечего
+    // MonoVM ничего плагину не даёт. Всё, что он может, это поменять массив, который ему передали
+    if (!f.pluginPath.empty()) return pluginChangesArguments(f) ? Set{"state.mutate"} : Set{};
     if (f.foreignLibrary.empty()) {
         auto it = builtins.find(f.name);
         if (it != builtins.end()) return it->second;
@@ -278,9 +281,9 @@ void EffectAnalysis::indirect(CallNode& site, std::shared_ptr<ASTNode> value) {
 }
 
 void EffectAnalysis::call(ASTNode& site, Fn fn, const std::vector<std::shared_ptr<ASTNode>>& args, size_t offset) {
-    if (auto native = dynamic_cast<CallNode*>(&site); native && !fn->body && fn->pluginPath.empty()) {
+    if (auto native = dynamic_cast<CallNode*>(&site); native && !fn->body) {
         auto effects = primitive(*fn);
-        if (!fn->foreignLibrary.empty() || effects.contains("state.mutate") || effects.contains("unknown"))
+        if ((!fn->foreignLibrary.empty() && fn->pluginPath.empty()) || effects.contains("state.mutate") || effects.contains("unknown"))
             native->changesArgument = true;
     }
     if (!current) return;
@@ -416,6 +419,32 @@ void EffectAnalysis::finish(const CLIOptions& options) {
     }
 
     checkStartup();
+
+    // Зависимость получает только то, что ей разрешили в monoscript.toml. Чьё это место, видно по файлу строки.
+    // state.* не спрашиваем: это память самой программы, а не доступ наружу
+    const auto refuse = [&](const project::Package& package, const std::string& e, const Edge& edge, const std::string& name) {
+        if (e.starts_with('$') || e.starts_with("state.") || package.allowed.contains(e)) return;
+        Set wanted = package.allowed;
+        wanted.insert(e);
+        diagnostics.reportWithHint(edge.line, edge.column, "",
+            "[E0423] Package '" + package.name + "' has no permission for effect '" + e + "'" + (name.empty() ? "" : " in " + shownName(name)),
+            "allow it in " + project::MANIFEST + " of every package that depends on it: " + package.name + " = { path = \"...\", effects = [" + join(wanted, true) + "] }");
+    };
+    if (project::current()) for (auto f : order) {
+        const auto owner = [&](int line) -> project::Package* {
+            const std::string file = diagnostics.fileOf(line);
+            auto package = file.empty() ? nullptr : project::ownerOf(file);
+            return package && package->dependency ? package : nullptr;
+        };
+        if (label(*f,"@test")) continue; // в программу не попадает
+        // Глобальные переменные и поля по умолчанию собраны из разных файлов, там смотрим каждый вызов
+        if (f == &startup || f->name.ends_with(".<defaults>")) {
+            for (auto& edge : graph[f])
+                if (auto package = owner(edge.line)) for (auto& e : instantiate(f,edge)) refuse(*package, e, edge, "");
+        } else if (auto package = f->body ? owner(f->line) : nullptr)
+            for (auto& e : f->inferredEffects) refuse(*package, e, *witness[f].at(e), f->name);
+    }
+
     std::map<int,Set> fixes;
     for (auto f : order) {
         for (auto& edge : graph[f]) for (auto& [i,arg] : edge.arguments) {

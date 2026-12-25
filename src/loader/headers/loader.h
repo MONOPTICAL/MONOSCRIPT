@@ -9,6 +9,7 @@
 
 namespace loader {
 std::string getExecutableDir();
+std::string getExecutablePath(); // сам ms, чтобы запустить его ещё раз
 
 std::string findTomlPath();
 

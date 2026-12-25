@@ -1,6 +1,6 @@
-// Объявление плагина. По нему ms plugin build пишет обёртку на C.
+// Объявление плагина: сигнатуры те же, что в tools.c
 [extern]tools("tools.wasm")
 |   [result<string>]paint(string: text, i32: color)
-|   [result<f64>]average(array<u8>: data)
-|   [result<array<u8>>]reverse(array<u8>: data)
-|   [result<void>]crash(i32: how)
+|   [result<f64>]average(array<i32>: numbers, i32: count)
+|   [result<void>]reverse(array<u8>: data, i32: size)
+|   [result<i32>]crash(i32: how)

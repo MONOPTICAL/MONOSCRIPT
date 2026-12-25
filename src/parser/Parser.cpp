@@ -58,6 +58,7 @@ std::shared_ptr<ASTNode> Parser::parseStatementBody()
     Token currentToken = current();
     if (currentToken.type == TokenType::Identifier && (currentToken.value == "requires" || currentToken.value == "ensures"))
         throwError("Contracts must be at the beginning of a function");
+    if (isMatchStatement()) return parseMatch();
     if (currentToken.type == TokenType::Keyword && currentToken.value == "late") {
         advance();
         auto type = getFullType();

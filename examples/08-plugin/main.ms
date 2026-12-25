@@ -22,27 +22,24 @@ const i32 HEIGHT = 9
 |   |   |   line += shades[pixels[y * WIDTH + x]->i32 * 9 / 255]
 |   |   echo("|" + line + "|")
 
-// Песочница бережёт память, но не обещает верный ответ. Размер проверяем сами, до того как рисовать
-[result<array<u8>>]checked(result<array<u8>>: answer)
-|   array<u8> pixels = answer?
-|   if len(pixels) != WIDTH * HEIGHT: return err(1, "plugin returned a picture of a wrong size")
-|   return ok(pixels)
-
 [result<void>]run()
 |   array<u8> picture = draw()
 |   show("original", picture)
-|   array<u8> soft = checked(image.blur(picture, WIDTH))?
-|   show("blur", soft)
-|   show("blur + invert", checked(image.invert(soft))?)
+|   // Плагин получает копию картинки, а после вызова она возвращается на место уже изменённой
+|   // Что значит число из blur, решил автор библиотеки: тут 1 это нехватка памяти
+|   if image.blur(picture, WIDTH, HEIGHT)? != 0: return err(1, "not enough memory")
+|   show("blur", picture)
+|   image.invert(picture, len(picture))?
+|   show("blur + invert", picture)
 |   return ok()
 
 [i32]main()
 |   run()? else: echo("plugin failed: " + error.error); return 1
 
 |   echo("now the plugin attacks:")
-|   array<string> names = ["wild write", "endless loop", "abort", "own error"]
+|   array<string> names = ["wild write", "endless loop", "abort"]
 |   for how in range(len(names))
-|   |   result<void> r = image.attack(how)
-|   |   echo("  " + names[how] + ": " + r.error + ", code " + r.code)
+|   |   result<i32> r = image.attack(how)
+|   |   echo("  " + names[how] + ": " + r.error)
 |   echo("the program is still alive")
 |   return 0

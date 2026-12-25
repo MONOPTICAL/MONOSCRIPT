@@ -1,5 +1,18 @@
 #include "monovm.h"
-#include <cstring> // memcpy, strlen
+#include <cstring>   // memcpy, strlen
+#include <exception> // std::exception_ptr
+#include <new>       // std::bad_alloc
+#ifndef _WIN32
+#include <sys/mman.h> // mprotect
+#include <unistd.h>   // sysconf
+#endif
+
+// minicoro переключает стеки: https://github.com/edubart/minicoro, коммит 02dad0f, код не менялся.
+// VMEM: память под стек берётся через mmap, и система выдаёт её только там, где до неё дотронулись.
+#define MINICORO_IMPL
+#define MCO_USE_VMEM_ALLOCATOR
+#define MCO_NO_DEBUG
+#include "minicoro.h"
 
 // Читать лучше с runModule: там весь вызов по шагам. Всё, что выше неё, это помощники.
 
@@ -67,7 +80,7 @@ wasm_engine_t* vmCreateEngine() {
     // Включить подсчёт топлива. Без этого вечный цикл в модуле повесил бы нас навсегда.
     wasmtime_config_consume_fuel_set(config, true);
 
-    // Сколько стека может занять код модуля. По умолчанию 2 МБ, нам это много.
+    // Сколько стека может занять код модуля. Глубже этого будет trap, а не падение программы.
     wasmtime_config_max_wasm_stack_set(config, MAX_STACK);
 
     // Запретить потоки внутри wasm. Тогда память модуля меняет только он сам и только пока работает.
@@ -136,7 +149,7 @@ wasmtime_module_t* vmLoad(wasm_engine_t* engine, const std::vector<uint8_t>& was
 // Находит экспорт по имени и проверяет, что это то, что нам нужно.
 //   context   ручка от store
 //   instance  запущенный модуль, в котором ищем
-//   name      имя, например "mvm_run_v1"
+//   name      имя, например "memory"
 //   kind      чего ждём: WASMTIME_EXTERN_FUNC (функция) или WASMTIME_EXTERN_MEMORY (память)
 //   found     сюда попадёт найденное
 //   error     сюда попадёт причина, если не нашли
@@ -192,30 +205,19 @@ static bool callFunction(wasmtime_context_t* context, const wasmtime_func_t* fun
     return true;
 }
 
-// Даёт настоящий адрес окна в памяти нашей программы, или nullptr, если окно не помещается.
+// Даёт настоящий адрес куска памяти модуля, или nullptr, если кусок не помещается.
 //
-// window это НЕ адрес, а номер байта внутри памяти модуля. Его назвал сам модуль,
+// start это НЕ адрес, а номер байта внутри памяти модуля. Его назвал сам модуль,
 // поэтому верить ему нельзя: сначала проверяем, потом складываем.
 //
-// Пример: память модуля лежит у нас по адресу 0x7f0000000000, window = 100.
-// Тогда окно лежит по адресу 0x7f0000000000 + 100.
-static uint8_t* windowAddress(wasmtime_context_t* context, const wasmtime_memory_t* memory, uint32_t window) {
+// Пример: память модуля лежит у нас по адресу 0x7f0000000000, start = 100.
+// Тогда кусок лежит по адресу 0x7f0000000000 + 100.
+static uint8_t* addressOf(wasmtime_context_t* context, const wasmtime_memory_t* memory, uint32_t start, uint32_t length) {
+    // Считаем в 64 битах. В 32 битах сумма могла бы переполниться и стать маленькой, и проверка пропустила бы её.
+    if (uint64_t(start) + length > wasmtime_memory_data_size(context, memory)) return nullptr;
+
     // Где память модуля начинается у нас. Это обычный указатель, по нему можно читать и писать.
-    uint8_t* start = wasmtime_memory_data(context, memory);
-
-    // Сколько в ней сейчас байт.
-    uint64_t size  = wasmtime_memory_data_size(context, memory);
-
-    // Номер байта сразу за концом окна: начало + вход + выход.
-    // Считаем в 64 битах. В 32 битах сумма могла бы переполниться и стать маленькой:
-    // window = 4294967295 плюс 131072 дало бы 131071, и проверка ниже пропустила бы его.
-    uint64_t end = uint64_t(window) + WINDOW_SIZE + WINDOW_SIZE;
-
-    // Окно торчит за пределы памяти модуля. Дальше лежит уже не его память, туда нельзя.
-    if (end > size) return nullptr;
-
-    // Проверили, теперь можно складывать: указатель + число = указатель на столько байт дальше.
-    return start + window;
+    return wasmtime_memory_data(context, memory) + start;
 }
 
 // ----------------------------------------------------------------------------
@@ -226,7 +228,7 @@ static uint8_t* windowAddress(wasmtime_context_t* context, const wasmtime_memory
 // ошибке можно просто выйти: память модуля и экземпляр удалятся вместе со store.
 // result.ok изначально false, true он станет только в самом конце.
 static void runModule(wasmtime_context_t* context, const wasmtime_module_t* module,
-                      const std::vector<uint8_t>& input, const std::string& function, VmResult& result) {
+                      uint8_t* buffer, uint32_t size, const std::string& function, VmResult& result) {
     // ---- 1. Создаём экземпляр: из кода получается запущенный модуль со своей чистой памятью.
 
     wasmtime_instance_t instance; // сюда попадёт экземпляр
@@ -240,95 +242,78 @@ static void runModule(wasmtime_context_t* context, const wasmtime_module_t* modu
 
     // ---- 2. Находим три экспорта по именам.
 
-    wasmtime_extern_t memory, window, run;
+    wasmtime_extern_t memory, alloc, run;
     if (!findExport(context, &instance, "memory", WASMTIME_EXTERN_MEMORY, &memory, result.error)) return;
-    if (!findExport(context, &instance, "mvm_window_v1", WASMTIME_EXTERN_FUNC, &window, result.error)) return;
+    if (!findExport(context, &instance, "mvm_alloc_v2", WASMTIME_EXTERN_FUNC, &alloc, result.error)) return;
     if (!findExport(context, &instance, function.c_str(), WASMTIME_EXTERN_FUNC, &run, result.error)) return;
 
     // Дальше из них достаём нужное через .of: memory.of.memory это память,
-    // window.of.func и run.of.func это функции.
+    // alloc.of.func и run.of.func это функции.
 
-    // ---- 3. Спрашиваем у модуля, где его окно. Аргументов нет: nullptr, 0.
+    // ---- 3. Просим у модуля место под буфер.
+
+    wasmtime_val_t argument;         // один аргумент для функции wasm
+    argument.kind = WASMTIME_I32;    // его тип
+    argument.of.i32 = int32_t(size); // те же биты: отдельного беззнакового типа в wasm нет
 
     int32_t answer = 0;
-    if (!callFunction(context, &window.of.func, nullptr, 0, answer, result.error)) return;
+    if (!callFunction(context, &alloc.of.func, &argument, 1, answer, result.error)) return;
+    if (answer == 0) {
+        result.error = "plugin arguments do not fit in its memory";
+        return;
+    }
+    const uint32_t start = uint32_t(answer);
 
-    // В wasm нет отдельного беззнакового типа, поэтому номер байта пришёл как int32_t.
-    // Читаем те же биты как число без знака: -1 станет 4294967295.
-    uint32_t windowStart = uint32_t(answer);
-
-    // ---- 4. Копируем вход: наша память -> память модуля.
+    // ---- 4. Копируем буфер: наша память -> память модуля.
 
     // Превращаем номер байта в настоящий адрес, с проверкой границ.
-    uint8_t* address = windowAddress(context, &memory.of.memory, windowStart);
+    uint8_t* address = addressOf(context, &memory.of.memory, start, size);
     if (address == nullptr) {
-        result.error = "module window is outside of its memory";
+        result.error = "module buffer is outside of its memory";
+        return;
+    }
+    memcpy(address, buffer, size); // memcpy(куда, откуда, сколько)
+
+    // ---- 5. Запускаем работу. Передаём только номер байта: сам буфер уже лежит в модуле.
+
+    argument.of.i32 = answer;
+    int32_t textAnswer = 0; // сюда попадёт длина текста
+    if (!callFunction(context, &run.of.func, &argument, 1, textAnswer, result.error)) return;
+    if (textAnswer == -1) {
+        result.error = "plugin returned NULL instead of a string";
         return;
     }
 
-    // memcpy(куда, откуда, сколько). Влезет точно: vmCall уже проверил, что вход
-    // не больше WINDOW_SIZE, а windowAddress, что всё окно лежит внутри памяти.
-    // Проверка на пустоту нужна, потому что у пустого вектора data() может быть nullptr.
-    if (!input.empty()) memcpy(address, input.data(), input.size());
-
-    // ---- 5. Запускаем работу. Передаём только длину: сами байты уже лежат в окне.
-
-    wasmtime_val_t length;                // один аргумент для функции wasm
-    length.kind = WASMTIME_I32;           // его тип
-    length.of.i32 = int32_t(input.size()); // его значение, не больше 65536
-
-    int32_t outputSize = 0; // сюда попадёт длина ответа
-    // &length, 1 это массив из одного аргумента.
-    if (!callFunction(context, &run.of.func, &length, 1, outputSize, result.error)) return;
-
-    // ---- 6. Проверяем длину ответа. Её назвал модуль, верить нельзя.
-
-    // Меньше нуля: по нашему протоколу модуль сам сообщил об ошибке.
-    // Что значит -1 или -2, решает автор модуля.
-    if (outputSize < 0) {
-        result.error = "module returned error " + std::to_string(outputSize);
-        // Номер без минуса. У самого маленького int32_t пары с плюсом нет, его не трогаем.
-        if (outputSize != INT32_MIN) result.code = -outputSize;
-        return;
-    }
-    // Больше выхода: иначе мы бы прочитали лишнее, что лежит за окном.
-    // К uint32_t приводим спокойно: отрицательные отсеяны строкой выше.
-    if (uint32_t(outputSize) > WINDOW_SIZE) {
-        result.error = "module answer is too big";
-        return;
-    }
-
-    // ---- 7. Забираем результат: память модуля -> наша память.
+    // ---- 6. Забираем результат: память модуля -> наша память.
 
     // Адрес берём ЗАНОВО. Пока модуль работал, он мог увеличить свою память (memory.grow),
     // и она могла переехать в другое место. Старый address теперь может указывать в никуда.
-    // А номер байта windowStart остался верным: внутри памяти модуля ничего не сдвинулось.
-    address = windowAddress(context, &memory.of.memory, windowStart);
-    if (address == nullptr) {
-        result.error = "module window is outside of its memory";
-        return;
+    // А номер байта start остался верным: внутри памяти модуля ничего не сдвинулось.
+    // Проверять границы второй раз не надо: уменьшаться память wasm не умеет.
+    address = addressOf(context, &memory.of.memory, start, size);
+
+    if (textAnswer != 0) {
+        const uint32_t length = uint32_t(textAnswer);
+        uint32_t textStart;
+        memcpy(&textStart, address, sizeof textStart); // где текст, модуль написал в начале буфера
+
+        // И место, и длину назвал модуль, верить им нельзя.
+        const uint8_t* text = addressOf(context, &memory.of.memory, textStart, length);
+        if (text == nullptr) {
+            result.error = "module answer is outside of its memory";
+            return;
+        }
+        result.text.assign(reinterpret_cast<const char*>(text), length);
     }
 
-    // Окно это вход, а сразу за ним выход. Перешагиваем вход.
-    uint8_t* output = address + WINDOW_SIZE;
-
-    // ВОТ ТУТ байты становятся нашими. assign(начало, конец) выделяет память в нашем векторе
-    // и копирует туда всё от output до output + outputSize.
-    result.bytes.assign(output, output + outputSize);
-
-    // Все проверки пройдены, ответ лежит у нас.
+    // Буфер меняем последним: до этой строки любая ошибка оставляет его как был.
+    memcpy(buffer, address, size);
     result.ok = true;
 }
 
-VmResult vmCall(wasm_engine_t* engine, const wasmtime_module_t* module, const std::vector<uint8_t>& input,
-                const std::string& function) {
+static VmResult callOnThisStack(wasm_engine_t* engine, const wasmtime_module_t* module, uint8_t* buffer, uint32_t size,
+                                const std::string& function, int64_t maxMemory) {
     VmResult result; // ok == false, пока не доказано обратное
-
-    // Вход не влезет в окно. Модуль даже не запускаем.
-    if (input.size() > WINDOW_SIZE) {
-        result.error = "input is too big";
-        return result;
-    }
 
     // Новая коробка на каждый вызов. В ней появятся экземпляр и его память.
     // Поэтому модуль ничего не помнит с прошлого раза и не может ничего испортить следующему.
@@ -339,44 +324,95 @@ VmResult vmCall(wasm_engine_t* engine, const wasmtime_module_t* module, const st
     wasmtime_context_t* context = wasmtime_store_context(store);
 
     // Сколько всего модулю можно. Аргументы по порядку:
-    //   MAX_MEMORY  байт памяти
+    //   maxMemory   байт памяти
     //   10000       элементов в таблице (таблица это список функций, нужна для вызова по указателю)
     //   1           экземпляр
     //   1           таблица
     //   1           память
     // Лимиты ставим ДО создания экземпляра: на уже созданное они не действуют.
-    wasmtime_store_limiter(store, MAX_MEMORY, 10000, 1, 1, 1);
+    wasmtime_store_limiter(store, maxMemory, 10000, 1, 1, 1);
 
     // Заливаем топливо. У новой коробки его 0, и без этой строки модуль упал бы сразу.
-    // Запас один на весь вызов: на создание, window и run вместе.
-    // Если залить получилось, выполняем семь шагов.
+    // Запас один на весь вызов: на создание, выделение буфера и саму работу.
+    // Если залить получилось, выполняем шесть шагов.
     if (!failed(wasmtime_context_set_fuel(context, MAX_WORK), nullptr, result.error))
-        runModule(context, module, input, function, result);
+        runModule(context, module, buffer, size, function, result);
 
     // Выбрасываем коробку: память модуля исчезает здесь, и при удаче, и при ошибке.
-    // result.bytes остаётся живым, потому что это наша копия.
+    // result.text остаётся живым, потому что это наша копия.
     wasmtime_store_delete(store);
     return result;
 }
 
 // ----------------------------------------------------------------------------
-// Число из байтов
+// Отдельный стек
 // ----------------------------------------------------------------------------
 
-bool vmReadNumber(const std::vector<uint8_t>& bytes, int32_t& number) {
-    // i32 занимает ровно 4 байта.
-    if (bytes.size() != 4) return false;
+// Одна работа для чужого стека: что вызвать и куда положить ответ.
+struct Job {
+    wasm_engine_t* engine;
+    const wasmtime_module_t* module;
+    uint8_t* buffer;
+    uint32_t size;
+    const std::string& function;
+    int64_t maxMemory;
+    VmResult result;
+    std::exception_ptr exception; // исключение не может перелететь с одного стека на другой, несём его сами
+};
 
-    // Байты лежат от младшего к старшему. Число 294 это 0x126, значит байты: 26 01 00 00.
-    // Каждый байт сдвигаем на его место и складываем в одно число через "или":
-    uint32_t value = 0;
-    value |= uint32_t(bytes[0]);       // 0x26        на месте      -> 0x00000026
-    value |= uint32_t(bytes[1]) << 8;  // 0x01        на 8 бит      -> 0x00000126
-    value |= uint32_t(bytes[2]) << 16; // 0x00        на 16 бит
-    value |= uint32_t(bytes[3]) << 24; // 0x00        на 24 бита
-    // uint32_t перед сдвигом нужен, чтобы старший байт не попал в знаковый бит обычного int.
+// Стек, на котором работают модули. У каждого потока он свой: создаётся при первом вызове
+// и освобождается вместе с потоком. Создавать его на каждый вызов было бы дорого.
+struct ModuleStack {
+    mco_coro* coroutine = nullptr;
+    Job* job = nullptr;
 
-    // Те же биты, но уже как число со знаком.
-    number = int32_t(value);
-    return true;
+    // Живёт на отдельном стеке: сделать работу, вернуться на обычный стек, ждать следующую.
+    static void loop(mco_coro* self) {
+        auto* stack = static_cast<ModuleStack*>(mco_get_user_data(self));
+        for (;;) {
+            Job& job = *stack->job;
+            try {
+                job.result = callOnThisStack(job.engine, job.module, job.buffer, job.size, job.function, job.maxMemory);
+            } catch (...) {
+                job.exception = std::current_exception();
+            }
+            mco_yield(self);
+        }
+    }
+
+    void run(Job& next) {
+        if (coroutine == nullptr) {
+            mco_desc settings = mco_desc_init(loop, MAX_STACK + STACK_SPARE);
+            settings.user_data = this;
+            if (mco_create(&coroutine, &settings) != MCO_SUCCESS) {
+                coroutine = nullptr;
+                throw std::bad_alloc();
+            }
+#ifndef _WIN32
+            // Последняя страница стека закрыта. Если лимит Wasmtime вдруг не сработает,
+            // программа упадёт сразу, а не испортит соседнюю память.
+            const size_t page = size_t(sysconf(_SC_PAGESIZE));
+            const size_t bottom = (reinterpret_cast<size_t>(coroutine->stack_base) + page - 1) / page * page;
+            if (mprotect(reinterpret_cast<void*>(bottom), page, PROT_NONE) != 0) {
+                mco_destroy(coroutine);
+                coroutine = nullptr;
+                throw std::bad_alloc();
+            }
+#endif
+        }
+        job = &next;
+        if (mco_resume(coroutine) != MCO_SUCCESS) throw std::bad_alloc();
+        job = nullptr;
+        if (next.exception) std::rethrow_exception(next.exception);
+    }
+
+    ~ModuleStack() { if (coroutine != nullptr) mco_destroy(coroutine); }
+};
+
+VmResult vmCall(wasm_engine_t* engine, const wasmtime_module_t* module, uint8_t* buffer, uint32_t size,
+                const std::string& function, int64_t maxMemory) {
+    static thread_local ModuleStack stack;
+    Job job{engine, module, buffer, size, function, maxMemory, {}, nullptr};
+    stack.run(job);
+    return std::move(job.result);
 }

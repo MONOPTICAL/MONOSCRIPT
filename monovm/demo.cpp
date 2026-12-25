@@ -2,8 +2,9 @@
 //   ./demo number guest/sum.wat   "abc"    напечатает 294
 //   ./demo bytes  guest/upper.wat "abc"    напечатает ABC
 //
-// number и bytes говорят, как показать ответ. Модуль в обоих случаях отдаёт байты.
+// number: ответ это число в начале буфера. bytes: ответ это текст.
 #include "monovm.h"
+#include <cstring>  // memcpy
 #include <fstream>  // чтение файла
 #include <iostream> // печать
 #include <iterator> // istreambuf_iterator, чтобы прочитать файл целиком
@@ -61,9 +62,12 @@ int main(int argc, char** argv) {
 
     // ---- 3. Вызываем. Весь путь туда и обратно происходит внутри vmCall.
 
-    // Модуль принимает байты, поэтому копируем текст в вектор байтов.
-    std::vector<uint8_t> input(text.begin(), text.end());
-    VmResult result = vmCall(engine, module, input);
+    // Буфер: 8 байт под ответ, 4 байта длины, потом сам текст.
+    uint32_t length = uint32_t(text.size());
+    std::vector<uint8_t> buffer(12 + text.size());
+    memcpy(&buffer[8], &length, 4);
+    memcpy(buffer.data() + 12, text.data(), text.size());
+    VmResult result = vmCall(engine, module, buffer.data(), uint32_t(buffer.size()));
 
     // ---- 4. Модуль и движок больше не нужны. result остаётся: в нём наша копия.
 
@@ -78,18 +82,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (kind == "number") {
-        // Собираем число из 4 байтов.
         int32_t number = 0;
-        if (!vmReadNumber(result.bytes, number)) {
-            std::cerr << "call error: expected 4 bytes\n";
-            return 1;
-        }
+        memcpy(&number, buffer.data(), 4);
         std::cout << number << "\n";
     } else {
-        // Печатаем байты как текст. write, а не <<, потому что в ответе могут быть нули,
-        // а << остановился бы на первом.
-        std::cout.write((const char*)result.bytes.data(), result.bytes.size());
-        std::cout << "\n";
+        std::cout << result.text << "\n";
     }
     return 0;
 }

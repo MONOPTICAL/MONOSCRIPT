@@ -24,6 +24,14 @@ void printHelp(const char* programName) {
     option("--offOptimization", "Run or build without LLVM optimization");
     option("--target OS", "Check the program for linux or windows");
     option("--timings", "Show how long each compiler stage took");
+    std::cout << "\n" << bold << "PROJECT" << reset << "\n";
+    option("new NAME", "Create a project in a new folder");
+    option("init", "Make a project of the current folder");
+    option("run [-- ARGS]", "Run the project");
+    option("build", "Build the project into build/");
+    option("test", "Run all @test functions of the project");
+    option("check", "Check the project without running it");
+    option("clean", "Delete build/");
     std::cout << "\n" << bold << "INSPECT" << reset << "\n";
     option("--effects", "Show effect inference and missing declarations");
     option("--effects-strict", "Require explicit effect declarations in the input file");

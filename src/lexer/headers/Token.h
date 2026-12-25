@@ -33,6 +33,7 @@ struct Token {
     std::string value;
     int line, column;
     bool platform = false; // Строка из comptime if: для другой ОС её может и не быть
+    std::string source;    // Как написано в файле, если value другой: Item внутри пакета utils это utils.Item
 };
 
 inline std::string TokenTypeToString(TokenType type)

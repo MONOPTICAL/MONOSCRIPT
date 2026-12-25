@@ -175,6 +175,9 @@ class ProgramNode : public ASTNode {
 // Имена enum: в LLVM это i32, а семантика держит их отдельными типами. Заполняет парсер
 inline std::set<std::string>& enumTypeNames() { static std::set<std::string> names; return names; }
 
+// Последние части имён enum, в которые программа кастует: 7->Color даёт значение не из списка. Заполняет парсер
+inline std::set<std::string>& enumCasts() { static std::set<std::string> names; return names; }
+
 class NamespaceNode: public ASTNode {
     public:
         std::string name;
@@ -275,9 +278,25 @@ class StructNode : public ASTNode {
         }
 };
 
+// match парсер сразу раскладывает в цепочку if, поэтому кодген и анализаторы про него не знают.
+// Семантике остаётся проверить, что ветки подходят к типу значения и разбирают все случаи
+struct MatchInfo {
+    struct Arm {
+        std::shared_ptr<ASTNode> place; // Для ошибки
+        std::string member;             // Red из Color.Red, у result: ok или err
+        std::string binding;            // ok(value): value
+    };
+    std::shared_ptr<ASTNode> subject; // Переменная с разбираемым значением
+    std::vector<Arm> arms;
+    bool onResult = false, hasElse = false;
+    std::string type; // Тип значения, ставит семантика
+};
+
 class BlockNode : public ASTNode {
     public:
         bool unsafeBlock = false;
+        std::shared_ptr<MatchInfo> match; // Блок получился из match
+        std::shared_ptr<MatchInfo> unreachable; // Паника после всех веток этого match: дальше по коду не идут
         BlockNode() = default;
         BlockNode(const std::vector<std::shared_ptr<ASTNode>>& statements) : statements(statements) {}
         std::vector<std::shared_ptr<ASTNode>> statements;
@@ -299,6 +318,8 @@ class VariableAssignNode : public ASTNode {
         bool isLate = false;
         bool isPrivate = false; // Поле структуры видно только в её модуле
         bool isDeferred = false; // final без значения: присвоить можно ровно один раз, позже
+        bool fromMatch = false; // ok(value) и err(error): тип выводится и в @strict
+        bool bindsError = false; // err(error): то же значение, но как result<void>
         bool isCaptured = false; // Копия в лямбде: присвоить нельзя, а объект менять можно
         std::shared_ptr<ASTNode> expression;
 

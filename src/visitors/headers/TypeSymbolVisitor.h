@@ -85,6 +85,7 @@ private:
     void                                                            checkCharCast(ASTNode& node);
     bool                                                            insideMethod = false;
     void                                                            warnDeadCode(const BlockNode& block);
+    void checkMatch(MatchInfo& match, const std::shared_ptr<ASTNode>& node);
     std::set<int>                                                   deadLines; // О коде шаблона предупреждаем один раз, а не для каждой копии
     void                                                            checkCallArguments(std::vector<std::shared_ptr<ASTNode>>& arguments,
                                                                         const std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>>& parameters,

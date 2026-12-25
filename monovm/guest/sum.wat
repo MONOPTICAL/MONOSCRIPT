@@ -1,21 +1,22 @@
-;; Складывает все байты входа и отдаёт число.
+;; Складывает байты и отдаёт число.
+;; Буфер от demo: 8 байт под ответ, 4 байта длины, потом сами байты
 (module
-  ;; 2 страницы по 64 КиБ: первая вход, вторая выход
-  (memory (export "memory") 2)
+  (memory (export "memory") 32)
 
-  ;; окно начинается с байта 0
-  (func (export "mvm_window_v1") (result i32)
-    (i32.const 0))
+  ;; место под буфер: всё после первого килобайта. Сколько просят, не смотрим: границы проверит хост
+  (func (export "mvm_alloc_v2") (param $size i32) (result i32)
+    (i32.const 1024))
 
-  (func (export "mvm_run_v1") (param $n i32) (result i32)
+  (func (export "mvm_run") (param $p i32) (result i32)
     (local $i i32)
     (local $sum i32)
     (block $done
       (loop $next
-        (br_if $done (i32.ge_u (local.get $i) (local.get $n)))          ;; i >= n: выходим
+        (br_if $done (i32.ge_u (local.get $i) (i32.load offset=8 (local.get $p)))) ;; i >= длины: выходим
         (local.set $sum
-          (i32.add (local.get $sum) (i32.load8_u (local.get $i))))      ;; sum += вход[i]
-        (local.set $i (i32.add (local.get $i) (i32.const 1)))           ;; i += 1
+          (i32.add (local.get $sum)
+                   (i32.load8_u offset=12 (i32.add (local.get $p) (local.get $i))))) ;; sum += байт[i]
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))                        ;; i += 1
         (br $next)))
-    (i32.store (i32.const 65536) (local.get $sum))                      ;; кладём число в начало выхода
-    (i32.const 4)))                                                     ;; ответ занял 4 байта
+    (i32.store (local.get $p) (local.get $sum))                                      ;; число в начало буфера
+    (i32.const 0)))                                                                  ;; текста нет

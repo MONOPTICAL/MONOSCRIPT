@@ -6,7 +6,7 @@ LINK = $(WT)/lib/libwasmtime.so -Wl,-rpath,$(abspath $(WT)/lib) -pthread
 
 all: $(OUT)/demo $(OUT)/check
 
-$(OUT)/%: %.cpp monovm.cpp monovm.h
+$(OUT)/%: %.cpp monovm.cpp monovm.h minicoro.h
 	mkdir -p $(OUT)
 	$(CXX) $(FLAGS) $< monovm.cpp $(LINK) -o $@
 
@@ -15,9 +15,9 @@ check: all
 
 .PHONY: all check
 
-# Плагин из C: ms сам пишет обёртку и собирает .wasm. Нужны свежий ms и zig (или ZIG=/путь/к/zig)
+# Плагин из C: ms сам собирает .wasm и запускает программу, которая его зовёт. Нужны свежий ms и zig (или ZIG=/путь/к/zig)
 MS ?= ../ms
-plugin: $(OUT)/plugin_check
+plugin:
 	$(MS) plugin build example/tools.ms example/tools.c
-	$(OUT)/plugin_check example/tools.wasm
+	$(MS) run example/main.ms
 .PHONY: plugin

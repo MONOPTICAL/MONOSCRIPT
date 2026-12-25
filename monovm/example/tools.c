@@ -1,38 +1,38 @@
-// Обычный C. Про wasm, окно и память хоста тут ничего нет: это делает tools_plugin.c.
-#include "tools_plugin.h"
+// Обычный C. Про wasm и MONOSCRIPT тут ничего нет
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 // Красит текст кодами терминала. Печатать его будет уже программа хоста.
-int32_t tools_paint(const char* text, int32_t color, char* out, uint32_t out_cap, uint32_t* out_len) {
-    if (color < 30 || color > 37) return 1; // нет такого цвета: станет ошибкой 1
-    printf("painting %s\n", text);          // обычный printf из библиотеки, уходит в никуда
-    int size = snprintf(out, out_cap, "\033[%dm%s\033[0m", (int)color, text);
-    if (size < 0 || (uint32_t)size >= out_cap) return 2; // не влезло
-    *out_len = (uint32_t)size;
-    return 0;
+char* paint(const char* text, int color) {
+    if (color < 30 || color > 37) return NULL; // нет такого цвета
+    printf("painting %s\n", text);             // обычный printf из библиотеки, уходит в никуда
+    size_t size = strlen(text) + 16;
+    char* out = malloc(size);                  // free не нужен: после вызова исчезнет вся память плагина
+    if (out) snprintf(out, size, "\033[%dm%s\033[0m", color, text);
+    return out;
 }
 
-int32_t tools_average(const uint8_t* data, uint32_t data_len, double* out) {
-    if (data_len == 0) return 1;
+double average(const int* numbers, int count) {
     double sum = 0;
-    for (uint32_t i = 0; i < data_len; i++) sum += data[i];
-    *out = sum / data_len;
-    return 0;
+    for (int i = 0; i < count; i++) sum += numbers[i];
+    return count ? sum / count : 0;
 }
 
-int32_t tools_reverse(const uint8_t* data, uint32_t data_len, uint8_t* out, uint32_t out_cap, uint32_t* out_len) {
-    if (data_len > out_cap) return 1;
-    for (uint32_t i = 0; i < data_len; i++) out[i] = data[data_len - 1 - i];
-    *out_len = data_len;
-    return 0;
+// Меняет массив на месте
+void reverse(uint8_t* data, int size) {
+    for (int i = 0; i < size / 2; i++) {
+        uint8_t byte = data[i];
+        data[i] = data[size - 1 - i];
+        data[size - 1 - i] = byte;
+    }
 }
 
 // Разные способы сломаться. Хост каждый раз должен получить ошибку и работать дальше.
-int32_t tools_crash(int32_t how) {
+int crash(int how) {
     if (how == 1) exit(1);
     if (how == 2) abort();
     if (how == 3) *(volatile int*)0x7fffffff = 1; // чужая память
-    if (how == 4) return 77;
-    return 0;
+    return how;
 }

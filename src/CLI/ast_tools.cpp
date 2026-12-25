@@ -3,6 +3,8 @@
 #include "../parser/headers/Parser.h"
 #include "../linker/headers/Linker.h"
 #include "../loader/headers/loader.h"
+#include "../loader/headers/project.h"
+#include "../linker/headers/Packages.h"
 #include "../includes/ASTDebugger.hpp"
 #include "../errors/headers/ErrorEngine.h"
 #include "headers/ui.h"
@@ -29,10 +31,14 @@ std::vector<std::vector<Token>> tokenizeSource(const std::string& sourceCode, bo
 }
 
 std::shared_ptr<ProgramNode> parseAndLinkModules(
-    const std::vector<std::vector<Token>>& tokens, 
+    const std::vector<std::vector<Token>>& source, 
     const std::string& inputFile, 
     bool showAST
 ) {
+    project::openFor(inputFile);
+    auto tokens = source;
+    packages::qualify(tokens, inputFile, project::ownerOf(inputFile));
+
     ui::stage("Parser: building the syntax tree");
     Parser parser(tokens, inputFile);
     auto program = parser.parse();

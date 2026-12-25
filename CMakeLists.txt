@@ -30,7 +30,9 @@ add_library(ms_frontend STATIC
     src/visitors/TypeSymbolVisitor/StructClass.cpp
     src/visitors/TypeSymbolVisitor/Operators.cpp
     src/linker/Linker.cpp
+    src/linker/Packages.cpp
     src/loader/loader.cpp
+    src/loader/project.cpp
     src/CLI/cli.cpp
     src/CLI/ui.cpp
     src/CLI/ast_tools.cpp
@@ -39,6 +41,7 @@ add_library(ms_frontend STATIC
     src/CLI/test_runner.cpp
     src/CLI/process.cpp
     src/CLI/plugin.cpp
+    src/CLI/project.cpp
     src/errors/ErrorEngine.cpp
 )
 
@@ -281,6 +284,7 @@ endif()
 # Все сочетания типа, источника значения и контекста: около минуты на режим, поэтому отдельно от обычных тестов
 if(LLVM_FOUND)
   add_test(NAME effects-cli COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/effects_cli.py $<TARGET_FILE:ms>)
+  add_test(NAME projects COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/projects.py $<TARGET_FILE:ms>)
   add_test(NAME cli-paths COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/cli_paths.py $<TARGET_FILE:ms>)
   if(UNIX)
     add_test(NAME fs-write COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/fs_write.py $<TARGET_FILE:ms>)

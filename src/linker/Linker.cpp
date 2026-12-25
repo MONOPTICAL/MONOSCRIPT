@@ -3,6 +3,8 @@
 #include "headers/Linker.h"
 #include "../parser/headers/Parser.h" 
 #include "../includes/ASTDebugger.hpp"
+#include "../loader/headers/project.h"
+#include "headers/Packages.h"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -108,6 +110,7 @@ bool Linker::processImports(ModuleContext& module) {
                         diagnostic.hint = path[0].starts_with("mono.")
                             ? "standard modules live in mono/std, for example: use |> mono.core.math"
                             : "a module is a file " + path[0] + ".ms next to " + std::filesystem::path(module.path).filename().string()
+                              + (project::current() ? " or in a folder from build.paths" : "")
                               + "; standard modules start with mono., for example mono.core.math";
                         ErrorEngine::getInstance().fail(diagnostic);
                     }
@@ -184,6 +187,34 @@ bool Linker::processImports(ModuleContext& module) {
     return true;
 }
 
+// Модуль проекта: рядом с импортирующим файлом, в папках из build.paths или в зависимости.
+// Нашёлся в двух местах, значит ошибка: иначе порядок папок молча решал бы, какой config взять
+std::string Linker::findInProject(const std::string& name, const std::string& nearby, const project::Package& owner) {
+    std::vector<std::filesystem::path> found;
+    const auto look = [&](const std::filesystem::path& file, const project::Package& package) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(file, ec)) return;
+        // Ссылка наружу вывела бы код зависимости из-под её прав
+        if (project::ownerOf(file) != &package)
+            throw std::runtime_error("Module '" + name + "' leads outside of package '" + package.name + "': " + file.string());
+        for (const auto& known : found) if (std::filesystem::equivalent(known, file, ec)) return;
+        found.push_back(file);
+    };
+    look(std::filesystem::path(nearby) / (name + ".ms"), owner);
+    for (const auto& folder : owner.paths) look(folder / (name + ".ms"), owner);
+
+    // use utils это utils.ms в пакете utils, use utils.text это text.ms в нём же
+    const size_t dot = name.find('.');
+    if (auto dependency = owner.dependencies.find(name.substr(0, dot)); dependency != owner.dependencies.end())
+        for (const auto& folder : dependency->second->paths)
+            look(folder / ((dot == std::string::npos ? name : name.substr(dot + 1)) + ".ms"), *dependency->second);
+
+    if (found.empty()) return "";
+    if (found.size() > 1)
+        throw std::runtime_error("Module '" + name + "' is ambiguous: " + found[0].string() + " and " + found[1].string() + ". Rename one of them");
+    return found[0].string();
+}
+
 // Имя из use -> настоящее имя модуля (как его назовёт семантика), модуль загружается при первом use.
 // mono.a.b ищется только в библиотеке, короткое имя только рядом с импортирующим модулем
 std::string Linker::resolveModule(const std::string& name, const ModuleContext& importer) {
@@ -196,10 +227,14 @@ std::string Linker::resolveModule(const std::string& name, const ModuleContext& 
         std::string dirPath = std::filesystem::path(importer.path).parent_path().string();
         if (dirPath.empty()) dirPath = "."; // ms run main.ms: модуль рядом, в текущей папке
         filePath = dirPath + "/" + name + ".ms";
+        if (auto owner = project::ownerOf(importer.path)) filePath = findInProject(name, dirPath, *owner);
     }
-    if (!std::filesystem::exists(filePath)) return "";
+    if (filePath.empty() || !std::filesystem::exists(filePath)) return "";
 
     const std::string resolved = moduleNameOf(filePath);
+    // tests/util.ms и src/util.ms для разных импортирующих это разные файлы, а имя модуля у них одно
+    if (auto known = modules.find(resolved); known != modules.end() && !std::filesystem::equivalent(known->second.path, filePath))
+        throw std::runtime_error("Two different files are the module '" + resolved + "': " + known->second.path + " and " + filePath + ". Rename one of them");
     if (!modules.count(resolved) && !loadModule(resolved, filePath)) return "";
     return resolved;
 }
@@ -225,7 +260,8 @@ bool Linker::loadModule(const std::string& moduleName, const std::string& filePa
         Lexer lexer(moduleContent);
         lexer.sourcePath = filePath;
         lexer.tokenize();
-        const auto tokens = lexer.getTokens();
+        auto tokens = lexer.getTokens();
+        packages::qualify(tokens, filePath, project::ownerOf(filePath));
 
         // Строки модуля продолжают общую таблицу: номер строки в узле AST однозначно даёт файл и строку в нём
         const int startLine = static_cast<int>(Tokens.size());
