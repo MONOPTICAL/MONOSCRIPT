@@ -179,6 +179,8 @@ private extern(C) void* ms_out_of_memory(size_t) nothrow @nogc
     return null;
 }
 
+extern(C) void ms_http_init() nothrow @nogc;
+
 // Первое, что делает программа: и через JIT, и в собранном файле
 extern(C) void ms_rt_init() nothrow @nogc
 {
@@ -188,6 +190,7 @@ extern(C) void ms_rt_init() nothrow @nogc
     tuneHeap();
     import mono.std.core.abi : installSmallAllocator;
     installSmallAllocator();
+    ms_http_init();
     seedHash();
 }
 

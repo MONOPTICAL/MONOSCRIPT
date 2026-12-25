@@ -48,6 +48,9 @@ bool emitExecutable(llvm::Module* module, const std::string& outputPath) {
     const std::string gc = std::filesystem::path(gcPath).is_absolute() ? gcPath : "-lgc";
     // Стек 8 МБ как у ms.exe и на Linux: глубина рекурсии до паники не должна зависеть от способа запуска
     std::vector<std::string> linkArgs = {"-o", outputPath, objPath, stdlibPath, "-static", gc, "-Wl,--stack,8388608"};
+    // Same Schannel-only static build as m_std.dll. No curl DLL alongside user executables.
+    linkArgs.insert(linkArgs.end(), {loader::findLibraryPath("libcurl.a"), "-lws2_32", "-liphlpapi",
+                                    "-lbcrypt", "-lcrypt32", "-lsecur32"});
 #else
     const std::string stdlibPath = loader::findLibraryPath();
     // Библиотека подключается по полному пути, rpath даёт программе найти её там же при запуске

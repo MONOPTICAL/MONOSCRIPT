@@ -16,6 +16,16 @@ def run(path, *args, status=0):
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "demo.ms"
+    for call in ['ms_http_request("GET", url, [], [], [], [])', 'http.get(url)']:
+        source = ('use mono.net.http\n[void]fetch(string: url)\n'
+                  f'|   _ ^= {call}\n[i32]main()\n|   return 0\n')
+        path.write_text(source)
+        effects = json.loads(run(path, "--effects-json").stdout)
+        fetch = next(row for row in effects if row["function"] == "fetch")
+        assert set(fetch["inferred"]) == {"net.connect", "net.read", "net.write", "state.mutate"}, fetch
+        path.write_text(source.replace("url)", "url) @pure", 1))
+        assert "Pure function cannot call impure function" in run(path, "check", status=1).stderr
+
     path.write_bytes(b'use mono.core.fs\r\n'
                      b'[result<string>]read() // config\r\n'
                      b'|   return fs.readFile("config.toml")\r\n'

@@ -41,7 +41,7 @@ jobs:
           sudo apt-get update
           # zlib/zstd/libxml2/polly: на них ссылается LLVMConfig.cmake из этих пакетов, без них find_package падает
           sudo apt-get install -y llvm-$LLVM_VERSION llvm-$LLVM_VERSION-dev libpolly-$LLVM_VERSION-dev \
-            zlib1g-dev libzstd-dev libxml2-dev libgc-dev libz3-dev g++-12
+            zlib1g-dev libzstd-dev libxml2-dev libgc-dev libz3-dev libcurl4-openssl-dev openssl g++-12
 
       - name: Install Souffle for MONOSAFE
         run: |
@@ -125,6 +125,7 @@ jobs:
           grep -q "Plugin self-test passed" "$RUNNER_TEMP/install.log"
           printf 'use\n|> mono.core.math\n\n[i32]main()\n|   echo("hello from release")\n|   return 0\n' > "$RUNNER_TEMP/hello.ms"
           "$RUNNER_TEMP/prefix/bin/ms" run "$RUNNER_TEMP/hello.ms" | grep -q "hello from release"
+          python3 -I tests/http_client.py "$RUNNER_TEMP/prefix/bin/ms"
           mv mono.hidden mono
           mv build/libm_std.so.hidden build/libm_std.so
           mv build/libmonovm.so.hidden build/libmonovm.so
@@ -158,7 +159,7 @@ jobs:
       - name: Install toolchain
         run: |
           pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-llvm22 mingw-w64-ucrt-x86_64-gc \
-            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-z3 mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-z3 mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-openssl
           # LDC архивом, а не action: политика MONOPTICAL пускает только actions от GitHub
           curl -fsSL -o ldc.7z "https://github.com/ldc-developers/ldc/releases/download/v$LDC_VERSION/ldc2-$LDC_VERSION-windows-x64.7z"
           echo "$LDC_SHA256  ldc.7z" | sha256sum -c -
@@ -185,6 +186,7 @@ jobs:
           ./ms.exe --run_tests
           python -I tests/cli_paths.py ./ms.exe
           python -I tests/monosafe/check.py ./ms.exe
+          python -I tests/http_client.py ./ms.exe
 
       - name: Package
         run: |
@@ -209,6 +211,13 @@ jobs:
             fi
           done
           ls staging/bin
+          staging/bin/ms.exe --compile build/client.exe examples/06-network/client.ms
+          objdump -p build/client.exe staging/lib/monoscript/m_std.dll > build/http-imports.txt
+          if grep -Ei 'DLL Name: .*(curl|libcrypto|libssl|libssh|nghttp|libpsl|brotli|zstd|zlib)' build/http-imports.txt; then
+            echo "::error::HTTP added a non-system DLL dependency"
+            exit 1
+          fi
+          python -I tests/http_client.py staging/bin/ms.exe
           (cd staging && "/c/Program Files/7-Zip/7z.exe" a -tzip -bd "../$ASSET" . >/dev/null)
           sha256sum "$ASSET" > "$ASSET.sha256"
 
@@ -229,6 +238,35 @@ jobs:
             "use`n|> mono.core.math`n`n[i32]main()`n|   echo(`"hello from release`")`n|   return 0`n" | Set-Content -NoNewline "$env:RUNNER_TEMP\hello.ms"
             $output = ms run "$env:RUNNER_TEMP\hello.ms"
             if ($output -notcontains "hello from release") { throw "unexpected output: $output" }
+            # Compile with the installed archives while the build tree is hidden.
+            $smoke = Join-Path $env:RUNNER_TEMP "http-smoke"
+            New-Item -ItemType Directory $smoke | Out-Null
+            Copy-Item tests/http_client.ms, tests/http_client.py -Destination $smoke
+            $compiler = "$env:RUNNER_TEMP\ms\bin\ms.exe"
+            $tools = "C:\msys64\ucrt64\bin"
+            Push-Location $smoke
+            try {
+              $env:Path = "$tools;C:\Windows\System32;C:\Windows"
+              & $compiler --compile client.exe http_client.ms
+              if ($LASTEXITCODE) { throw "HTTP client compilation failed" }
+              $imports = & "$tools\objdump.exe" -p client.exe
+              if ($LASTEXITCODE) { throw "HTTP import inspection failed" }
+              $dlls = $imports | ForEach-Object { if ($_ -match 'DLL Name:\s+(\S+)') { $Matches[1] } }
+              if (!$dlls) { throw "Missing executable imports" }
+              foreach ($dll in $dlls) {
+                Write-Host "Standalone HTTP import $dll"
+                if ($dll -notmatch '^(api|ext)-ms-' -and !(Test-Path "$env:SystemRoot\System32\$dll")) {
+                  throw "Non-system HTTP dependency $dll"
+                }
+              }
+              # Only the fixture uses absolute paths to Python and OpenSSL.
+              # Neither client may find DLLs via MSYS2 or an installation on PATH.
+              $env:Path = "C:\Windows\System32;C:\Windows"
+              & "$tools\python.exe" -I http_client.py $compiler .\client.exe
+              if ($LASTEXITCODE) { throw "Installed HTTP smoke failed" }
+            } finally {
+              Pop-Location
+            }
           } finally {
             Rename-Item mono.hidden mono
             Rename-Item build.hidden build
@@ -264,7 +302,7 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
           ```
 
-          Requires the Boehm GC library (`sudo apt install libgc1`, Fedora `gc`, Arch `gc`).
+          Requires Boehm GC, libcurl and CA certificates (`sudo apt install libgc1 libcurl4 ca-certificates` on Debian/Ubuntu).
           `ms --compile` also needs `gcc` to link executables; `ms run` does not.
           `ms plugin build` needs [Zig](https://ziglang.org/download/). `.wasm` plugins run only on Linux for now.
 

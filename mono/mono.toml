@@ -480,3 +480,8 @@ args = ["string", "string"]
 name = "ms_fs_remove_all"
 ret = "result<void>"
 args = ["string"]
+
+[[function]]
+name = "ms_http_request"
+ret = "result<i32>"
+args = ["string", "string", "array<string>", "array<u8>", "array<string>", "array<u8>"]

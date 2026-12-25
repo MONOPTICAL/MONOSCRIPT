@@ -31,4 +31,22 @@ The server assumes each request arrives in one read. A complete HTTP implementat
 
 Add a `/secret` branch to `page` that returns a nonempty body. The third request should now succeed.
 
-[All examples](../README.md) · [Source](main.ms) · [Networking](../../LANGUAGE.md#networking) · [Tasks](../../LANGUAGE.md#tasks)
+## HTTP client
+
+[`client.ms`](client.ms) takes one HTTP or HTTPS URL and prints the status, its category and the decoded text. To try it locally, start a server in this directory.
+
+```bash
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+In another terminal in the same directory, run the client twice to compare a successful response with a missing file.
+
+```bash
+ms run client.ms http://127.0.0.1:8000/README.md
+ms run client.ms http://127.0.0.1:8000/missing
+ms --verify-strict --verbose client.ms
+```
+
+Both responses have a status and a body. A connection failure or invalid text returns an error. Stop the server with Ctrl+C.
+
+[All examples](../README.md) · [Source](main.ms) · [Networking](../../LANGUAGE.md#networking) · [HTTP API](../../LANGUAGE.md#http-client) · [Tasks](../../LANGUAGE.md#tasks)

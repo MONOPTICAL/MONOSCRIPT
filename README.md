@@ -61,7 +61,7 @@ The fastest path is a [release build](https://github.com/MONOPTICAL/MONOSCRIPT/r
 curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
 ```
 
-The script installs into `~/.local` by default. Add `~/.local/bin` to `PATH` if the installer asks. `ms` needs the Boehm GC library: `sudo apt install libgc1` on Debian/Ubuntu, `gc` on Fedora and Arch.
+The script installs into `~/.local` by default. Add `~/.local/bin` to `PATH` if the installer asks. Install Boehm GC, libcurl and CA certificates with `sudo apt install libgc1 libcurl4 ca-certificates` on Debian/Ubuntu, `sudo dnf install gc libcurl ca-certificates` on Fedora or `sudo pacman -S gc curl ca-certificates` on Arch.
 
 **Windows x64** (PowerShell)
 
@@ -103,7 +103,7 @@ Or build a native executable:
 ms --compile hello hello.ms
 ```
 
-On Linux, `ms --compile` needs `gcc`. The resulting binary uses `libm_std` and Boehm GC from the MONOSCRIPT install. On Windows, compiled programs are standalone `.exe` files.
+On Linux, `ms --compile` needs `gcc`. The resulting binary uses the installed `libm_std`, which links to system Boehm GC and libcurl. On Windows, compiled programs are standalone `.exe` files.
 
 `ms` with no file opens a REPL. `ms test file.ms` runs `@test` functions. `ms --help` and `ms --version` print the rest.
 
@@ -261,7 +261,9 @@ The same front end feeds both modes: `ms run` JIT-compiles and runs, and `ms --c
 
 ## Build from source
 
-You'll need CMake 3.24+, a C++20 compiler, LLVM, `gcc` and Boehm GC. Linux also needs `dmd`; Windows source builds use MSYS2 UCRT64 and `ldc2`. The release workflow currently builds with LLVM 22.
+You'll need CMake 3.24+, a C++20 compiler, LLVM, `gcc` and Boehm GC. Linux also needs `dmd` and shared libcurl 7.62+ with TLS, asynchronous DNS and development headers (`libcurl4-openssl-dev` on Debian/Ubuntu). Windows source builds use MSYS2 UCRT64 and `ldc2`. CMake downloads a checksum-pinned libcurl and links it statically with Windows Schannel. The release workflow builds with LLVM 22.
+
+The HTTP tests use Python 3, the OpenSSL command line and loopback connections. Run `python3 -I tests/http_client.py ./ms` to test JIT and native programs with a temporary local CA. See the [HTTP client example](examples/06-network/README.md#http-client).
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
