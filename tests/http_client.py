@@ -161,7 +161,8 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, http_proxy="http://127.0.0.1:1", https_proxy="http://127.0.0.1:1",
                no_proxy="", NO_PROXY="")
     env.pop("SSL_CERT_FILE", None)
-    with server() as plain, server(tls(root, plain)) as secure:
+    with server() as plain, server(context := tls(root, plain)) as secure, server(context) as leaving:
+        leaving.handle_error = lambda *args: None  # Its clients exit in the middle of requests.
         base = f"http://127.0.0.1:{plain.server_port}"
         trusted = f"https://localhost:{secure.server_port}"
         mismatch = f"https://127.0.0.1:{secure.server_port}"
@@ -183,3 +184,26 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert "/forbidden" not in plain.paths
                 print("passed", "JIT" if command[0] == ms else "native", flags, flush=True)
         assert secure.paths == ["/json"] * (2 * len(modes)), secure.paths
+
+        if not standalone:
+            leave = root / ("leave.exe" if os.name == "nt" else "leave")
+            leave_source = source.with_name("http_exit.ms")
+            url = f"https://localhost:{leaving.server_port}/json"
+            run([ms, "--compile", leave, leave_source], env, root)
+            # A race: the old cleanup at exit crashed a sizable share of runs.
+            for command in [[ms, "run", leave_source], [leave]]:
+                run([*command, "wait", url], trust, root)
+                for _ in range(40):
+                    run([*command, "exit", url], trust, root)
+            print("passed exit during requests", flush=True)
+
+            if sys.platform == "linux":
+                # libcurl loads on the first request, so other programs work without it.
+                linked = subprocess.run(["ldd", leave], capture_output=True, text=True, check=True).stdout
+                assert "libm_std" in linked and "libcurl" not in linked, linked
+                (root / "libcurl.so.4").write_bytes(b"not a library")
+                broken = dict(env, LD_LIBRARY_PATH=str(root))
+                result = subprocess.run([ms, "run", source.parent.parent / "examples/06-network/client.ms", base],
+                                        env=broken, cwd=root, capture_output=True, text=True, timeout=30)
+                assert result.returncode == 1 and "cannot load libcurl.so.4" in result.stderr, result
+                print("passed without libcurl", flush=True)

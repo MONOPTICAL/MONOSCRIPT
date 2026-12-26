@@ -3,23 +3,95 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
+
+#if LIBCURL_VERSION_NUM < 0x073e00
+#error "libcurl 7.62 or newer is required"
+#endif
 
 enum { HEADER_LIMIT = 65536, BODY_LIMIT = 8 * 1024 * 1024 };
-static int available;
 
-// Called by ms_rt_init before spawning tasks, once per process even in the REPL.
-void ms_http_init(void) {
-    static int initialized;
-    if (initialized) return;
-    initialized = 1;
-    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return;
-    if (atexit(curl_global_cleanup) != 0) {
-        curl_global_cleanup();
+// Every libcurl function used here. Linux resolves them on the first request, so
+// programs without HTTP neither need libcurl nor pay for loading it and OpenSSL.
+#define CURL_FUNCTIONS(X) \
+    X(global_init) X(version_info) X(easy_init) X(easy_setopt) X(easy_perform) \
+    X(easy_getinfo) X(easy_cleanup) X(slist_append) X(slist_free_all)
+
+#define FIELD(name) __typeof__(&curl_##name) name;
+static struct { CURL_FUNCTIONS(FIELD) } api;
+#undef FIELD
+
+static const char *unavailable; // Why requests cannot run. Written once by load().
+
+static void start(void) {
+    // No curl_global_cleanup at exit: unfinished tasks may still be inside a transfer.
+    if (api.global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+        unavailable = "http: libcurl initialization failed";
         return;
     }
-    const curl_version_info_data *info = curl_version_info(CURLVERSION_NOW);
-    available = info && (info->features & CURL_VERSION_SSL) && (info->features & CURL_VERSION_ASYNCHDNS);
+    const curl_version_info_data *info = api.version_info(CURLVERSION_NOW);
+    if (!info || !(info->features & CURL_VERSION_SSL) || !(info->features & CURL_VERSION_ASYNCHDNS))
+        unavailable = "http: TLS or asynchronous DNS unavailable";
 }
+
+#ifdef _WIN32
+static BOOL CALLBACK load(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+    (void)once; (void)parameter; (void)context;
+#define BIND(name) api.name = curl_##name;
+    CURL_FUNCTIONS(BIND)
+#undef BIND
+    start();
+    return TRUE;
+}
+
+static void ensure_loaded(void) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, load, NULL, NULL);
+}
+#else
+extern void GC_disable(void);
+extern void GC_enable(void);
+
+static void load_library(void) {
+    void *library = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        unavailable = "http: cannot load libcurl.so.4";
+        return;
+    }
+#define BIND(name) \
+    if (!(api.name = (__typeof__(api.name))dlsym(library, "curl_" #name))) { \
+        unavailable = "http: incompatible libcurl.so.4"; \
+        return; \
+    }
+    CURL_FUNCTIONS(BIND)
+#undef BIND
+    // OpenSSL frees its state in its own exit handler while unfinished tasks still use it.
+    // The first initialization decides, so opt out before curl does it. dlsym also searches
+    // libcurl's dependencies and finds nothing when curl uses another TLS library.
+    int (*init_crypto)(unsigned long long, const void *) =
+        (int (*)(unsigned long long, const void *))dlsym(library, "OPENSSL_init_crypto");
+    if (init_crypto) init_crypto(0x00080000ULL, NULL); // OPENSSL_INIT_NO_ATEXIT
+    start();
+}
+
+static void load(void) {
+    // Boehm walks the loaded libraries with all threads stopped. It would deadlock
+    // on the loader lock if this thread were stopped inside dlopen.
+    GC_disable();
+    load_library();
+    GC_enable();
+}
+
+static void ensure_loaded(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, load);
+}
+#endif
 
 struct Buffer {
     char *data;
@@ -140,13 +212,14 @@ int ms_http_transfer(const char *method, const char *url, const char *const *hea
     if (!host || !*host || strchr("/?#", *host) || memchr(host, '@', strcspn(host, "/?#"))) return -1;
     for (const unsigned char *p = (const unsigned char *)url; *p; ++p)
         if (*p <= 32 || *p == 127 || *p == '\\') return -1;
-    if (!available) { *error = "http: TLS or asynchronous DNS unavailable"; return -2; }
+    ensure_loaded();
+    if (unavailable) { *error = unavailable; return -2; }
 
     struct Transfer t = {0};
     struct curl_slist *list = NULL;
     int result = -2;
     *error = "http: transport setup failed";
-    CURL *curl = curl_easy_init();
+    CURL *curl = api.easy_init();
     if (!curl) return result;
     size_t remaining = HEADER_LIMIT;
     for (int i = 0; i < count; i++) {
@@ -163,11 +236,11 @@ int ms_http_transfer(const char *method, const char *url, const char *const *hea
             goto done;
         }
         remaining -= n;
-        struct curl_slist *next = curl_slist_append(list, headers[i]);
+        struct curl_slist *next = api.slist_append(list, headers[i]);
         if (!next) goto done;
         list = next;
     }
-#define SET(option, value) do { if (curl_easy_setopt(curl, CURLOPT_##option, value) != CURLE_OK) goto done; } while (0)
+#define SET(option, value) do { if (api.easy_setopt(curl, CURLOPT_##option, value) != CURLE_OK) goto done; } while (0)
     SET(URL, url);
     SET(DISALLOW_USERNAME_IN_URL, 1L);
     // A dynamically linked runtime can be older than the build headers.
@@ -197,9 +270,9 @@ int ms_http_transfer(const char *method, const char *url, const char *const *hea
         SET(COPYPOSTFIELDS, length ? data : "");
     }
 #undef SET
-    CURLcode code = curl_easy_perform(curl);
+    CURLcode code = api.easy_perform(curl);
     long status = 0;
-    if (code == CURLE_OK && curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK &&
+    if (code == CURLE_OK && api.easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK &&
         status >= 100 && status <= 599) {
         ms_http_store(out_headers, out_body, t.headers.data, t.headers.length, t.body.data, t.body.length);
         result = (int)status;
@@ -222,8 +295,8 @@ int ms_http_transfer(const char *method, const char *url, const char *const *hea
         result = -1;
     } else *error = "http: transfer failed";
 done:
-    curl_easy_cleanup(curl);
-    curl_slist_free_all(list);
+    api.easy_cleanup(curl);
+    api.slist_free_all(list);
     free(t.headers.data);
     free(t.body.data);
     return result;

@@ -302,7 +302,8 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
           ```
 
-          Requires Boehm GC, libcurl and CA certificates (`sudo apt install libgc1 libcurl4 ca-certificates` on Debian/Ubuntu).
+          Requires the Boehm GC library (`sudo apt install libgc1`, Fedora `gc`, Arch `gc`).
+          Programs that use `mono.net.http` also need libcurl and CA certificates (`sudo apt install libcurl4 ca-certificates`).
           `ms --compile` also needs `gcc` to link executables; `ms run` does not.
           `ms plugin build` needs [Zig](https://ziglang.org/download/). `.wasm` plugins run only on Linux for now.
 

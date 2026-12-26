@@ -95,8 +95,9 @@ if(LLVM_FOUND)
         COMMENT "Building D shared library: ${D_LIB}"
     )
   else()
-    find_package(CURL 7.62 REQUIRED)
-    target_link_libraries(ms_http PRIVATE CURL::libcurl)
+    # Only the headers: http.c loads libcurl.so.4 on the first request
+    find_path(CURL_INCLUDE_DIR curl/curl.h REQUIRED)
+    target_include_directories(ms_http PRIVATE ${CURL_INCLUDE_DIR})
     set(D_LIB ${CMAKE_BINARY_DIR}/libm_std.so) # Путь к .so библиотеке
 
     # Создаём .so библиотеку из .d файлов.
@@ -105,7 +106,7 @@ if(LLVM_FOUND)
     add_custom_command(
         OUTPUT ${D_LIB}
         COMMAND dmd "-I${CMAKE_SOURCE_DIR}" -betterC -O -inline -shared -fPIC -L-lgc -of=${D_LIB} ${D_SOURCES}
-                $<TARGET_OBJECTS:ms_http> "-L$<TARGET_FILE:CURL::libcurl>"
+                $<TARGET_OBJECTS:ms_http> -L-ldl -L-lpthread
         DEPENDS ${D_SOURCES} ms_http $<TARGET_OBJECTS:ms_http>
         COMMENT "Building D shared library: ${D_LIB}"
     )

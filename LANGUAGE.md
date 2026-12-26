@@ -1419,6 +1419,8 @@ Both `http.get(url)` and `http.request(method, url, headers, body)` return `resu
 
 Use explicit `http://` or `https://` URLs without credentials. The client ignores ambient proxies and never follows redirects. HTTPS verifies the chain and hostname using libcurl's default trust settings. Set `SSL_CERT_FILE` in the host process to supply a PEM CA file for a private issuer. There is no verification bypass.
 
+On Linux, the first request loads `libcurl.so.4` from the system. If it is missing or lacks TLS or asynchronous DNS, every request returns an error with code 2. Programs that send no requests do not need libcurl.
+
 The connect timeout is 3 seconds including DNS and TLS. The entire transfer has a 5-second deadline. Each body is limited to 8 MiB. Caller-supplied headers including CRLF may total 65,536 bytes. The same separate limit covers all received header bytes including status lines, interim responses and trailers. Request fields must have a token name and a nonempty value without control characters other than tabs. The client reserves `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade` and `Trailer`.
 
 Errors carry a code and a message without the URL or headers. Code 1 means invalid input, 2 means setup or transfer failure, 3 means a size limit or malformed response field, 4 means timeout and 5 means TLS handshake or certificate failure. See the [runnable client](examples/06-network/client.ms).
