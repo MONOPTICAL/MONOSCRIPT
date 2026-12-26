@@ -294,6 +294,7 @@ static const std::map<std::string,Signature> signatures = {
     {"bind",{3,{{1,2,false,false,"address"}}}},
     {"accept",{3,{{1,2,true,true,"address"}}}},
     {"getsockname",{3,{{1,2,true,true,"address"}}}},
+    {"ms_lookup_next",{3,{{1,2,true,false,"address"}}}},
     {"setsockopt",{5,{{3,4,false,false,"option"}}}}};
 
 static const std::map<std::string,size_t> plain = { // Указателей не берут, память испортить не могут
@@ -302,7 +303,8 @@ static const std::map<std::string,size_t> plain = { // Указателей не
     // Рантайм std. Указатель сюда приходит из закрытого поля NetSocket, где бывает только null или ответ ms_handle_new,
     // а чужой extern с именем ms_ парсер не пропустит
     {"ms_handle_new",1}, {"ms_handle_enter",1}, {"ms_handle_leave",1}, {"ms_handle_close",1},
-    {"ms_connect_deadline",1}, {"ms_socket_blocking",2}, {"ms_connect_wait",3}};
+    {"ms_connect_deadline",1}, {"ms_socket_blocking",2}, {"ms_connect_wait",4},
+    {"ms_cancel_new",0}, {"ms_cancel_set",1}, {"ms_cancel_get",1}, {"ms_lookup_new",4}, {"ms_lookup_run",3}, {"ms_lookup_free",1}};
 
 // Функции C, про которые знаем всё: пишут только туда, куда им дали указатель, и это место мы проверяем. Указатель бывает
 // на числа и структуры C, поэтому длину массива MONOSCRIPT они поменять не могут

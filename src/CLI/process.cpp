@@ -98,6 +98,14 @@ ProcessResult runProcess(const std::vector<std::string>& argv, const std::string
 
 int currentProcessId() { return _getpid(); }
 
+void pinLibrary(void* handle)
+{
+    HMODULE module = nullptr;
+    if (handle)
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           static_cast<LPCWSTR>(handle), &module);
+}
+
 #else
 
 #include <cerrno>

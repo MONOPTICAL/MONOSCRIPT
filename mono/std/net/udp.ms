@@ -19,13 +19,13 @@ use mono.net.socket
 |   |   return self.socket.close()
 |
 |   [result<void>]sendTo(NetAddress: peer, array<u8>: buffer)
-|   |   if !self.socket.isOpen(): return err("socket closed")
-|   |   if len(buffer) > 65507: return err("datagram too large")
+|   |   if !self.socket.isOpen(): return err(sockets.closedCode(), "socket closed")
+|   |   if len(buffer) > 65507: return err(sockets.invalidCode(), "datagram too large")
 |   |   return self.socket.sendTo(peer, buffer)
 |
 |   // Resolves host on every call; for many packets resolve once with sockets.resolve and send to the address
 |   [result<void>]sendTo(string: host, i32: port, array<u8>: buffer)
-|   |   if !self.socket.isOpen(): return err("socket closed")
+|   |   if !self.socket.isOpen(): return err(sockets.closedCode(), "socket closed")
 |   |   // IPv4 first: a lost datagram does not tell that nobody listens on the other address
 |   |   return self.sendTo(sockets.resolve(host, port, 2)?, buffer)
 |
@@ -38,7 +38,7 @@ use mono.net.socket
 |   |   return ok(packet)
 
 [namespace]udp
-|   // host "" binds all interfaces, port 0 picks a free port
+|   // host "" binds all IPv4 interfaces, "::" all IPv4 and IPv6 ones, port 0 picks a free port
 |   [result<UdpSocket>]bind(string: host, i32: port)
 |   |   UdpSocket bound = UdpSocket()
 |   |   bound.socket.bind(host, port, 2)?

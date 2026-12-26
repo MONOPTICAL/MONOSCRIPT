@@ -1038,6 +1038,8 @@ void ASTGen::visit(CallNode& node) {
     LogWarning("visit не реализован для CallNode: " + node.callee);
     // Сначала в модуле ищем хуйню
     llvm::Function* calleeFunc = context.TheModule->getFunction(node.callee);
+    // Символ C из extern программа зовёт через обёртку (netos.recv), а просто recv это канал. ms_* объявляет только std
+    if (calleeFunc && calleeFunc->hasFnAttribute("ms.ffi") && !node.callee.starts_with("ms_")) calleeFunc = nullptr;
 
     // keep(x), где keep это параметр типа func: вызов по адресу
     if (node.functionValueType) {

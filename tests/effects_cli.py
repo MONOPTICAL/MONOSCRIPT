@@ -16,7 +16,7 @@ def run(path, *args, status=0):
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "demo.ms"
-    for call in ['ms_http_request("GET", url, [], [], [], [])', 'http.get(url)']:
+    for call in ['ms_http_read_all(ms_http_new(), [])', 'http.get(url)']:
         source = ('use mono.net.http\n[void]fetch(string: url)\n'
                   f'|   _ ^= {call}\n[i32]main()\n|   return 0\n')
         path.write_text(source)

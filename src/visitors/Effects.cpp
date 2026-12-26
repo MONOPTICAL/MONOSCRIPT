@@ -2,6 +2,7 @@
 #include "headers/Effects.h"
 #include "../errors/headers/ErrorEngine.h"
 #include "../loader/headers/project.h"
+#include <functional>
 #include <fstream>
 #include <algorithm>
 #include <deque>
@@ -33,7 +34,20 @@ Set primitive(const FunctionNode& f) {
         {"echo",{"io.stdout"}}, {"print",{"io.stdout"}}, {"eecho",{"io.stderr"}},
         {"input",{"io.stdin"}}, {"ms_os_args",{"env.read"}},
         {"ms_time_wall",{"time.read"}}, {"ms_time_monotonic",{"time.read"}}, {"ms_time_sleep",{"time.read"}},
-        {"ms_http_request",{"net.connect","net.write","net.read","state.mutate"}},
+        // Сервер: разбор готовых байт и общее состояние, сеть только через mono.net.socket
+        {"ms_httpd_parser",{}}, {"ms_httpd_reset",{"state.mutate"}}, {"ms_httpd_feed",{"state.mutate"}},
+        {"ms_httpd_state",{}}, {"ms_httpd_number",{}}, {"ms_httpd_method",{}}, {"ms_httpd_target",{}},
+        {"ms_httpd_headers",{"state.mutate"}}, {"ms_httpd_take",{"state.mutate"}}, {"ms_gate_new",{}},
+        {"ms_gate_listen",{"state.mutate"}}, {"ms_gate_listener",{}}, {"ms_gate_start",{"state.mutate"}},
+        {"ms_gate_enter",{"state.mutate"}}, {"ms_gate_leave",{"state.mutate"}}, {"ms_gate_busy",{"state.mutate"}},
+        {"ms_gate_stopping",{}}, {"ms_gate_stop",{"state.mutate"}}, {"ms_gate_next",{"state.mutate"}}, {"ms_gate_wait",{}},
+        {"ms_gate_finish",{"state.mutate"}}, {"ms_gate_join",{}},
+        // Запрос идёт внутри вызова, который чего-то ждёт, поэтому делать всё может любой из них
+        {"ms_http_new",{}}, {"ms_http_start",{"net.connect","net.write","net.read"}},
+        {"ms_http_status",{"net.connect","net.write","net.read"}}, {"ms_http_headers",{"state.mutate"}},
+        {"ms_http_read",{"net.connect","net.write","net.read","state.mutate"}},
+        {"ms_http_read_all",{"net.connect","net.write","net.read","state.mutate"}},
+        {"ms_http_write",{"net.connect","net.write","net.read"}}, {"ms_http_close",{"state.mutate"}},
         {"readFile",{"fs.read"}}, {"writeFile",{"fs.write"}}, {"appendFile",{"fs.write"}},
         {"ms_fs_read_bytes",{"fs.read"}}, {"ms_fs_write_bytes",{"fs.write"}},
         {"ms_fs_stat",{"fs.read"}}, {"ms_fs_names",{"fs.read"}}, {"ms_fs_mkdir",{"fs.write"}},
@@ -173,13 +187,29 @@ void EffectAnalysis::add(ASTNode& site, std::string effect) {
     graph[current].push_back({site.line,site.column,{}, {}, {effect},effect,created});
 }
 
+EffectAnalysis::Target EffectAnalysis::named(const std::string& name) {
+    if (auto known = bindings[current].find(name); known != bindings[current].end()) return known->second;
+    for (auto& [type,parameter] : current->parameters)
+        if (name == parameter && type->toString().starts_with("func<")) return {nullptr,name};
+    if (auto lambda = captured.find(current); lambda != captured.end() && lambda->second.targets.contains(name))
+        return {nullptr,name};
+    return {};
+}
+
+// Звать до разбора тела лямбды
+void EffectAnalysis::capture(FunctionNode& lambda) {
+    if (!current) return;
+    auto& from = captured[&lambda];
+    from.creator = current;
+    for (auto& [type,name] : lambda.captures)
+        if (type->toString().starts_with("func<")) from.targets[name] = named(name);
+}
+
 EffectAnalysis::Target EffectAnalysis::resolve(const std::shared_ptr<ASTNode>& value) {
     if (auto lambda = std::dynamic_pointer_cast<LambdaNode>(value)) return {lambda->lifted.get(),{}};
     if (auto id = std::dynamic_pointer_cast<IdentifierNode>(value)) {
         if (id->referencedFunction) return {id->referencedFunction.get(),{}};
-        if (bindings[current].contains(id->name)) return bindings[current].at(id->name);
-        for (auto& [type,name] : current->parameters)
-            if (id->name == name && type->toString().starts_with("func<")) return {nullptr,name};
+        return named(id->name);
     }
     return {};
 }
@@ -274,9 +304,7 @@ void EffectAnalysis::indirect(CallNode& site, std::shared_ptr<ASTNode> value) {
         return;
     }
     Target t = resolve(value);
-    if (!value && bindings[current].contains(site.callee)) t = bindings[current].at(site.callee);
-    else if (!value) for (auto& [type,name] : current->parameters)
-        if (name == site.callee) t.parameter = name;
+    if (!value) t = named(site.callee);
     if (!t.function && t.parameter.empty()) return add(site,"unknown");
     if (t.function) return call(site,t.function,site.arguments);
     graph[current].push_back({site.line,site.column,t,{}, {},site.callee,created});
@@ -358,11 +386,19 @@ void EffectAnalysis::finish(const CLIOptions& options) {
         if (!f->body) return primitive(*f);
         return f->effectsDeclared ? f->declaredEffects : f->inferredEffects;
     };
-    auto callback = [&](Fn caller, const Target& target) -> Set {
+    std::function<Set(Fn, const Target&)> callback;
+    auto fromCreator = [&](Fn caller, Fn lambda, const std::string& name) -> Set {
+        auto from = captured.find(lambda);
+        if (from == captured.end() || from->second.creator != caller || !from->second.targets.contains(name)) return {"unknown"};
+        return callback(caller,from->second.targets.at(name));
+    };
+    callback = [&](Fn caller, const Target& target) -> Set {
         if (target.function) {
             Set result;
-            for (auto& e : summary(target.function))
-                result.insert(e.starts_with('$') ? "unknown" : e);
+            for (auto& e : summary(target.function)) {
+                if (e.starts_with('$')) result.merge(fromCreator(caller,target.function,e.substr(1)));
+                else result.insert(e);
+            }
             return result;
         }
         if (target.parameter.empty()) return {"unknown"};
@@ -381,7 +417,7 @@ void EffectAnalysis::finish(const CLIOptions& options) {
                 result.insert(e);
                 continue;
             }
-            Set bound{"unknown"};
+            Set bound = fromCreator(caller,target,e.substr(1));
             for (auto& [i,arg] : edge.arguments)
                 if (target->parameters[i].second == e.substr(1)) bound = callback(caller,arg);
             result.insert(bound.begin(),bound.end());

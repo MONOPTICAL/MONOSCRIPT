@@ -3,7 +3,7 @@ module mono.std.core.fs;
 import core.stdc.stdio : FILE, fclose, fread, fwrite, ferror, snprintf;
 import core.stdc.stdlib : malloc, realloc, free;
 import core.stdc.string : memchr, memcpy, strlen, strcmp, strerror;
-import core.stdc.errno : errno, ENOENT, EACCES, EPERM, EISDIR, ENOTDIR, EEXIST, ENOSPC, ENOTEMPTY, EINVAL, EIO;
+import core.stdc.errno : errno, ENOENT, EACCES, EPERM, EISDIR, ENOTDIR, EEXIST, ENOSPC, ENOTEMPTY, EINVAL, EIO, ENOMEM;
 import core.atomic : atomicOp;
 import mono.std.core.abi : MsArray, newArray, stringFromBytes, stringFromCString, MsResult,
     MsResultVoid, MsPanicContext, resultOk, resultErr, resultVoidOk, resultVoidErr;
@@ -333,18 +333,23 @@ extern(C) MsResultVoid* ms_fs_rename(const(char)* src, const(char)* dst)
 // Эксклюзивное создание исключает обнуление исходника при копировании на себя.
 extern(C) MsResultVoid* ms_fs_copy(const(char)* src, const(char)* dst)
 {
+    import core.stdc.stdlib : free, malloc;
+    enum size = 65536;
+    // Не на стеке: кадр больше страницы требует на Windows __chkstk, а его в MinGW нет
+    auto buf = cast(ubyte*) malloc(size);
+    if (!buf) return failure("copy", src, ENOMEM);
+    scope(exit) free(buf);
     auto input = openFile(src, "rb");
     if (!input) return failure("copy", src, errno);
     scope(exit) fclose(input);
     auto output = openFile(dst, "wbx");
     if (!output) return failure("copy", dst, errno);
-    ubyte[65536] buf = void;
     int e = 0;
     while (true) {
-        auto n = fread(buf.ptr, 1, buf.length, input);
+        auto n = fread(buf, 1, size, input);
         if (ferror(input)) { e = errno ? errno : EIO; break; }
         if (!n) break;
-        if (fwrite(buf.ptr, 1, n, output) != n) { e = errno ? errno : EIO; break; }
+        if (fwrite(buf, 1, n, output) != n) { e = errno ? errno : EIO; break; }
     }
     if (fclose(output) && !e) e = errno ? errno : EIO;
     if (e) {

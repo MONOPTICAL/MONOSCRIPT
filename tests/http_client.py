@@ -2,16 +2,19 @@
 
 The two-argument install smoke needs no compiler or tools on the client PATH.
 """
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
-import ssl
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves it out
+from http_certificate import tls
 
 BAD_FIELDS = {
     "/bad-name": b"Bad Name: invalid",
@@ -104,32 +107,6 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"page")
 
 
-def tls(root, plain):
-    def openssl(*args):
-        tool = Path(sys.executable).with_name("openssl.exe") if standalone and os.name == "nt" else "openssl"
-        subprocess.run([tool, *args], cwd=root, check=True, timeout=30,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-
-    key = ["-newkey", "rsa:2048", "-nodes", "-batch"]
-    openssl("req", "-x509", *key, "-days", "1", "-subj", "/CN=HTTP test CA",
-            "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", "ca.key", "-out", "ca.pem")
-    openssl("req", "-new", *key, "-subj", "/CN=localhost", "-keyout", "server.key", "-out", "server.csr")
-    # Give Schannel a local revocation list so it can check the leaf normally.
-    (root / "index").touch()
-    (root / "ca.conf").write_text("[ca]\ndefault_ca=test\n[test]\ndatabase=index\n"
-                                  "certificate=ca.pem\nprivate_key=ca.key\ndefault_md=sha256\n")
-    openssl("ca", "-config", "ca.conf", "-gencrl", "-crldays", "1", "-out", "ca.crl")
-    openssl("crl", "-in", "ca.crl", "-outform", "DER", "-out", "ca.der")
-    plain.crl = (root / "ca.der").read_bytes()
-    (root / "extensions").write_text("subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n"
-                                      f"crlDistributionPoints=URI:http://127.0.0.1:{plain.server_port}/ca.crl\n")
-    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-            "-CAcreateserial", "-days", "1", "-extfile", "extensions", "-out", "server.pem")
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(root / "server.pem", root / "server.key")
-    return context
-
-
 @contextmanager
 def server(context=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
@@ -156,12 +133,13 @@ def run(command, env, cwd):
 ms = Path(sys.argv[1]).resolve()
 source = Path(__file__).resolve().with_name("http_client.ms")
 standalone = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
+openssl = Path(sys.executable).with_name("openssl.exe") if standalone and os.name == "nt" else "openssl"
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     env = dict(os.environ, http_proxy="http://127.0.0.1:1", https_proxy="http://127.0.0.1:1",
                no_proxy="", NO_PROXY="")
     env.pop("SSL_CERT_FILE", None)
-    with server() as plain, server(context := tls(root, plain)) as secure, server(context) as leaving:
+    with server() as plain, server(context := tls(root, plain, openssl)) as secure, server(context) as leaving:
         leaving.handle_error = lambda *args: None  # Its clients exit in the middle of requests.
         base = f"http://127.0.0.1:{plain.server_port}"
         trusted = f"https://localhost:{secure.server_port}"
@@ -193,8 +171,8 @@ with tempfile.TemporaryDirectory() as tmp:
             # A race: the old cleanup at exit crashed a sizable share of runs.
             for command in [[ms, "run", leave_source], [leave]]:
                 run([*command, "wait", url], trust, root)
-                for _ in range(40):
-                    run([*command, "exit", url], trust, root)
+                with ThreadPoolExecutor(4) as pool:
+                    list(pool.map(lambda _: run([*command, "exit", url], trust, root), range(40)))
             print("passed exit during requests", flush=True)
 
             if sys.platform == "linux":

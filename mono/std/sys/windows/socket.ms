@@ -9,24 +9,21 @@
 |   u32 ip6d
 |   u32 scope             // IPv6 interface number for link-local addresses, in host order
 
-[struct]NetAddrInfo @repr(C)
-|   i32 flags
-|   i32 family
-|   i32 kind
-|   i32 protocol
-|   usize length
-|   ptr<void> canonical
-|   ptr<NetAddress> address
-|   ptr<NetAddrInfo> next
-
 // Компилятор верит эффектам, которые объявлены здесь, поэтому они должны быть правдой.
 // @effects() значит, что функция трогает только свой дескриптор и наружу ничего не делает
 [extern]netos("ws2_32")
 |   // Общий номер сокета из mono/std/core/handles.d
-|   // Подключение с пределом времени из mono/std/net/connect_native.d
+|   // Поиск имени и подключение со сроком и отменой из mono/std/net/connect_native.d
+|   [ptr<void>]ms_cancel_new() @effects()
+|   [void]ms_cancel_set(ptr<void>: flag) @effects(state.mutate)
+|   [i32]ms_cancel_get(ptr<void>: flag) @effects()
+|   [ptr<void>]ms_lookup_new(cstr: host, i32: port, i32: kind, i32: numeric) @effects()
+|   [i32]ms_lookup_run(ptr<void>: search, i64: deadline, ptr<void>: cancel) @effects(net.connect)
+|   [i32]ms_lookup_next(ptr<void>: search, ptr<NetAddress>: output, u32: size) @effects()
+|   [void]ms_lookup_free(ptr<void>: search) @effects()
 |   [i64]ms_connect_deadline(i32: milliseconds) @effects()
 |   [i32]ms_socket_blocking(i64: fd, i32: blocking) @effects()
-|   [i32]ms_connect_wait(i64: fd, i64: deadline, i32: addresses) @effects(net.connect)
+|   [i32]ms_connect_wait(i64: fd, i64: deadline, i32: addresses, ptr<void>: cancel) @effects(net.connect)
 |   [ptr<void>]ms_handle_new(i64: fd) @effects()
 |   [i64]ms_handle_enter(ptr<void>: handle) @effects()
 |   [i64]ms_handle_leave(ptr<void>: handle) @effects()
@@ -35,8 +32,6 @@
 |   [i32]WSACleanup() @effects()
 |   [i32]WSAGetLastError() @effects()
 |   [i32]closesocket(isize: fd) @effects()
-|   [i32]getaddrinfo(cstr: host, cstr: service, ptr<NetAddrInfo>: hints, ptr<ptr<NetAddrInfo>>: output) @effects(net.connect)
-|   [void]freeaddrinfo(ptr<NetAddrInfo>: first) @effects()
 |   [isize]socket(i32: family, i32: kind, i32: protocol) @effects()
 |   [i32]connect(isize: fd, ptr<NetAddress>: address, i32: size) @effects(net.connect)
 |   [i32]bind(isize: fd, ptr<NetAddress>: address, i32: size) @effects(net.listen)

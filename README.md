@@ -239,6 +239,8 @@ The language already has functions, modules, arrays, maps, structs, generics, la
 | `mono.core.arrays`, `maps`, `option` | collections and optional fields |
 | `mono.json` | parse and write JSON |
 | `mono.net.tcp`, `mono.net.udp` | blocking IPv4 and IPv6 sockets, line and block reads |
+| `mono.net.url` | parse and build URLs, relative links, query parameters |
+| `mono.net.http`, `mono.net.httpserver` | HTTP and HTTPS client, HTTP/1.1 server |
 | `mono.tests` | `assert`, `assert_eq`, `assert_panics` |
 
 Import a module with `use`, then call through its namespace. The public names are in [LANGUAGE.md](LANGUAGE.md#standard-library-modules).
@@ -265,7 +267,7 @@ The same front end feeds both modes: `ms run` JIT-compiles and runs, and `ms --c
 
 You'll need CMake 3.24+, a C++20 compiler, LLVM, `gcc` and Boehm GC. Linux also needs `dmd` and libcurl 7.62+ headers (`libcurl4-openssl-dev` on Debian/Ubuntu). Windows source builds use MSYS2 UCRT64 and `ldc2`. CMake downloads a checksum-pinned libcurl and links it statically with Windows Schannel. The release workflow builds with LLVM 22.
 
-The HTTP tests use Python 3, the OpenSSL command line and loopback connections. Run `python3 -I tests/http_client.py ./ms` to test JIT and native programs with a temporary local CA. See the [HTTP client example](examples/06-network/README.md#http-client).
+The HTTP tests use Python 3, the OpenSSL command line and loopback connections. Run `python3 -I tests/http_client.py ./ms` to test JIT and native programs with a temporary local CA. `tests/http_features.py` and `tests/http_server.py` test the rest of the client and the server the same way. See the [HTTP client example](examples/06-network/README.md#http-client).
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release

@@ -289,7 +289,7 @@ def http_permissions(root):
     files(root, {"net/monoscript.toml": manifest("net"),
                  "app/src/main.ms": "use net\n" + MAIN + "|   return 0\n"})
     network = ["net.connect", "net.read", "net.write"]
-    for call in ['ms_http_request("GET", url, [], [], [], [])', 'http.get(url)']:
+    for call in ['ms_http_read_all(ms_http_new(), [])', 'http.get(url)']:
         files(root, {"net/src/net.ms": f'use mono.net.http\n[void]fetch(string: url)\n|   _ ^= {call}\n'})
         for allowed in [network, ["fs.read"]] + [[e for e in network if e != missing] for missing in network]:
             effects = ", ".join(f'"{e}"' for e in allowed)

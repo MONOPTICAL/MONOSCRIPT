@@ -570,7 +570,8 @@ int runFrontendTests(const std::vector<std::string>& checkCommand, const std::ve
         if (!entry.is_regular_file() || entry.path().extension() != ".ms") continue;
         TestCase test;
         if (!loadTest(entry.path(), test)) continue;
-        if (!filter.empty() && fs::relative(entry.path(), testsDir).string().find(filter) == std::string::npos) continue;
+        // На Windows путь с обратными косыми, а lib/ должен работать везде
+        if (!filter.empty() && fs::relative(entry.path(), testsDir).generic_string().find(fs::path(filter).generic_string()) == std::string::npos) continue;
         tests.push_back(test);
     }
     std::sort(tests.begin(), tests.end(), [](const TestCase& a, const TestCase& b) { return a.path < b.path; });

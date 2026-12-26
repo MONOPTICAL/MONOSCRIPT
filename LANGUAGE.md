@@ -378,7 +378,7 @@ use mono.core.fs
 
 - `@effects()` requires an empty set. `@pure` also enforces ownership and aliasing rules. A user-declared `@pure` extern contributes `ffi`. Its enclosing `unsafe` block contributes `mem.unsafe`.
 - `@effects(fs.*)` expands to the current filesystem effects. Unknown and duplicate names are errors.
-- A callback name in the list stands for the effects of the argument at that call site. This also works through forwarding functions. To restrict a parameter, write `@pure func<i32, i32>: f` or `@effects(io.stdout) func<void>: f`. A bounded callback contributes its upper bound when called.
+- A callback name in the list stands for the effects of the argument at that call site. This also works through forwarding functions and lambdas that capture the callback. To restrict a parameter, write `@pure func<i32, i32>: f` or `@effects(io.stdout) func<void>: f`. A bounded callback contributes its upper bound when called.
 - For an indexed call through a map or array of functions, the compiler combines the effects of the possible targets across all keys. It tracks literals, indexed writes, aliases, factory returns and struct fields. A collection supplied by an unknown caller or containing an unresolved callback still contributes `unknown`. Reassignment of function values is conservative. An unresolved effect does not fit a declaration unless it lists `unknown`.
 - `@strict` requires a declaration for effectful functions. A missing or exceeded bound gives E0421 with a call path. E0422 identifies an incompatible callback.
 
@@ -1158,9 +1158,11 @@ Import a module with `use`. Functions generally live under the namespace in the 
 | [`mono.log`](mono/std/log.ms) | [`log.create`, `log.capture`](#logging) |
 | [`mono.core.fs`](mono/std/core/fs.ms) | [`fs.readFile`, `fs.writeFile`, `fs.walk`](#files) |
 | [`mono.core.path`](mono/std/core/path.ms) | [`path.join`, `path.normalize`](#paths) |
-| [`mono.net.socket`](mono/std/net/socket.ms) | [`NetAddress`, `sockets.resolve`, `sockets.timedOut`](#networking) |
+| [`mono.net.socket`](mono/std/net/socket.ms) | [`NetAddress`, `NetCancel`, `sockets.resolve`, `sockets.reason`](#networking) |
 | [`mono.net.tcp`](mono/std/net/tcp.ms) | [`tcp.connect`, `tcp.listen`](#networking) |
+| [`mono.net.url`](mono/std/net/url.ms) | [`url.parse`, `url.resolve`, `url.parseQuery`, `url.encode`](#urls) |
 | [`mono.net.http`](mono/std/net/http.ms) | [HTTP and HTTPS client](#http-client) |
+| [`mono.net.httpserver`](mono/std/net/httpserver.ms) | [HTTP/1.1 server](#http-server) |
 | [`mono.net.udp`](mono/std/net/udp.ms) | [`udp.bind`](#networking) |
 | [`mono.json`](mono/std/json.ms) | [`json.Value`, `json.parse`, `json.stringify`](#json) |
 | [`mono.tests`](mono/std/tests.ms) | [`assert`, `assert_eq`, `assert_err`, `assert_panics`](#testing) |
@@ -1513,9 +1515,11 @@ Compare errors with `fs.INVALID` (1), `fs.OUT_OF_RANGE` (2), `fs.NOT_FOUND` (3),
 
 `mono.net.tcp` and `mono.net.udp` use blocking sockets over IPv4 and IPv6. Ports range from 0 through 65535. Bind to port 0 to let the OS pick a port.
 
-An empty host listens on all interfaces for both IPv4 and IPv6, or for IPv4 alone if the system has no IPv6. Use `"0.0.0.0"` to accept only IPv4. The host `"::"` accepts both too. IPv4 peers always appear as `127.0.0.1`, never as `::ffff:127.0.0.1`. Write IPv6 hosts without brackets: `tcp.connect("::1", 8080)`.
+An empty host listens on all IPv4 interfaces, the same as `"0.0.0.0"`. The host `"::"` accepts both IPv4 and IPv6. IPv4 peers always appear as `127.0.0.1`, never as `::ffff:127.0.0.1`. Write IPv6 hosts without brackets: `tcp.connect("::1", 8080)`.
 
 `tcp.connect` tries every address of the name in the order of the system resolver until one succeeds. A bind to a name tries IPv4 addresses first. The hostname overload of UDP `sendTo` resolves a single address per call, IPv4 if the name has one. So does `sockets.resolve`, while `sockets.resolveAll` returns all addresses of both families. Import `mono.net.socket` for `sockets.host`, `sockets.port`, `sockets.format`, `sockets.resolve` and `sockets.resolveAll`.
+
+`sockets.parse("[::1]:80")` reads an address with a port and never asks a name server. `sockets.split("example.org:80")` gives a `HostPort` with `host` and `port`, the host may be a name. `sockets.join(host, port)` is the opposite and adds brackets where IPv6 needs them.
 
 Close each socket explicitly, including on error paths. The GC does not close sockets. Copies of a socket, including those captured by `spawn`, share a handle. Closing one closes all copies and wakes tasks waiting in `accept`, `read` or `receive` with a `socket closed` error.
 
@@ -1539,6 +1543,7 @@ If the write fails, `?` returns the write error after closing the stream. If the
 | `tcp.listen(host, port)`, `listener.accept()` | A `TcpListener` and a connected `TcpStream`, respectively |
 | `tcp.connect(host, port)` | A connected `TcpStream` |
 | `tcp.connect(host, port, ms)` | The same, but gives up after `ms` milliseconds with the error `timed out`. Zero means no limit of its own |
+| `tcp.connect(host, port, ms, stop)` | The same, but `stop.cancel()` in another task ends it with the error `canceled`. `stop` is a `NetCancel` from `mono.net.socket` |
 | `stream.write(text)`, `stream.write(buffer)` | Writes a string or all bytes of an `array<u8>`, looping over partial sends |
 | `stream.read(buffer)` | Number of bytes read into an existing `array<u8>`. Zero with a nonempty buffer means EOF |
 | `stream.readText()` | A text chunk, empty at EOF. Invalid UTF-8 is an error. Use binary reads for embedded NULs or protocol framing |
@@ -1555,7 +1560,23 @@ If the write fails, `?` returns the write error after closing the stream. If the
 | `stream.setTimeout(ms)`, `listener.setTimeout(ms)`, `socket.setTimeout(ms)` | Set the blocking I/O timeout in milliseconds. Zero restores indefinite waits. Negative values return an error. |
 | `close()` | Closes the socket for all its copies. Repeated calls are allowed |
 
-Use `sockets.timedOut(r.code)` on a failed operation to recognize a timeout across platforms. The limit of `tcp.connect` covers all addresses of the name together, but not the DNS lookup before them. It does not apply to later reads and writes, use `setTimeout` for those. The API provides no TLS layer.
+Use `sockets.timedOut(r.code)` on a failed operation to recognize a timeout across platforms. The limit of `tcp.connect` covers the DNS lookup and all addresses of the name together. It does not apply to later reads and writes, use `setTimeout` for those. The API provides no TLS layer.
+
+System error codes differ between platforms. `sockets.reason(r.code)` turns the code of any failed call into one of `sockets.Error`:
+
+| Value | Meaning |
+| --- | --- |
+| `TimedOut` | The limit of `connect`, `resolve` or `setTimeout` expired |
+| `Canceled` | `NetCancel.cancel` was called |
+| `Unresolved` | The name is unknown or the name server does not answer |
+| `Refused` | Nobody listens on this port |
+| `Unreachable` | There is no route to the address |
+| `Reset` | The connection broke |
+| `Ended` | The peer closed the connection before the requested data arrived |
+| `Closed` | The socket was closed on this side |
+| `InUse`, `Denied` | The port is busy or the system forbids it |
+| `Invalid` | A bad argument, nothing was sent |
+| `Other` | Anything else, see the message |
 
 TCP can split or combine messages. Use `readLine`, `readUntil` or `readExact` to get whole ones:
 
@@ -1572,6 +1593,30 @@ All reads of a stream share one buffer, so they can be mixed freely. When `readL
 
 `readText` keeps an incomplete UTF-8 sequence for the next read. For UDP, a single datagram can carry at most 65,507 payload bytes. See the [loopback example](examples/06-network/README.md).
 
+### URLs
+
+`mono.net.url` parses and builds addresses by RFC 3986.
+
+```ms
+use mono.net.url
+
+[result<void>]show()
+|   url.Url u = url.parse("https://example.org/a%20b/list?tag=x&tag=y#top")?
+|   echo(u.host + " " + u.effectivePort())   // example.org 443
+|   url.Query q = u.params()?
+|   array<string> tags = q.all("tag")        // x, y
+|   q.add("tag", "z & w")
+|   u.setParams(q)
+|   echo(u.text())                           // https://example.org/a%20b/list?tag=x&tag=y&tag=z%20%26%20w#top
+|   url.Url next = url.resolve(u, "../other")?
+|   echo(next.text())                        // https://example.org/other
+|   return ok()
+```
+
+A `Url` has `scheme`, `user`, `host`, `port` (-1 if absent), `path`, `query` and `fragment`. They stay encoded. `segments()` returns decoded path segments, and `params()` a `Query` that keeps the order and repeated keys. An IPv6 host has no brackets. `parse` rejects spaces, control characters, letters outside ASCII and broken percent-encoding. `url.repair(text)` encodes those that a person or a server left unencoded.
+
+`url.encode(text)` is for one query key or value, `url.encodeSegment(text)` for one path segment. Do not encode a whole URL at once: its separators would be lost.
+
 ### HTTP client
 
 `mono.net.http` sends a blocking request from the host. It needs `net.connect`, `net.write` and `net.read` permissions. It adds no MonoVM guest imports.
@@ -1587,19 +1632,108 @@ use
 |   return json.parse(response.text()?)
 ```
 
-Both `http.get(url)` and `http.request(method, url, headers, body)` return `result<http.Response>`. Pass `"GET"` with an empty body or `"POST"` with an `array<u8>`. For example, `http.request("POST", url, ["Content-Type: application/octet-stream"], [65, 0, 66])` sends three bytes.
+Both `http.get(url)` and `http.request(method, url, headers, body)` return `result<http.Response>`. The method is any upper-case token except `CONNECT`. `GET`, `HEAD` and `TRACE` take an empty body. For example, `http.request("POST", url, ["Content-Type: application/octet-stream"], [65, 0, 66])` sends three bytes.
 
 * `status` is an `i32`. Redirects, 404 and 500 are completed transfers. Inspect the status before using the body.
 * `headers` is an ordered `array<string>` of response field lines without line endings. It preserves repeated fields, empty values and trailers. Interim fields count toward the limit and are discarded before the final response. Request headers use the same `"Name: value"` format.
 * `body` is an `array<u8>`. Call `text()` for a `result<string>`. NUL bytes and invalid UTF-8 cause decoding to fail. Use `mono.json` to parse JSON.
 
-Use explicit `http://` or `https://` URLs without credentials. The client ignores ambient proxies and never follows redirects. HTTPS verifies the chain and hostname using libcurl's default trust settings. Set `SSL_CERT_FILE` in the host process to supply a PEM CA file for a private issuer. There is no verification bypass.
+Use explicit `http://` or `https://` URLs without credentials. The client ignores ambient proxies. `get` and `request` never follow redirects. HTTPS verifies the chain and hostname using libcurl's default trust settings. Set `SSL_CERT_FILE` in the host process to supply a PEM CA file for a private issuer. There is no verification bypass.
 
 On Linux, the first request loads `libcurl.so.4` from the system. If it is missing or lacks TLS or asynchronous DNS, every request returns an error with code 2. Programs that send no requests do not need libcurl.
 
-The connect timeout is 3 seconds including DNS and TLS. The entire transfer has a 5-second deadline. Each body is limited to 8 MiB. Caller-supplied headers including CRLF may total 65,536 bytes. The same separate limit covers all received header bytes including status lines, interim responses and trailers. Request fields must have a token name and a nonempty value without control characters other than tabs. The client reserves `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade` and `Trailer`.
+By default the connect timeout is 3 seconds including DNS and TLS. The entire transfer has a 5-second deadline. Each body is limited to 8 MiB. Caller-supplied headers including CRLF may total 65,536 bytes. The same separate limit covers all received header bytes including status lines, interim responses and trailers. Request fields must have a token name and a nonempty value without control characters other than tabs. The client reserves `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade` and `Trailer`.
 
-Errors carry a code and a message without the URL or headers. Code 1 means invalid input, 2 means setup or transfer failure, 3 means a size limit or malformed response field, 4 means timeout and 5 means TLS handshake or certificate failure. See the [runnable client](examples/06-network/client.ms).
+Errors carry a code and a message without the URL or headers. Code 1 means invalid input, 2 means setup or transfer failure, 3 means a size limit or malformed response field, 4 means timeout, 5 means TLS handshake or certificate failure, 6 means cancellation or a closed stream and 7 means that the redirect policy stopped the request. `http.Error` names them. See the [runnable client](examples/06-network/client.ms).
+
+An `http.Request` changes the defaults of one request. `http.send` reads the whole answer, `http.open` returns after the headers and leaves the body to be read in parts:
+
+```ms
+use mono.net.http
+
+[result<i64>]download(string: address)
+|   http.Request r = http.Request()
+|   r.url = address
+|   r.header("Accept", "application/octet-stream")
+|   r.timeout = 0                       // no limit for the whole transfer
+|   r.idleTimeout = 10000               // but no more than 10 seconds of silence
+|   r.maxBody = -1
+|   r.maxRedirects = 5
+|   http.Stream stream = http.open(r)?
+|   array<u8> buffer = make<u8>(65536)
+|   i64 total = 0
+|   attempt
+|   |   while true
+|   |   |   i32 n = stream.read(buffer)?
+|   |   |   if n == 0: break
+|   |   |   total += n->i64
+|   finally
+|   |   stream.close()
+|   return ok(total)
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `method`, `url`, `headers`, `body` | `"GET"` | `header(name, value)`, `text(s)` and `json(s)` fill them |
+| `connectTimeout`, `timeout` | 3000, 5000 | Milliseconds for the connection and for everything, redirects and reading a stream included. Zero means no limit |
+| `idleTimeout` | 0 | The longest wait without a single byte |
+| `maxHeaders`, `maxBody` | 65536, 8388608 | Bytes. `maxBody = -1` means no limit |
+| `maxRedirects` | 0 | Zero returns the redirect itself |
+| `allowDowngrade` | `false` | Whether a redirect may lead from `https` to `http` |
+| `stop` | | `r.stop.cancel()` in another task ends the exchange |
+
+* A redirect after 303, or after 301 and 302 of a `POST`, continues as `GET` without the body. 307 and 308 repeat the request as it was. `Authorization` and `Cookie` are not sent to another origin. `response.url` tells where the answer came from.
+* `response.header(name)` finds a field in any letter case, `response.all(name)` returns every value of a repeated one. A `Stream` has the same methods.
+* A reader that takes its time slows the server down: the program holds only a small part of the body. `readAll()` returns the rest at once. Close every stream. `close()` in another task ends a waiting read.
+* `http.upload(request, length)` sends a body in parts: call `write` for each and then `finish()` for the answer. Pass -1 if the length is unknown.
+
+### HTTP server
+
+`mono.net.httpserver` serves HTTP/1.1 and HTTP/1.0 without TLS. Put a proxy in front of it for HTTPS. Requests are parsed by [llhttp](https://github.com/nodejs/llhttp), the parser of Node.js, which is part of the runtime.
+
+```ms
+use mono.net.httpserver
+
+[result<void>]hello(httpserver.Request: q, httpserver.Response: r)
+|   return r.send("Hello, " + q.param("name") + "\n")
+
+[result<void>]size(httpserver.Request: q, httpserver.Response: r)
+|   string body = q.text()?
+|   if len(body) == 0
+|   |   r.status = 422
+|   |   return r.send("empty body")
+|   return r.json("{\"bytes\": " + len(body) + "}")
+
+[result<void>]answer(httpserver.Request: q, httpserver.Response: r)
+|   if q.route("GET", "/hello/{name}"): return hello(q, r)
+|   if q.route("POST", "/size"): return size(q, r)
+|   return r.notFound()
+
+[result<void>]run()
+|   httpserver.Server server = httpserver.Server()
+|   i32 port = server.listen("127.0.0.1", 8080)?
+|   echo("http://127.0.0.1:" + port)
+|   return server.serve(answer)
+```
+
+`serve` calls one function for every request, and `q.route(method, pattern)` tells whether the request fits. `{name}` matches one path segment and `{name...}` at the end matches the rest of the path. A `GET` route fits `HEAD` too. `r.notFound()` after all routes answers 404, or 405 if one of them fits the path but not the method. Paths with `.` or `..` segments give 400, so `{name...}` cannot lead out of a directory.
+
+**Request.** `method`, `path`, `headers` and `remote` are ready. `header(name)`, `all(name)`, `param(name)` and `query()` read them. The body arrives only when the handler asks: `text()`, `readAll()` or `read(buffer)`.
+
+**Response.** Set `status`, add fields with `header(name, value)` and call `send` or `json` once. For a streamed answer call `write` as many times as needed: each call sends its bytes at once. If a handler returns an error or panics, the client gets 500 without details and `server.logger` gets the reason. If the answer has already started, the connection is cut so that the client does not take it for a complete one. An error of `text()`, `readAll()`, `read` or `query()` answers 400, 408 or 413 by itself.
+
+| Field of `Server` | Default | Meaning |
+| --- | --- | --- |
+| `workers` | 32 | Tasks, and so connections served at the same time. Other clients wait in the system queue |
+| `maxHeaders` | 65536 | Bytes of the request line and headers, 431 above it |
+| `maxBody` | 8388608 | Bytes of the body, 413 above it. -1 means no limit |
+| `headerTimeout`, `bodyTimeout` | 10000, 30000 | Milliseconds to receive the whole head and the whole body, then 408 |
+| `writeTimeout` | 30000 | The longest wait for a client that takes no bytes |
+| `idleTimeout` | 5000 | Silence between two requests of one connection |
+
+Handlers run in several tasks at once, and each task has its own copy of everything a handler captures. Share data through [channels](#tasks). The effects of the handler become the effects of the function that calls `serve`.
+
+`serve` returns after `shutdown(ms)` in another task. `shutdown` stops accepting, closes idle connections and waits for the requests being answered. After `ms` milliseconds it cuts off the rest and returns an error, zero waits as long as it takes. Do not call it from a handler, send a message to another task instead.
 
 ### JSON
 

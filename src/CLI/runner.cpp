@@ -53,6 +53,7 @@ bool loadStandardLibrary() {
         std::cerr << "Error loading the standard library (" << path << "): " << error << std::endl;
         return false;
     }
+    ForeignLibraries::keepLoaded(path);
     loaded = true;
     return true;
 }
@@ -139,6 +140,8 @@ int executeModule(std::unique_ptr<llvm::Module> module, std::unique_ptr<llvm::LL
     for (auto& argument : programArguments) argv.push_back(argument.data());
     argv.push_back(nullptr);
     int Result = MainFn(static_cast<int>(argv.size() - 1), argv.data());
+    // Код программы не освобождаем: задачи, которых main не дождался, исполняют его до самого конца процесса
+    (void)JIT.release();
     #if DEBUG
         std::cout << "Function " << mainFunction << "() executed.\n";
     #endif

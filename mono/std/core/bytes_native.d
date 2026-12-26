@@ -175,8 +175,24 @@ extern(C) int ms_bytes_index_of_byte(MsArray* array, ubyte value) nothrow @nogc
     return found is null ? -1 : cast(int) (found - array.data);
 }
 
-private extern(C) void* memmem(const void* haystack, size_t haystackLength,
-                               const void* needle, size_t needleLength) nothrow @nogc;
+version (Windows) {
+    // В UCRT нет memmem. Вызывающий проверил, что needle не пуст и не длиннее haystack
+    private const(void)* memmem(const void* haystack, size_t haystackLength,
+                                const void* needle, size_t needleLength) nothrow @nogc
+    {
+        import core.stdc.string : memchr, memcmp;
+        auto at = cast(const(ubyte)*) haystack;
+        const end = at + (haystackLength - needleLength) + 1;
+        while (at < end) {
+            at = cast(const(ubyte)*) memchr(at, *cast(const(ubyte)*) needle, end - at);
+            if (at is null || !memcmp(at, needle, needleLength)) return at;
+            ++at;
+        }
+        return null;
+    }
+} else
+    private extern(C) void* memmem(const void* haystack, size_t haystackLength,
+                                   const void* needle, size_t needleLength) nothrow @nogc;
 
 // Индекс первого вхождения needle или -1. Пустой needle находится в начале
 extern(C) int ms_bytes_index_of(MsArray* array, MsArray* needle) nothrow @nogc

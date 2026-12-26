@@ -22,6 +22,10 @@ class EffectAnalysis {
     std::map<StructNode*,FunctionNode> defaults;
     std::map<Fn,std::map<std::string,Target>> bindings;
     std::map<Fn,Set> reassigned;
+    // Чему в функции, создавшей лямбду, равны захваченные ею функции. Вне этой функции их уже не узнать
+    struct Captured { Fn creator = nullptr; std::map<std::string,Target> targets; };
+    std::map<Fn,Captured> captured;
+    Target named(const std::string& name);
     // Collection identities are declarations and function results. Aliases
     // share all possible writes, including writes seen after the call site.
     using Node = std::shared_ptr<ASTNode>;
@@ -54,6 +58,7 @@ public:
     FunctionNode& initializer(StructNode& record);
     void bind(const std::string& name, const std::shared_ptr<ASTNode>& value);
     void invalidate(const std::string& name);
+    void capture(FunctionNode& lambda);
     void global(const std::shared_ptr<ASTNode>& declaration);
     void touch(const std::shared_ptr<ASTNode>& declaration, const std::string& name);
     void add(ASTNode& site, std::string effect);

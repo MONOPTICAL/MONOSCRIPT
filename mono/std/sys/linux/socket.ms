@@ -9,32 +9,27 @@
 |   u32 ip6d
 |   u32 scope             // IPv6 interface number for link-local addresses, in host order
 
-[struct]NetAddrInfo @repr(C)
-|   i32 flags
-|   i32 family
-|   i32 kind
-|   i32 protocol
-|   u32 length
-|   ptr<NetAddress> address
-|   ptr<void> canonical
-|   ptr<NetAddrInfo> next
-
 // Компилятор верит эффектам, которые объявлены здесь, поэтому они должны быть правдой.
 // @effects() значит, что функция трогает только свой дескриптор и наружу ничего не делает
 [extern]netos("c")
 |   // Общий номер сокета из mono/std/core/handles.d
-|   // Подключение с пределом времени из mono/std/net/connect_native.d
+|   // Поиск имени и подключение со сроком и отменой из mono/std/net/connect_native.d
+|   [ptr<void>]ms_cancel_new() @effects()
+|   [void]ms_cancel_set(ptr<void>: flag) @effects(state.mutate)
+|   [i32]ms_cancel_get(ptr<void>: flag) @effects()
+|   [ptr<void>]ms_lookup_new(cstr: host, i32: port, i32: kind, i32: numeric) @effects()
+|   [i32]ms_lookup_run(ptr<void>: search, i64: deadline, ptr<void>: cancel) @effects(net.connect)
+|   [i32]ms_lookup_next(ptr<void>: search, ptr<NetAddress>: output, u32: size) @effects()
+|   [void]ms_lookup_free(ptr<void>: search) @effects()
 |   [i64]ms_connect_deadline(i32: milliseconds) @effects()
 |   [i32]ms_socket_blocking(i64: fd, i32: blocking) @effects()
-|   [i32]ms_connect_wait(i64: fd, i64: deadline, i32: addresses) @effects(net.connect)
+|   [i32]ms_connect_wait(i64: fd, i64: deadline, i32: addresses, ptr<void>: cancel) @effects(net.connect)
 |   [ptr<void>]ms_handle_new(i64: fd) @effects()
 |   [i64]ms_handle_enter(ptr<void>: handle) @effects()
 |   [i64]ms_handle_leave(ptr<void>: handle) @effects()
 |   [i64]ms_handle_close(ptr<void>: handle) @effects()
 |   [ptr<i32>]__errno_location() @effects()
 |   [i32]close(i32: fd) @effects()
-|   [i32]getaddrinfo(cstr: host, cstr: service, ptr<NetAddrInfo>: hints, ptr<ptr<NetAddrInfo>>: output) @effects(net.connect)
-|   [void]freeaddrinfo(ptr<NetAddrInfo>: first) @effects()
 |   [i32]socket(i32: family, i32: kind, i32: protocol) @effects()
 |   [i32]connect(i32: fd, ptr<NetAddress>: address, u32: size) @effects(net.connect)
 |   [i32]bind(i32: fd, ptr<NetAddress>: address, u32: size) @effects(net.listen)
@@ -53,8 +48,6 @@
 /*
 __errno_location() returns a pointer to the thread-local errno variable.
 close closes the file descriptor specified by fd. Returns 0 on success, or -1 on error and sets errno.
-getaddrinfo performs DNS resolution for the given host and service, filling the output with address information. Returns 0 on success or a non-zero error code.
-freeaddrinfo frees the memory allocated by getaddrinfo.
 socket creates a new socket with the specified family, kind, and protocol. Returns the file descriptor or -1 on error.
 connect connects the socket specified by fd to the given address. Returns 0 on success or -1 on error.
 bind binds the socket specified by fd to the given address. Returns 0 on success or -1 on error.

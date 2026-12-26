@@ -97,7 +97,11 @@ use
 |   |   line ^= lines[k]
 |   |   k += 1
 |   |   expectError(http.request("GET", base, [line], []), 1)?
-|   expectError(http.request("PUT", base, [], []), 1)?
+|   array<string> methods = ["", "get", "CONNECT", "GE T", "GET\r\nX: y", "TRACE1"]
+|   i32 m = 0
+|   while m >= 0 and m < len(methods)
+|   |   expectError(http.request(methods[m], base, [], []), 1)?
+|   |   m += 1
 |   expectError(http.request("GET", base, [], bytes), 1)?
 |   array<u8> oversized = make<u8>(8388609)
 |   expectError(http.request("POST", base + "/oversized", [], oversized), 3)?

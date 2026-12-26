@@ -8,6 +8,11 @@
 #include <iostream>
 #include <set>
 #include <string>
+#ifdef _WIN32
+#include "process.h"
+#else
+#include <dlfcn.h>
+#endif
 
 namespace ForeignLibraries {
 inline std::set<std::string> collect(const llvm::Module& module) {
@@ -47,6 +52,15 @@ inline std::string fileName(const std::string& library) {
 #endif
 }
 
+// LLVM при выходе закрывает все открытые библиотеки, а задачи, которых main не дождался, могут быть внутри них
+inline void keepLoaded(const std::string& library) {
+#ifdef _WIN32
+    pinLibrary(llvm::sys::DynamicLibrary::getPermanentLibrary(library.c_str()).getOSSpecificHandle());
+#else
+    dlopen(library.c_str(), RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+#endif
+}
+
 inline bool load(const llvm::Module& module) {
     if (needsMonoVM(module)) {
         const std::string path = findMonoVM();
@@ -56,6 +70,7 @@ inline bool load(const llvm::Module& module) {
             std::cerr << "Cannot load " << path << ": " << error << "\n";
             return false;
         }
+        keepLoaded(path);
     }
     for (const auto& library : collect(module)) {
         const std::string name = fileName(library);
@@ -64,6 +79,7 @@ inline bool load(const llvm::Module& module) {
             std::cerr << "Cannot load " << name << ": " << error << "\n";
             return false;
         }
+        keepLoaded(name);
     }
     return true;
 }

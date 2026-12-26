@@ -74,8 +74,16 @@ if(LLVM_FOUND)
   # СТАНДАРНАЯ БИБЛИОТЕКА
   # ----------------------
   file(GLOB_RECURSE D_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/mono/*.d") # Все .d файлы в mono и подпапках
-  add_library(ms_http OBJECT mono/std/net/http.c)
+  # llhttp 9.5.0, парсер из Node.js: https://github.com/nodejs/llhttp/archive/refs/tags/release/v9.5.0.tar.gz
+  # Без llhttp_sse42.c: он только ускоряет и нужен не на всех процессорах
+  set(LLHTTP third_party/llhttp)
+  add_library(ms_http OBJECT mono/std/net/http.c mono/std/net/httpserver.c
+              ${LLHTTP}/api.c ${LLHTTP}/http.c ${LLHTTP}/llhttp.c)
   set_target_properties(ms_http PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  if(NOT WIN32)
+    # Имена llhttp не должны встретиться с такими же в чужой библиотеке
+    set_source_files_properties(${LLHTTP}/api.c ${LLHTTP}/http.c ${LLHTTP}/llhttp.c PROPERTIES COMPILE_OPTIONS -fvisibility=hidden)
+  endif()
   if(WIN32)
     include(cmake/WindowsCurl.cmake)
     # LDC, а не dmd: с -betterC druntime не нужен, и объектник собирается в DLL тем же gcc, что и всё остальное.
@@ -88,11 +96,13 @@ if(LLVM_FOUND)
     add_custom_command(
         OUTPUT ${D_LIB} ${D_STATIC}
         COMMAND ${LDC2} "-I${CMAKE_SOURCE_DIR}" -betterC -O3 -mtriple=x86_64-pc-windows-msvc -c -singleobj -of=${D_OBJ} ${D_SOURCES}
-        COMMAND ${CMAKE_CXX_COMPILER} -shared -o ${D_LIB} ${D_OBJ} $<TARGET_OBJECTS:ms_http> -lgc ${HTTP_LIBS}
+        # llhttp помечает свои функции dllexport, а тогда линкер перестал бы сам экспортировать все остальные
+        COMMAND ${CMAKE_CXX_COMPILER} -shared -Wl,--export-all-symbols -o ${D_LIB} ${D_OBJ} $<TARGET_OBJECTS:ms_http> -lgc ${HTTP_LIBS}
         COMMAND ${CMAKE_COMMAND} -E rm -f ${D_STATIC}
         COMMAND ${CMAKE_AR} rcs ${D_STATIC} ${D_OBJ} $<TARGET_OBJECTS:ms_http>
         DEPENDS ${D_SOURCES} ms_http $<TARGET_OBJECTS:ms_http> ${CURL_ARCHIVE}
         COMMENT "Building D shared library: ${D_LIB}"
+        COMMAND_EXPAND_LISTS
     )
   else()
     # Only the headers: http.c loads libcurl.so.4 on the first request
@@ -109,6 +119,7 @@ if(LLVM_FOUND)
                 $<TARGET_OBJECTS:ms_http> -L-ldl -L-lpthread
         DEPENDS ${D_SOURCES} ms_http $<TARGET_OBJECTS:ms_http>
         COMMENT "Building D shared library: ${D_LIB}"
+        COMMAND_EXPAND_LISTS
     )
   endif()
   add_custom_target(build_dlib ALL DEPENDS ${D_LIB}) # Создаём цель для сборки библиотеки
@@ -245,6 +256,7 @@ if(LLVM_FOUND)
   endif()
   install(TARGETS ms RUNTIME DESTINATION bin)
   install(FILES ${D_LIB} mono/mono.toml DESTINATION ${MS_DATA_DIR})
+  install(FILES third_party/llhttp/LICENSE DESTINATION ${MS_DATA_DIR} RENAME llhttp-LICENSE)
   if(WIN32)
       # libgc.a рядом с libm_std.a: ms --compile линкует программы статически, и от MSYS2 нужен только gcc.
       # DLL, без которых не стартует ms.exe (libgc-1, libstdc++ и др.), докладывает в bin релизный workflow
@@ -292,6 +304,8 @@ endif()
 if(LLVM_FOUND)
   add_test(NAME effects-cli COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/effects_cli.py $<TARGET_FILE:ms>)
   add_test(NAME http-client COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/http_client.py $<TARGET_FILE:ms>)
+  add_test(NAME http-features COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/http_features.py $<TARGET_FILE:ms>)
+  add_test(NAME http-server COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/http_server.py $<TARGET_FILE:ms>)
   add_test(NAME log-stderr COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/log_stderr.py $<TARGET_FILE:ms>)
   add_test(NAME projects COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/projects.py $<TARGET_FILE:ms>)
   add_test(NAME cli-paths COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/cli_paths.py $<TARGET_FILE:ms>)

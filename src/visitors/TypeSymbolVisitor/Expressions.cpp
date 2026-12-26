@@ -524,6 +524,7 @@ void TypeSymbolVisitor::visit(LambdaNode &node)
     const bool outerInMethod = insideMethod, outerIndexedString = lastAccessIndexedString;
     loopDepth = 0;
     insideMethod = false;
+    analysis.capture(*lifted);
     lifted->accept(*this);
     loopDepth = outerLoopDepth;
     insideMethod = outerInMethod;

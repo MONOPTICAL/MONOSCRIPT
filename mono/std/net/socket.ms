@@ -1,3 +1,4 @@
+use mono.core.strings
 comptime if target.os == "windows"
 |   use mono.sys.windows.socket
 comptime if target.os == "linux"
@@ -32,6 +33,76 @@ comptime if target.os == "linux"
 |   |   comptime if target.os == "linux"
 |   |   |   return code == 4
 |
+|   // What went wrong, the same on every system. The code comes from any failed call of tcp, udp or sockets
+|   [enum]Error
+|   |   Other
+|   |   TimedOut        // the limit of connect, resolve or setTimeout, or the system gave up waiting
+|   |   Canceled        // NetCancel.cancel
+|   |   Unresolved      // the name server does not know the name or does not answer
+|   |   Refused         // nobody listens on this port
+|   |   Unreachable     // no route, or no such address family here
+|   |   Reset           // the connection broke
+|   |   Ended           // the peer closed the connection before the requested data arrived
+|   |   Closed          // the socket was closed on this side
+|   |   InUse           // the port is busy
+|   |   Denied          // the system forbids it, for example a port below 1024
+|   |   Invalid         // a bad argument, nothing was sent
+|
+|   [Error]reason(i32: code) @pure
+|   |   if code == 0: return Error.Other
+|   |   comptime if target.os == "windows"
+|   |   |   if code == 10060: return Error.TimedOut
+|   |   |   if code == 10103: return Error.Canceled
+|   |   |   if code >= 11001 and code <= 11004: return Error.Unresolved
+|   |   |   if code == 10061: return Error.Refused
+|   |   |   if code == 10047 or code == 10049 or code == 10050 or code == 10051 or code == 10065: return Error.Unreachable
+|   |   |   if code == 10053 or code == 10054 or code == 10058: return Error.Reset
+|   |   |   if code == 10048: return Error.InUse
+|   |   |   if code == 10013: return Error.Denied
+|   |   comptime if target.os == "linux"
+|   |   |   if code == 11 or code == 110: return Error.TimedOut
+|   |   |   if code == 125: return Error.Canceled
+|   |   |   if code < 0: return Error.Unresolved
+|   |   |   if code == 111: return Error.Refused
+|   |   |   if code == 97 or code == 99 or code == 100 or code == 101 or code == 113: return Error.Unreachable
+|   |   |   if code == 32 or code == 103 or code == 104: return Error.Reset
+|   |   |   if code == 98: return Error.InUse
+|   |   |   if code == 1 or code == 13: return Error.Denied
+|   |   if code == sockets.endedCode(): return Error.Ended
+|   |   if code == sockets.closedCode(): return Error.Closed
+|   |   if code == sockets.invalidCode(): return Error.Invalid
+|   |   return Error.Other
+|
+|   // A moment after which a wait must end, 0 for no limit. Only the functions of mono.net understand this number
+|   [i64]deadline(i32: milliseconds)
+|   |   unsafe
+|   |   |   return netos.ms_connect_deadline(milliseconds)
+|
+|   // Another copy of the socket whose raw() this is. It has no remote address
+|   [NetSocket]shared(ptr<void>: handle)
+|   |   NetSocket socket = NetSocket()
+|   |   socket.handle = handle
+|   |   return socket
+|
+|   // Codes for failures that the system did not report itself: ENODATA, EBADF, EINVAL and their Windows relatives
+|   [i32]endedCode() @pure
+|   |   comptime if target.os == "windows"
+|   |   |   return 10101
+|   |   comptime if target.os == "linux"
+|   |   |   return 61
+|
+|   [i32]closedCode() @pure
+|   |   comptime if target.os == "windows"
+|   |   |   return 10038
+|   |   comptime if target.os == "linux"
+|   |   |   return 9
+|
+|   [i32]invalidCode() @pure
+|   |   comptime if target.os == "windows"
+|   |   |   return 10022
+|   |   comptime if target.os == "linux"
+|   |   |   return 22
+|
 |   // A timeout set by setTimeout expired (EAGAIN, WSAETIMEDOUT)
 |   [i1]timedOut(i32: code) @pure
 |   |   comptime if target.os == "windows"
@@ -45,13 +116,6 @@ comptime if target.os == "linux"
 |   |   |   return code == 10035
 |   |   comptime if target.os == "linux"
 |   |   |   return code == 115
-|
-|   // The system has no IPv6: the family is missing or no interface has an address of it
-|   [i1]unsupported(i32: code) @private @pure
-|   |   comptime if target.os == "windows"
-|   |   |   return code == 10047 or code == 10049
-|   |   comptime if target.os == "linux"
-|   |   |   return code == 97 or code == 99
 |
 |   // The number of the IPv6 address family
 |   [i32]family6() @private @pure
@@ -98,55 +162,88 @@ comptime if target.os == "linux"
 |
 |   [string]message(i32: code, string: failure) @pure
 |   |   if sockets.timedOut(code): return "timed out"
+|   |   if sockets.reason(code) == Error.Canceled: return "canceled"
 |   |   return failure
 |
 |   // Every IPv4 and IPv6 address of host, in the order the resolver prefers.
-|   // passive is for bind: "" means all interfaces, and IPv4 addresses come first.
+|   // passive is for bind: "" means all IPv4 interfaces, and IPv4 addresses come first.
 |   [result<array<NetAddress>>]resolveAll(string: host, i32: port, i32: kind, i1: passive)
-|   |   if port < 0 or port > 65535: return err("invalid port")
-|   |   array<NetAddress> found = []
-|   |   if passive and len(host) == 0
-|   |   |   // An IPv6 socket bound to :: serves IPv4 too. 0.0.0.0 is for systems without IPv6
-|   |   |   NetAddress all = NetAddress()
-|   |   |   unsafe
-|   |   |   |   all.port = netos.ntohs(port->u16)
-|   |   |   all.family = sockets.family6()->u16
-|   |   |   push(found, all)
-|   |   |   NetAddress all4 = NetAddress()
-|   |   |   all4.port = all.port
-|   |   |   all4.family = 2
-|   |   |   push(found, all4)
-|   |   |   return ok(found)
-|   |   NetAddrInfo hints = NetAddrInfo()
-|   |   // One query for both families: IPv4 comes as ::ffff:1.2.3.4, so every address has the same size
-|   |   hints.family = sockets.family6()
-|   |   hints.kind = kind
-|   |   comptime if target.os == "windows"
-|   |   |   hints.flags = 2304       // AI_V4MAPPED, AI_ALL
-|   |   comptime if target.os == "linux"
-|   |   |   hints.flags = 24
+|   |   string name = host
+|   |   if passive and len(name) == 0: name = "0.0.0.0"
 |   |   unsafe
-|   |   |   ptr<NetAddrInfo> first = null
-|   |   |   i32 code = netos.getaddrinfo(host, cstr(port), addr(hints), addr(first))
-|   |   |   if code != 0: return err(code, "cannot resolve " + host)
-|   |   |   ptr<NetAddrInfo> current = first
-|   |   |   while !ptrNull(current)
-|   |   |   |   NetAddrInfo entry = load(current)
-|   |   |   |   // The last check only tells the verifier that the array can still grow
-|   |   |   |   if !ptrNull(entry.address) and entry.length >= 28 and len(found) < 2147483647: push(found, load(entry.address))
-|   |   |   |   current = entry.next
-|   |   |   netos.freeaddrinfo(first)
+|   |   |   array<NetAddress> found = sockets.lookup(name, port, kind, false, 0, null)?
+|   |   |   if passive: return ok(sockets.ipv4First(found))
+|   |   |   return ok(found)
+|
+|   // numeric: host is an address and no name server is asked. deadline is from ms_connect_deadline, 0 for no limit
+|   [result<array<NetAddress>>]lookup(string: host, i32: port, i32: kind, i1: numeric, i64: deadline, ptr<void>: cancel) @private
+|   |   if port < 0 or port > 65535: return err(sockets.invalidCode(), "invalid port")
+|   |   array<NetAddress> found = []
+|   |   unsafe
+|   |   |   ptr<void> search = netos.ms_lookup_new(host, port, kind, numeric->i32)
+|   |   |   i32 code = netos.ms_lookup_run(search, deadline, cancel)
+|   |   |   while code == 0
+|   |   |   |   NetAddress next = NetAddress()
+|   |   |   |   if netos.ms_lookup_next(search, addr(next), 28) == 0: break
+|   |   |   |   sockets.unmap(next)
+|   |   |   |   // The check only tells the verifier that the array can still grow
+|   |   |   |   if len(found) < 2147483647: push(found, next)
+|   |   |   netos.ms_lookup_free(search)
+|   |   |   if code != 0: return err(code, sockets.message(code, "cannot resolve " + host))
 |   |   if len(found) == 0: return err("no address for " + host)
-|   |   for address in found
-|   |   |   sockets.unmap(address)
-|   |   if passive: return ok(sockets.ipv4First(found))
 |   |   return ok(found)
 |
 |   // One address: IPv4 if host has it, otherwise IPv6
 |   [result<NetAddress>]resolve(string: host, i32: port, i32: kind)
-|   |   array<NetAddress> found = sockets.ipv4First(sockets.resolveAll(host, port, kind, false)?)
-|   |   if len(found) == 0: return err("no address for " + host)
-|   |   return ok(found[0])
+|   |   return sockets.resolve(host, port, kind, 0)
+|
+|   // Gives up after so many milliseconds, 0 leaves the limit to the system
+|   [result<NetAddress>]resolve(string: host, i32: port, i32: kind, i32: milliseconds)
+|   |   if milliseconds < 0: return err(sockets.invalidCode(), "invalid timeout")
+|   |   unsafe
+|   |   |   i64 deadline = netos.ms_connect_deadline(milliseconds)
+|   |   |   array<NetAddress> found = sockets.ipv4First(sockets.lookup(host, port, kind, false, deadline, null)?)
+|   |   |   if len(found) == 0: return err("no address for " + host)
+|   |   |   return ok(found[0])
+|
+|   // "127.0.0.1:80" or "[::1]:80". The host must be an address: no name server is asked
+|   [result<NetAddress>]parse(string: text)
+|   |   HostPort parts = sockets.split(text)?
+|   |   unsafe
+|   |   |   array<NetAddress> found = sockets.lookup(parts.host, parts.port, 1, true, 0, null)?
+|   |   |   if len(found) == 0: return err("no address for " + text)
+|   |   |   return ok(found[0])
+|
+|   // Host and port, both required: "example.org:80", "[::1]:80". The host goes to tcp.connect as it is, without brackets
+|   [struct]HostPort
+|   |   string host = ""
+|   |   i32 port = 0
+|
+|   [result<HostPort>]split(string: text)
+|   |   i32 colon = -1
+|   |   for i in range(len(text))
+|   |   |   if text[i] == ':': colon = i
+|   |   if colon < 0 or colon >= len(text): return err(sockets.invalidCode(), "no port in address")
+|   |   HostPort parts = HostPort()
+|   |   parts.host = strings.substr(text, 0, colon)
+|   |   i32 size = len(parts.host)
+|   |   if size >= 2 and strings.startsWith(parts.host, "[") and strings.endsWith(parts.host, "]")
+|   |   |   parts.host = strings.substr(parts.host, 1, size - 2)
+|   |   |   if strings.indexOf(parts.host, ":") < 0: return err(sockets.invalidCode(), "invalid IPv6 address")
+|   |   else if strings.indexOf(parts.host, ":") >= 0: return err(sockets.invalidCode(), "IPv6 address needs brackets")
+|   |   if strings.indexOf(parts.host, "[") >= 0 or strings.indexOf(parts.host, "]") >= 0: return err(sockets.invalidCode(), "invalid host")
+|   |   i32 digits = len(text) - colon - 1
+|   |   if digits < 1 or digits > 5: return err(sockets.invalidCode(), "invalid port")
+|   |   for i in range(colon + 1, len(text))
+|   |   |   if text[i] < '0' or text[i] > '9': return err(sockets.invalidCode(), "invalid port")
+|   |   |   parts.port = parts.port * 10 + (text[i]->i32 - 48)
+|   |   if parts.port > 65535: return err(sockets.invalidCode(), "invalid port")
+|   |   return ok(parts)
+|
+|   // The opposite of split: adds brackets to an IPv6 address
+|   [string]join(string: host, i32: port)
+|   |   if strings.indexOf(host, ":") >= 0: return "[" + host + "]:" + cstr(port)
+|   |   return host + ":" + cstr(port)
 |
 |   // Port of an address in host order
 |   [i32]port(NetAddress: address)
@@ -204,6 +301,27 @@ comptime if target.os == "linux"
 |   |   if sockets.isIPv6(address): return "[" + sockets.host(address) + "]:" + cstr(sockets.port(address))
 |   |   return sockets.host(address) + ":" + cstr(sockets.port(address))
 
+// Lets another task stop a lookup or a connection attempt. Copies, including those in tasks, share one state.
+// A canceled object stays canceled. To stop a read or an accept, close the socket
+[struct]NetCancel
+|   ptr<void> flag = null @private
+|
+|   [void]init()
+|   |   unsafe
+|   |   |   self.flag = netos.ms_cancel_new()
+|
+|   [void]cancel()
+|   |   unsafe
+|   |   |   netos.ms_cancel_set(self.flag)
+|
+|   // The shared state for native functions of mono.net
+|   [ptr<void>]raw()
+|   |   return self.flag
+|
+|   [i1]isCanceled()
+|   |   unsafe
+|   |   |   return netos.ms_cancel_get(self.flag) != 0
+
 // Copies of a socket share one descriptor: closing any of them closes all, and a closed socket
 // never writes into another one that got the same number from the system.
 [struct]NetSocket
@@ -247,22 +365,34 @@ comptime if target.os == "linux"
 |
 |   // connect and bind are separate on purpose: a client must not show net.listen in its effects
 |   [result<void>]connect(string: host, i32: port, i32: kind)
-|   |   return self.connect(host, port, kind, 0)
+|   |   unsafe
+|   |   |   return self.connectBy(host, port, kind, 0, null)
 |
-|   // milliseconds limits all attempts together, 0 leaves the limit to the system. DNS lookup is not limited
+|   // milliseconds limits the DNS lookup and all attempts together, 0 leaves the limit to the system
 |   [result<void>]connect(string: host, i32: port, i32: kind, i32: milliseconds)
-|   |   if milliseconds < 0: return err("invalid timeout")
-|   |   array<NetAddress> found = self.prepare(host, port, kind, false)?
-|   |   i64 deadline = 0
-|   |   if milliseconds > 0
-|   |   |   unsafe
-|   |   |   |   deadline = netos.ms_connect_deadline(milliseconds)
+|   |   if milliseconds < 0: return err(sockets.invalidCode(), "invalid timeout")
+|   |   unsafe
+|   |   |   return self.connectBy(host, port, kind, netos.ms_connect_deadline(milliseconds), null)
+|
+|   // The same, but stop.cancel() in another task ends it with the error "canceled"
+|   [result<void>]connect(string: host, i32: port, i32: kind, i32: milliseconds, NetCancel: stop)
+|   |   if milliseconds < 0: return err(sockets.invalidCode(), "invalid timeout")
+|   |   unsafe
+|   |   |   return self.connectBy(host, port, kind, netos.ms_connect_deadline(milliseconds), stop.flag)
+|
+|   [result<void>]connectBy(string: host, i32: port, i32: kind, i64: deadline, ptr<void>: cancel) @private
+|   |   self.prepare()?
+|   |   result<array<NetAddress>> looked = sockets.lookup(host, port, kind, false, deadline, cancel)
+|   |   if !looked.ok
+|   |   |   sockets.cleanup()
+|   |   |   return err(looked.code, looked.error)
+|   |   array<NetAddress> found = looked.value
 |   |   i32 left = len(found)
 |   |   // A name can have several addresses: try them in order, keep the last failure
 |   |   i32 code = 0
 |   |   string failure = ""
 |   |   for address in found
-|   |   |   result<void> opened = self.connectTo(address, kind, milliseconds > 0, deadline, left)
+|   |   |   result<void> opened = self.connectTo(address, kind, deadline, left, cancel)
 |   |   |   left -= 1
 |   |   |   if opened.ok
 |   |   |   |   self.remote = address
@@ -274,7 +404,12 @@ comptime if target.os == "linux"
 |
 |   // For kind 1 (TCP) the socket also starts to listen
 |   [result<void>]bind(string: host, i32: port, i32: kind)
-|   |   array<NetAddress> found = self.prepare(host, port, kind, true)?
+|   |   self.prepare()?
+|   |   result<array<NetAddress>> looked = sockets.resolveAll(host, port, kind, true)
+|   |   if !looked.ok
+|   |   |   sockets.cleanup()
+|   |   |   return err(looked.code, looked.error)
+|   |   array<NetAddress> found = looked.value
 |   |   i32 code = 0
 |   |   string failure = ""
 |   |   for address in found
@@ -282,21 +417,15 @@ comptime if target.os == "linux"
 |   |   |   if opened.ok: return ok()
 |   |   |   code = opened.code
 |   |   |   failure = opened.error
-|   |   |   // "": a busy port must not end in a server that only IPv4 clients can reach
-|   |   |   if len(host) == 0 and !sockets.unsupported(code): break
 |   |   sockets.cleanup()
 |   |   return err(code, failure)
 |
-|   // Addresses to try. After success WSAStartup is in force, after an error it is already undone
-|   [result<array<NetAddress>>]prepare(string: host, i32: port, i32: kind, i1: passive) @private
-|   |   if self.isOpen(): return err("socket already open")
-|   |   sockets.startup()?
-|   |   result<array<NetAddress>> found = sockets.resolveAll(host, port, kind, passive)
-|   |   if !found.ok: sockets.cleanup()
-|   |   return found
+|   [result<void>]prepare() @private
+|   |   if self.isOpen(): return err(sockets.invalidCode(), "socket already open")
+|   |   return sockets.startup()
 |
 |   // One attempt without WSAStartup bookkeeping; on failure the descriptor is closed again
-|   [result<void>]connectTo(NetAddress: address, i32: kind, i1: limited, i64: deadline, i32: left) @private
+|   [result<void>]connectTo(NetAddress: address, i32: kind, i64: deadline, i32: left, ptr<void>: cancel) @private
 |   |   NetAddress target = address
 |   |   comptime if target.os == "linux"
 |   |   |   u32 size = 16
@@ -306,10 +435,11 @@ comptime if target.os == "linux"
 |   |   unsafe
 |   |   |   fd ^= netos.socket(address.family->i32, kind, 0)
 |   |   |   if fd == -1: return err(sockets.lastError(), "socket failed")
+|   |   |   i1 limited = deadline != 0 or !ptrNull(cancel)
 |   |   |   if limited and netos.ms_socket_blocking(fd->i64, 0) != 0: return self.failed(fd->i64, "connect failed")
 |   |   |   if netos.connect(fd, addr(target), size) != 0
 |   |   |   |   if !limited or !sockets.connecting(sockets.lastError()): return self.failed(fd->i64, "connect failed")
-|   |   |   |   i32 code = netos.ms_connect_wait(fd->i64, deadline, left)
+|   |   |   |   i32 code = netos.ms_connect_wait(fd->i64, deadline, left, cancel)
 |   |   |   |   if code != 0
 |   |   |   |   |   self.closeRaw(fd->i64)
 |   |   |   |   |   return err(code, sockets.message(code, "connect failed"))
@@ -357,7 +487,7 @@ comptime if target.os == "linux"
 |
 |   [result<NetSocket>]accept()
 |   |   fd ^= self.enter()
-|   |   if fd == -1: return err("socket closed")
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
 |   |   NetSocket client = NetSocket()
 |   |   NetAddress peer = NetAddress()
 |   |   result<void> started = sockets.startup()
@@ -381,13 +511,13 @@ comptime if target.os == "linux"
 |   |   |   |   sockets.cleanup()
 |   |   |   |   failure = sockets.message(code, "accept failed")
 |   |   |   |   break
-|   |   if !self.leave(): return err("socket closed")
+|   |   if !self.leave(): return err(sockets.closedCode(), "socket closed")
 |   |   return err(code, failure)
 |
 |   // Number of bytes read; 0 means the peer closed the connection
 |   [result<i32>]read(array<u8>: buffer)
 |   |   fd ^= self.enter()
-|   |   if fd == -1: return err("socket closed")
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
 |   |   i64 n = 0
 |   |   i32 code = 0
 |   |   while len(buffer) > 0
@@ -399,13 +529,13 @@ comptime if target.os == "linux"
 |   |   |   if n >= 0: break
 |   |   |   code = sockets.lastError()
 |   |   |   if !sockets.interrupted(code): break
-|   |   if !self.leave() and n <= 0: return err("socket closed")
+|   |   if !self.leave() and n <= 0: return err(sockets.closedCode(), "socket closed")
 |   |   if n < 0: return err(code, sockets.message(code, "recv failed"))
 |   |   return ok(n->i32)
 |
 |   [result<void>]write(array<u8>: buffer)
 |   |   fd ^= self.enter()
-|   |   if fd == -1: return err("socket closed")
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
 |   |   i32 sent = 0
 |   |   i32 code = 0
 |   |   string failure = ""
@@ -427,7 +557,7 @@ comptime if target.os == "linux"
 |   |   |   |   if !sockets.interrupted(code)
 |   |   |   |   |   failure = sockets.message(code, "send failed")
 |   |   |   |   |   break
-|   |   if !self.leave() and sent != len(buffer): return err("socket closed")
+|   |   if !self.leave() and sent != len(buffer): return err(sockets.closedCode(), "socket closed")
 |   |   if len(failure) > 0: return err(code, failure)
 |   |   // The count comes from the system, so it is checked before the write is called complete
 |   |   if sent != len(buffer): return err("send reported a wrong size")
@@ -436,7 +566,7 @@ comptime if target.os == "linux"
 |   // One datagram
 |   [result<void>]sendTo(NetAddress: peer, array<u8>: buffer)
 |   |   fd ^= self.enter()
-|   |   if fd == -1: return err("socket closed")
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
 |   |   NetAddress target = peer
 |   |   if self.wide: target = sockets.mapped(peer)
 |   |   comptime if target.os == "linux"
@@ -455,7 +585,7 @@ comptime if target.os == "linux"
 |   |   |   if n >= 0: break
 |   |   |   code = sockets.lastError()
 |   |   |   if !sockets.interrupted(code): break
-|   |   if !self.leave() and n < 0: return err("socket closed")
+|   |   if !self.leave() and n < 0: return err(sockets.closedCode(), "socket closed")
 |   |   if n < 0: return err(code, sockets.message(code, "sendto failed"))
 |   |   if n != len(buffer): return err("incomplete datagram")
 |   |   return ok()
@@ -463,7 +593,7 @@ comptime if target.os == "linux"
 |   // One datagram; writes its sender to peer and returns the size
 |   [result<i32>]receiveFrom(array<u8>: buffer, NetAddress: peer)
 |   |   fd ^= self.enter()
-|   |   if fd == -1: return err("socket closed")
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
 |   |   i64 n = 0
 |   |   i32 code = 0
 |   |   while true
@@ -477,7 +607,7 @@ comptime if target.os == "linux"
 |   |   |   if n >= 0: break
 |   |   |   code = sockets.lastError()
 |   |   |   if !sockets.interrupted(code): break
-|   |   if !self.leave() and n <= 0: return err("socket closed")
+|   |   if !self.leave() and n <= 0: return err(sockets.closedCode(), "socket closed")
 |   |   if n < 0: return err(code, sockets.message(code, "recvfrom failed"))
 |   |   if n > len(buffer): return err("recvfrom reported a wrong size")
 |   |   sockets.unmap(peer)
@@ -485,9 +615,9 @@ comptime if target.os == "linux"
 |
 |   // Limits how long one read or write waits; 0 waits forever. An expired wait is an error "timed out".
 |   [result<void>]setTimeout(i32: milliseconds)
-|   |   if milliseconds < 0: return err("invalid timeout")
+|   |   if milliseconds < 0: return err(sockets.invalidCode(), "invalid timeout")
 |   |   fd ^= self.enter()
-|   |   if fd == -1: return err("socket closed")
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
 |   |   i32 status = 0
 |   |   unsafe
 |   |   |   comptime if target.os == "linux"
@@ -502,10 +632,25 @@ comptime if target.os == "linux"
 |   |   |   |   if status == 0: status = netos.setsockopt(fd, 65535, 4101, addr(value), 4)
 |   |   return self.finished(status, "setsockopt failed")
 |
+|   // true: small writes leave at once instead of waiting for the previous ones to be confirmed (TCP_NODELAY)
+|   [result<void>]setNoDelay(i1: enabled)
+|   |   fd ^= self.enter()
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
+|   |   i32 value = 0
+|   |   if enabled: value = 1
+|   |   i32 status = 0
+|   |   unsafe
+|   |   |   status = netos.setsockopt(fd, 6, 1, addr(value), 4)
+|   |   return self.finished(status, "setsockopt failed")
+|
+|   // The shared state for native functions of mono.net and sockets.shared
+|   [ptr<void>]raw()
+|   |   return self.handle
+|
 |   // Tells the peer no more data will come; reading still works
 |   [result<void>]shutdownWrite()
 |   |   fd ^= self.enter()
-|   |   if fd == -1: return err("socket closed")
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
 |   |   i32 status = 0
 |   |   unsafe
 |   |   |   status = netos.shutdown(fd, 1)
@@ -521,7 +666,7 @@ comptime if target.os == "linux"
 |
 |   [result<i32>]localPort()
 |   |   fd ^= self.enter()
-|   |   if fd == -1: return err("socket closed")
+|   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
 |   |   NetAddress address = NetAddress()
 |   |   comptime if target.os == "linux"
 |   |   |   u32 size = 28

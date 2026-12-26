@@ -510,6 +510,151 @@ ret = "result<void>"
 args = ["string"]
 
 [[function]]
-name = "ms_http_request"
+name = "ms_http_new"
+ret = "ptr<void>"
+args = []
+
+[[function]]
+name = "ms_http_start"
 ret = "result<i32>"
-args = ["string", "string", "array<string>", "array<u8>", "array<string>", "array<u8>"]
+args = ["ptr<void>", "string", "string", "array<string>", "array<u8>", "i32", "i64", "i32", "i32", "i64", "i32", "i32", "i64", "ptr<void>"]
+
+[[function]]
+name = "ms_http_status"
+ret = "result<i32>"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_http_headers"
+ret = "void"
+args = ["ptr<void>", "array<string>"]
+
+[[function]]
+name = "ms_http_read"
+ret = "result<i32>"
+args = ["ptr<void>", "array<u8>"]
+
+[[function]]
+name = "ms_http_read_all"
+ret = "result<i32>"
+args = ["ptr<void>", "array<u8>"]
+
+[[function]]
+name = "ms_http_write"
+ret = "result<i32>"
+args = ["ptr<void>", "array<u8>", "i32"]
+
+[[function]]
+name = "ms_http_close"
+ret = "void"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_parser"
+ret = "ptr<void>"
+args = ["i32", "i64"]
+
+[[function]]
+name = "ms_httpd_reset"
+ret = "void"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_feed"
+ret = "result<i32>"
+args = ["ptr<void>", "array<u8>", "i32", "i32"]
+
+[[function]]
+name = "ms_httpd_state"
+ret = "i32"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_number"
+ret = "i32"
+args = ["ptr<void>", "i32"]
+
+[[function]]
+name = "ms_httpd_method"
+ret = "string"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_target"
+ret = "string"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_headers"
+ret = "void"
+args = ["ptr<void>", "array<string>"]
+
+[[function]]
+name = "ms_httpd_take"
+ret = "void"
+args = ["ptr<void>", "array<u8>"]
+
+[[function]]
+name = "ms_gate_new"
+ret = "ptr<void>"
+args = []
+
+[[function]]
+name = "ms_gate_listen"
+ret = "i32"
+args = ["ptr<void>", "ptr<void>"]
+
+[[function]]
+name = "ms_gate_listener"
+ret = "ptr<void>"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_gate_start"
+ret = "i32"
+args = ["ptr<void>", "i32"]
+
+[[function]]
+name = "ms_gate_enter"
+ret = "i32"
+args = ["ptr<void>", "i32", "ptr<void>"]
+
+[[function]]
+name = "ms_gate_leave"
+ret = "void"
+args = ["ptr<void>", "i32"]
+
+[[function]]
+name = "ms_gate_busy"
+ret = "i32"
+args = ["ptr<void>", "i32", "i32"]
+
+[[function]]
+name = "ms_gate_stopping"
+ret = "i32"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_gate_stop"
+ret = "i32"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_gate_next"
+ret = "ptr<void>"
+args = ["ptr<void>", "array<i32>", "i32"]
+
+[[function]]
+name = "ms_gate_wait"
+ret = "i32"
+args = ["ptr<void>", "i64"]
+
+[[function]]
+name = "ms_gate_finish"
+ret = "void"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_gate_join"
+ret = "void"
+args = ["ptr<void>"]

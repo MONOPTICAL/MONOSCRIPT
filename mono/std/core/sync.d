@@ -34,6 +34,11 @@ version (Windows)
     void msUnlock(MsMutex* m) { ReleaseSRWLockExclusive(m); }
     void msCondInit(MsCond* c) { InitializeConditionVariable(c); }
     void msWait(MsCond* c, MsMutex* m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
+    // Не дольше стольких миллисекунд, -1: без предела. Проснуться может и раньше, условие проверяет вызвавший
+    void msWaitFor(MsCond* c, MsMutex* m, int milliseconds)
+    {
+        SleepConditionVariableSRW(c, m, milliseconds < 0 ? INFINITE : milliseconds, 0);
+    }
     void msSignal(MsCond* c) { WakeConditionVariable(c); }
     void msBroadcast(MsCond* c) { WakeAllConditionVariable(c); }
 }
@@ -56,6 +61,18 @@ else
     void msUnlock(MsMutex* m) { pthread_mutex_unlock(&m.m); }
     void msCondInit(MsCond* c) { pthread_cond_init(&c.c, null); }
     void msWait(MsCond* c, MsMutex* m) { pthread_cond_wait(&c.c, &m.m); }
+    // Не дольше стольких миллисекунд, -1: без предела. Проснуться может и раньше, условие проверяет вызвавший
+    void msWaitFor(MsCond* c, MsMutex* m, int milliseconds)
+    {
+        import core.sys.posix.time : clock_gettime, timespec, CLOCK_REALTIME;
+        if (milliseconds < 0) return msWait(c, m);
+        timespec until; // часы условной переменной по умолчанию. Их перевод сдвинет только одно ожидание
+        clock_gettime(CLOCK_REALTIME, &until);
+        const long nanos = until.tv_nsec + milliseconds % 1000 * 1_000_000L;
+        until.tv_sec += milliseconds / 1000 + nanos / 1_000_000_000;
+        until.tv_nsec = nanos % 1_000_000_000;
+        pthread_cond_timedwait(&c.c, &m.m, &until);
+    }
     void msSignal(MsCond* c) { pthread_cond_signal(&c.c); }
     void msBroadcast(MsCond* c) { pthread_cond_broadcast(&c.c); }
 }

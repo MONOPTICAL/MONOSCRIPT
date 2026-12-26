@@ -13,3 +13,9 @@ struct ProcessResult
 ProcessResult runProcess(const std::vector<std::string>& argv, const std::string& cwd, int timeoutSeconds);
 
 int currentProcessId();
+
+#ifdef _WIN32
+// Загруженная DLL остаётся в процессе до конца, сколько бы раз её ни закрыли. Здесь, а не в заголовке:
+// windows.h занимает имя TokenType
+void pinLibrary(void* handle);
+#endif

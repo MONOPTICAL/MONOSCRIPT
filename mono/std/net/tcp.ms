@@ -71,22 +71,22 @@ use mono.net.socket
 |
 |   // Exactly count bytes. After an error, a timeout included, the bytes that did arrive stay for the next read
 |   [result<array<u8>>]readExact(i32: count)
-|   |   if count < 0: return err("invalid byte count")
+|   |   if count < 0: return err(sockets.invalidCode(), "invalid byte count")
 |   |   while self.available() < count
-|   |   |   if self.fill()? == 0: return err("connection closed")
+|   |   |   if self.fill()? == 0: return err(sockets.endedCode(), "connection closed")
 |   |   return ok(self.take(count, 0))
 |
 |   // Bytes before delimiter. The delimiter itself is dropped. More than limit bytes without it is an error.
 |   // After an error the bytes stay for the next read
 |   [result<array<u8>>]readUntil(array<u8>: delimiter, i32: limit)
-|   |   if len(delimiter) == 0: return err("empty delimiter")
-|   |   if limit < 0: return err("invalid limit")
+|   |   if len(delimiter) == 0: return err(sockets.invalidCode(), "empty delimiter")
+|   |   if limit < 0: return err(sockets.invalidCode(), "invalid limit")
 |   |   i32 checked = 0          // the delimiter does not start in these bytes
 |   |   while true
 |   |   |   checked = ms_tcp_find(self.pending, self.position, checked, delimiter)
 |   |   |   if checked > limit: return err("delimiter not found within limit")
 |   |   |   if checked + len(delimiter) <= self.available(): return ok(self.take(checked, len(delimiter)))
-|   |   |   if self.fill()? == 0: return err("connection closed")
+|   |   |   if self.fill()? == 0: return err(sockets.endedCode(), "connection closed")
 |   |   return err("unreachable")
 |
 |   [result<array<u8>>]readUntil(string: delimiter, i32: limit)
@@ -122,7 +122,7 @@ use mono.net.socket
 |   |   |   if self.fill()? == 0
 |   |   |   |   if self.available() == 0: return ok("")
 |   |   |   |   self.take(self.available(), 0)
-|   |   |   |   return err("connection closed inside a UTF-8 character")
+|   |   |   |   return err(sockets.endedCode(), "connection closed inside a UTF-8 character")
 |   |   return err("unreachable")
 |
 |   // Address of the other end
@@ -163,14 +163,20 @@ use mono.net.socket
 |   |   stream.socket.connect(host, port, 1)?
 |   |   return ok(stream)
 |
-|   // Gives up after so many milliseconds, 0 leaves the limit to the system. DNS lookup is not limited.
+|   // Gives up after so many milliseconds, DNS lookup included. 0 leaves the limit to the system.
 |   // It does not limit later reads and writes, see setTimeout
 |   [result<TcpStream>]connect(string: host, i32: port, i32: milliseconds)
 |   |   TcpStream stream = TcpStream()
 |   |   stream.socket.connect(host, port, 1, milliseconds)?
 |   |   return ok(stream)
 |
-|   // host "" listens on all interfaces, port 0 picks a free port
+|   // The same, but stop.cancel() in another task ends the attempt with the error "canceled"
+|   [result<TcpStream>]connect(string: host, i32: port, i32: milliseconds, NetCancel: stop)
+|   |   TcpStream stream = TcpStream()
+|   |   stream.socket.connect(host, port, 1, milliseconds, stop)?
+|   |   return ok(stream)
+|
+|   // host "" listens on all IPv4 interfaces, "::" on all IPv4 and IPv6 ones, port 0 picks a free port
 |   [result<TcpListener>]listen(string: host, i32: port)
 |   |   TcpListener server = TcpListener()
 |   |   server.socket.bind(host, port, 1)?

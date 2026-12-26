@@ -187,6 +187,8 @@ jobs:
           python -I tests/cli_paths.py ./ms.exe
           python -I tests/monosafe/check.py ./ms.exe
           python -I tests/http_client.py ./ms.exe
+          python -I tests/http_features.py ./ms.exe
+          python -I tests/http_server.py ./ms.exe
 
       - name: Package
         run: |
@@ -218,6 +220,8 @@ jobs:
             exit 1
           fi
           python -I tests/http_client.py staging/bin/ms.exe
+          python -I tests/http_features.py staging/bin/ms.exe
+          python -I tests/http_server.py staging/bin/ms.exe
           (cd staging && "/c/Program Files/7-Zip/7z.exe" a -tzip -bd "../$ASSET" . >/dev/null)
           sha256sum "$ASSET" > "$ASSET.sha256"
 
@@ -241,7 +245,7 @@ jobs:
             # Compile with the installed archives while the build tree is hidden.
             $smoke = Join-Path $env:RUNNER_TEMP "http-smoke"
             New-Item -ItemType Directory $smoke | Out-Null
-            Copy-Item tests/http_client.ms, tests/http_client.py -Destination $smoke
+            Copy-Item tests/http_client.ms, tests/http_client.py, tests/http_certificate.py -Destination $smoke
             $compiler = "$env:RUNNER_TEMP\ms\bin\ms.exe"
             $tools = "C:\msys64\ucrt64\bin"
             Push-Location $smoke

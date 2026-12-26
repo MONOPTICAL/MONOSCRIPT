@@ -9,6 +9,7 @@ extern(C) nothrow @nogc
 {
     void* GC_malloc(size_t size);
     version (Posix) int shutdown(int fd, int how);
+    version (Windows) extern(Windows) int shutdown(size_t socket, int how);
 }
 
 struct MsHandle
@@ -66,6 +67,8 @@ extern(C) long ms_handle_close(MsHandle* handle) nothrow @nogc
             shutdown(cast(int) handle.fd, 2);
             result = -2;
         }
+        // closesocket под ждущим recv сбросил бы соединение, а после shutdown другая сторона видит обычный конец
+        version (Windows) if (handle.users > 0) shutdown(cast(size_t) handle.fd, 1);
     }
     msUnlock(&handle.lock);
     return result;

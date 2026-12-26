@@ -1,5 +1,5 @@
 // expect-output: ok
-// IPv6 через loopback: запись адресов, сокет "" для обоих семейств, UDP между ними. Без IPv6 в системе проверяется только запись
+// IPv6 через loopback: запись адресов, сокет "::" для обоих семейств, UDP между ними. Без IPv6 в системе проверяется только запись
 use
 |> mono.tests
 |> mono.net.tcp
@@ -24,7 +24,7 @@ use
 |   return ok()
 
 [result<void>]streams(array<string>: hosts)
-|   TcpListener server = tcp.listen("", 0)?
+|   TcpListener server = tcp.listen("::", 0)?
 |   i32 port = server.localPort()?
 |   for host in hosts
 |   |   TcpStream client = tcp.connect(host, port, 2000)?
@@ -35,13 +35,16 @@ use
 |   |   assert_eq(peer.readText()?, "hi")
 |   |   client.close()?
 |   |   peer.close()?
-|   // Порт занят: ошибка, а не сервер только для IPv4
-|   assert_eq(tcp.listen("", port).ok, false)
+|   assert_eq(tcp.listen("::", port).ok, false)
 |   server.close()?
+|   // "" по-прежнему только IPv4
+|   TcpListener old = tcp.listen("", 0)?
+|   assert(sockets.reason(tcp.connect("::1", old.localPort()?, 2000).code) == sockets.Error.Refused)
+|   old.close()?
 |   return ok()
 
 [result<void>]datagrams(array<string>: hosts)
-|   UdpSocket both = udp.bind("", 0)?
+|   UdpSocket both = udp.bind("::", 0)?
 |   for host in hosts
 |   |   UdpSocket one = udp.bind(host, 0)?
 |   |   both.setTimeout(2000)?
