@@ -2,6 +2,12 @@
 
 The release workflow puts the section of a version into its release notes.
 
+## Unreleased
+
+- `mono.net.http` works over Unix sockets: `Request.unixSocket` holds the path. Redirects are not followed there.
+- `os.env(name)` in `mono.core.os` reads an environment variable. The module now imports `mono.core.option`, so a program that uses it cannot declare its own top-level struct `Option`.
+- `packages/monodocker`: a read-only client of Docker Engine with `ping`, `version` and `containers`. `fromEnv` finds the socket by `DOCKER_HOST`.
+
 ## 0.3.0
 
 ### Upgrading from 0.2.0

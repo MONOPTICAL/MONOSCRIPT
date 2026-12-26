@@ -376,8 +376,10 @@ static int add_header(struct Transfer *t, const char *line) {
 
 // Checks the request and connects nothing yet. Returns NULL and an error code on failure; messages never echo user data.
 // upload: the body comes later through ms_transfer_write, upload_length bytes or < 0 for an unknown size.
+// unix_socket: the path to connect to instead of the host in the URL, empty for TCP.
 // timeout: milliseconds for the whole transfer, 0 for none, < 0 when the time is already over.
-struct Transfer *ms_transfer_start(const char *method, const char *url, const char *const *headers, int count,
+struct Transfer *ms_transfer_start(const char *method, const char *url, const char *unix_socket,
+                                   const char *const *headers, int count,
                                    const char *data, int length, int upload, long long upload_length, int streaming,
                                    int connect_timeout, long long timeout, int idle_timeout, int header_limit, long long body_limit,
                                    const volatile int *closing, const volatile int *cancel, int *result, const char **error) {
@@ -399,6 +401,12 @@ struct Transfer *ms_transfer_start(const char *method, const char *url, const ch
         if (*p <= 32 || *p == 127 || *p == '\\') return NULL;
     ensure_loaded();
     if (unavailable) { *result = FAILED; *error = unavailable; return NULL; }
+    const int local = unix_socket && *unix_socket;
+    if (local && !(api.version_info(CURLVERSION_NOW)->features & CURL_VERSION_UNIX_SOCKETS)) {
+        *result = FAILED;
+        *error = "http: Unix sockets unavailable";
+        return NULL;
+    }
     if (timeout < 0) { *result = TIMED_OUT; *error = "http: timed out"; return NULL; }
 
     struct Transfer *t = calloc(1, sizeof *t);
@@ -443,6 +451,7 @@ struct Transfer *ms_transfer_start(const char *method, const char *url, const ch
     SET(PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
 #endif
     SET(PROXY, "");
+    if (local) SET(UNIX_SOCKET_PATH, unix_socket);
     SET(FOLLOWLOCATION, 0L); // http.ms follows redirects itself: curl keeps CUSTOMREQUEST even after a 303
     SET(NOSIGNAL, 1L);
     SET(CONNECTTIMEOUT_MS, connect_timeout ? (long)connect_timeout : 0x7fffffffL); // 0 would mean 300 seconds

@@ -13,7 +13,7 @@ extern(C) nothrow @nogc:
 private
 {
     void* GC_malloc(size_t size);
-    Transfer* ms_transfer_start(const char* method, const char* url, const(char*)* headers, int count,
+    Transfer* ms_transfer_start(const char* method, const char* url, const char* unixSocket, const(char*)* headers, int count,
         const void* data, int length, int upload, long uploadLength, int streaming, int connectTimeout, long timeout,
         int idleTimeout, int headerLimit, long bodyLimit, const shared(int)* closing, const shared(int)* cancel,
         int* result, const(char)** error);
@@ -53,16 +53,16 @@ private MsResult!int* answer(HttpHandle* handle, int value)
     return resultErr!int(-value, ms_transfer_error(handle.transfer));
 }
 
-MsResult!int* ms_http_start(HttpHandle* handle, const char* method, const char* url, MsArray* headers, MsArray* data,
-    int upload, long uploadLength, int streaming, int connectTimeout, long deadline, int idleTimeout,
+MsResult!int* ms_http_start(HttpHandle* handle, const char* method, const char* url, const char* unixSocket,
+    MsArray* headers, MsArray* data, int upload, long uploadLength, int streaming, int connectTimeout, long deadline, int idleTimeout,
     int headerLimit, long bodyLimit, shared(int)* cancel)
 {
     int code;
     const(char)* message;
     if (handle is null || handle.transfer !is null) return resultErr!int(1, "http: invalid request");
     handle.cancel = cancel;
-    auto transfer = ms_transfer_start(method, url, cast(const(char*)*) headers.data, headers.length, data.data, data.length,
-        upload, uploadLength, streaming, connectTimeout, ms_connect_left(deadline), idleTimeout, headerLimit, bodyLimit,
+    auto transfer = ms_transfer_start(method, url, unixSocket, cast(const(char*)*) headers.data, headers.length,
+        data.data, data.length, upload, uploadLength, streaming, connectTimeout, ms_connect_left(deadline), idleTimeout, headerLimit, bodyLimit,
         &handle.closing, cancel, &code, &message);
     if (transfer is null) return resultErr!int(-code, message);
     handle.transfer = transfer;

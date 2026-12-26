@@ -208,6 +208,7 @@ jobs:
           python -I tests/cli_paths.py ./ms.exe
           python -I tests/monosafe/check.py ./ms.exe
           python -I tests/monosafe/probes.py ./ms.exe
+          python -I tests/os_env.py ./ms.exe
           python -I tests/http_client.py ./ms.exe
           python -I tests/http_features.py ./ms.exe
           python -I tests/text_data.py ./ms.exe

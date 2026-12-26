@@ -26,6 +26,13 @@ with tempfile.TemporaryDirectory() as tmp:
         path.write_text(source.replace("url)", "url) @pure", 1))
         assert "Pure function cannot call impure function" in run(path, "check", status=1).stderr
 
+    source = 'use mono.core.os\n[void]look()\n|   _ ^= os.env("HOME")\n[i32]main()\n|   return 0\n'
+    path.write_text(source)
+    look = next(row for row in json.loads(run(path, "--effects-json").stdout) if row["function"] == "look")
+    assert look["inferred"] == ["env.read"], look
+    path.write_text(source.replace("look()", "look() @pure"))
+    assert "Pure function cannot call impure function" in run(path, "check", status=1).stderr
+
     path.write_bytes(b'use mono.core.fs\r\n'
                      b'[result<string>]read() // config\r\n'
                      b'|   return fs.readFile("config.toml")\r\n'

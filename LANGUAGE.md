@@ -996,6 +996,24 @@ use
 |   return 0
 ```
 
+### Environment variables
+
+`os.env(name)` returns `result<Option<string>>` and has the effect `env.read`. The [option](#late-fields-and-option) is empty if the variable is not set, and holds `""` if it is set to an empty string.
+
+```ms
+use
+|> mono.core.os
+|> mono.core.option
+
+[i32]main()
+|   Option<string> home = os.env("HOME")? else: eecho(error.error); return 1
+|   if home.hasValue(): echo(home.unwrap())
+|   else: echo("HOME is not set")
+|   return 0
+```
+
+Error 1 means that the name is empty or contains `=`. Error 2 means that the value is not valid UTF-8. The messages never contain the value.
+
 ### Modules
 
 Import a whole module or select functions by name. Use `:` to give an imported function a local alias. A local function that intentionally replaces an imported one needs `@overwrite`.
@@ -1144,7 +1162,7 @@ Import a module with `use`. Functions generally live under the namespace in the 
 
 | Import | Common names |
 | --- | --- |
-| [`mono.core.os`](mono/std/core/os.ms) | [`os.args()`](#command-line-arguments) |
+| [`mono.core.os`](mono/std/core/os.ms) | [`os.args()`](#command-line-arguments), [`os.env(name)`](#environment-variables) |
 | [`mono.core.strings`](mono/std/core/strings.ms) | [`strings`](#strings-and-parsing), [`StringBuilder`](#stringbuilder) |
 | [`mono.core.parse`](mono/std/core/parse.ms) | [`parse.int32`, `parse.uint64Base`, `parse.float64`, `parse.bool`](#parsing-numbers) |
 | [`mono.fmt`](mono/std/fmt.ms) | [`fmt.int`, `fmt.fixed`, `fmt.right`](#formatting-numbers-and-text) |
@@ -1815,11 +1833,36 @@ use mono.net.http
 | `maxRedirects` | 0 | Zero returns the redirect itself |
 | `allowDowngrade` | `false` | Whether a redirect may lead from `https` to `http` |
 | `stop` | | `r.stop.cancel()` in another task ends the exchange |
+| `unixSocket` | `""` | The path of a [Unix socket](#http-over-a-unix-socket) to connect to instead of the host in the URL |
 
 * A redirect after 303, or after 301 and 302 of a `POST`, continues as `GET` without the body. 307 and 308 repeat the request as it was. `Authorization` and `Cookie` are not sent to another origin. `response.url` tells where the answer came from.
 * `response.header(name)` finds a field in any letter case, `response.all(name)` returns every value of a repeated one. A `Stream` has the same methods.
 * A reader that takes its time slows the server down: the program holds only a small part of the body. `readAll()` returns the rest at once. Close every stream. `close()` in another task ends a waiting read.
 * `http.upload(request, length)` sends a body in parts: call `write` for each and then `finish()` for the answer. Pass -1 if the length is unknown.
+
+#### HTTP over a Unix socket
+
+Some local services, such as Docker Engine, serve HTTP on a Unix socket. Put its path into `unixSocket`. The connection goes to the socket, and the URL supplies the request path and the `Host` header:
+
+```ms
+use mono.net.http
+
+[result<void>]ping()
+|   http.Request req = http.Request()
+|   req.unixSocket = "/var/run/docker.sock"
+|   req.url = "http://localhost/_ping"
+|   http.Response response = http.send(req)?
+|   if response.status != 200: return err(response.status, "Docker ping failed")
+|   string body = response.text()?
+|   if body != "OK": return err(1, "Unexpected Docker ping response")
+|   return ok()
+```
+
+* `http.send`, `http.open` and `http.upload` support it with the same timeouts, limits and cancellation.
+* If the socket is missing, refuses the connection or its path is too long (over 107 bytes on Linux), the request fails with code 2. The client never falls back to TCP.
+* Redirects are not followed. With `maxRedirects = 0` the redirect is returned as usual. With a larger value it is an error with code 7.
+* The program needs permission to write to the socket file. Access to the socket of a Docker daemon that runs as root amounts to root rights on the host.
+* It is tested on Linux. On Windows the path must belong to an `AF_UNIX` socket. Named pipes, which Docker Desktop uses there, are not supported. If libcurl was built without Unix sockets, the request fails with code 2.
 
 ### HTTP server
 

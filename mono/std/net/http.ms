@@ -27,6 +27,7 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |   |   i32 maxRedirects = 0               // 0 returns the redirect itself
 |   |   i1 allowDowngrade = false          // follow a redirect from https to http
 |   |   NetCancel stop = NetCancel()       // stop.cancel() in another task ends the exchange
+|   |   string unixSocket = ""             // path of a Unix socket to connect to. The URL still gives the path and Host
 |   |
 |   |   // Adds a header. A name can repeat
 |   |   [void]header(string: name, string: value)
@@ -171,6 +172,8 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |   |   |   result<string> location = stream.header("Location")
 |   |   |   if !location.ok: return ok(stream)
 |   |   |   stream.close()
+|   |   |   // The next address may belong to another server than the one behind the socket
+|   |   |   if len(request.unixSocket) > 0: return err(7, "http: redirect over a Unix socket")
 |   |   |   if steps >= request.maxRedirects: return err(7, "http: too many redirects")
 |   |   |   steps += 1
 |   |   |   result<url.Url> next = follow(address, location.value, request.allowDowngrade)
@@ -202,7 +205,7 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |
 |   [result<ptr<void>>]start(Request: request, string: method, string: address, array<string>: headers, array<u8>: body, i32: upload, i64: length, i1: streaming, i64: deadline) @private
 |   |   ptr<void> handle = ms_http_new()
-|   |   ms_http_start(handle, method, address, headers, body, upload, length, streaming->i32, request.connectTimeout, deadline, request.idleTimeout, request.maxHeaders, request.maxBody, request.stop.raw())?
+|   |   ms_http_start(handle, method, address, request.unixSocket, headers, body, upload, length, streaming->i32, request.connectTimeout, deadline, request.idleTimeout, request.maxHeaders, request.maxBody, request.stop.raw())?
 |   |   return ok(handle)
 |
 |   // Waits for the headers. After an error the transfer is closed

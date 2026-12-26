@@ -32,7 +32,7 @@ std::string join(const Set& names, bool json = false) {
 Set primitive(const FunctionNode& f) {
     static const std::map<std::string, Set> builtins = {
         {"echo",{"io.stdout"}}, {"print",{"io.stdout"}}, {"eecho",{"io.stderr"}},
-        {"input",{"io.stdin"}}, {"ms_os_args",{"env.read"}},
+        {"input",{"io.stdin"}}, {"ms_os_args",{"env.read"}}, {"ms_os_env",{"env.read"}},
         {"ms_time_wall",{"time.read"}}, {"ms_time_monotonic",{"time.read"}}, {"ms_time_sleep",{"time.read"}},
         // Сервер: разбор готовых байт и общее состояние, сеть только через mono.net.socket
         {"ms_httpd_parser",{}}, {"ms_httpd_reset",{"state.mutate"}}, {"ms_httpd_feed",{"state.mutate"}},

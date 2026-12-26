@@ -272,7 +272,7 @@ The same front end feeds both modes: `ms run` JIT-compiles and runs, and `ms --c
 
 You'll need CMake 3.24+, a C++20 compiler, LLVM, `gcc` and Boehm GC. Linux also needs `dmd` and libcurl 7.62+ headers (`libcurl4-openssl-dev` on Debian/Ubuntu). Windows source builds use MSYS2 UCRT64 and `ldc2`. CMake downloads a checksum-pinned libcurl and links it statically with Windows Schannel. The release workflow builds with LLVM 22.
 
-The HTTP tests use Python 3, the OpenSSL command line and loopback connections. Run `python3 -I tests/http_client.py ./ms` to test JIT and native programs with a temporary local CA. `tests/http_features.py` and `tests/http_server.py` test the rest of the client and the server the same way. See the [HTTP client example](examples/06-network/README.md#http-client).
+The HTTP tests use Python 3, the OpenSSL command line and loopback connections. Run `python3 -I tests/http_client.py ./ms` to test JIT and native programs with a temporary local CA. `tests/http_features.py` and `tests/http_server.py` test the rest of the client and the server the same way, `tests/http_unix.py` tests the client over a Unix socket on Linux. See the [HTTP client example](examples/06-network/README.md#http-client). `tests/monodocker.py` tests [monodocker](packages/monodocker/README.md) with a fake Docker Engine.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
