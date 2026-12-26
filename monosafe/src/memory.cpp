@@ -301,7 +301,8 @@ static const std::map<std::string,size_t> plain = { // Указателей не
     {"ntohs",1}, {"ntohl",1}, {"listen",2}, {"shutdown",2}, {"socket",3},
     // Рантайм std. Указатель сюда приходит из закрытого поля NetSocket, где бывает только null или ответ ms_handle_new,
     // а чужой extern с именем ms_ парсер не пропустит
-    {"ms_handle_new",1}, {"ms_handle_enter",1}, {"ms_handle_leave",1}, {"ms_handle_close",1}};
+    {"ms_handle_new",1}, {"ms_handle_enter",1}, {"ms_handle_leave",1}, {"ms_handle_close",1},
+    {"ms_connect_deadline",1}, {"ms_socket_blocking",2}, {"ms_connect_wait",3}};
 
 // Функции C, про которые знаем всё: пишут только туда, куда им дали указатель, и это место мы проверяем. Указатель бывает
 // на числа и структуры C, поэтому длину массива MONOSCRIPT они поменять не могут

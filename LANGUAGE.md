@@ -1511,9 +1511,11 @@ Compare errors with `fs.INVALID` (1), `fs.OUT_OF_RANGE` (2), `fs.NOT_FOUND` (3),
 
 ### Networking
 
-`mono.net.tcp` and `mono.net.udp` use blocking IPv4 sockets. Ports range from 0 through 65535. Bind to port 0 to let the OS pick a port or use an empty host to listen on all interfaces.
+`mono.net.tcp` and `mono.net.udp` use blocking sockets over IPv4 and IPv6. Ports range from 0 through 65535. Bind to port 0 to let the OS pick a port.
 
-TCP connections and binds try resolved IPv4 addresses in order until one succeeds. The hostname overload of UDP `sendTo` resolves a single address per call. Import `mono.net.socket` for `sockets.host`, `sockets.port`, `sockets.format`, `sockets.resolve` and `sockets.resolveAll`.
+An empty host listens on all interfaces for both IPv4 and IPv6, or for IPv4 alone if the system has no IPv6. Use `"0.0.0.0"` to accept only IPv4. The host `"::"` accepts both too. IPv4 peers always appear as `127.0.0.1`, never as `::ffff:127.0.0.1`. Write IPv6 hosts without brackets: `tcp.connect("::1", 8080)`.
+
+`tcp.connect` tries every address of the name in the order of the system resolver until one succeeds. A bind to a name tries IPv4 addresses first. The hostname overload of UDP `sendTo` resolves a single address per call, IPv4 if the name has one. So does `sockets.resolve`, while `sockets.resolveAll` returns all addresses of both families. Import `mono.net.socket` for `sockets.host`, `sockets.port`, `sockets.format`, `sockets.resolve` and `sockets.resolveAll`.
 
 Close each socket explicitly, including on error paths. The GC does not close sockets. Copies of a socket, including those captured by `spawn`, share a handle. Closing one closes all copies and wakes tasks waiting in `accept`, `read` or `receive` with a `socket closed` error.
 
@@ -1536,9 +1538,14 @@ If the write fails, `?` returns the write error after closing the stream. If the
 | --- | --- |
 | `tcp.listen(host, port)`, `listener.accept()` | A `TcpListener` and a connected `TcpStream`, respectively |
 | `tcp.connect(host, port)` | A connected `TcpStream` |
+| `tcp.connect(host, port, ms)` | The same, but gives up after `ms` milliseconds with the error `timed out`. Zero means no limit of its own |
 | `stream.write(text)`, `stream.write(buffer)` | Writes a string or all bytes of an `array<u8>`, looping over partial sends |
 | `stream.read(buffer)` | Number of bytes read into an existing `array<u8>`. Zero with a nonempty buffer means EOF |
 | `stream.readText()` | A text chunk, empty at EOF. Invalid UTF-8 is an error. Use binary reads for embedded NULs or protocol framing |
+| `stream.readLine()`, `stream.readLine(limit)` | A line without its `\n` or `\r\n`. It can hold at most `limit` bytes, 65,536 by default |
+| `stream.readUntil(delimiter, limit)` | An `array<u8>` with the bytes before the delimiter, which is dropped. The delimiter is a string or an `array<u8>` |
+| `stream.readExact(count)` | An `array<u8>` with exactly `count` bytes |
+| `stream.atEnd()` | Waits for data or EOF. `true` means nothing more will come |
 | `udp.bind(host, port)` | A `UdpSocket` |
 | `socket.sendTo(host, port, buffer)` | Sends one datagram from an `array<u8>` |
 | `socket.receive()` | A `UdpPacket` with `data` and `peer`. Reply with `socket.sendTo(packet.peer, buffer)` |
@@ -1548,9 +1555,22 @@ If the write fails, `?` returns the write error after closing the stream. If the
 | `stream.setTimeout(ms)`, `listener.setTimeout(ms)`, `socket.setTimeout(ms)` | Set the blocking I/O timeout in milliseconds. Zero restores indefinite waits. Negative values return an error. |
 | `close()` | Closes the socket for all its copies. Repeated calls are allowed |
 
-Use `sockets.timedOut(r.code)` on a failed operation to recognize a timeout across platforms. Setting a timeout after `tcp.connect` cannot limit DNS lookup or connection setup. The API provides no TLS layer.
+Use `sockets.timedOut(r.code)` on a failed operation to recognize a timeout across platforms. The limit of `tcp.connect` covers all addresses of the name together, but not the DNS lookup before them. It does not apply to later reads and writes, use `setTimeout` for those. The API provides no TLS layer.
 
-TCP can split or combine messages. `readText` keeps an incomplete UTF-8 sequence for the next read. For UDP, a single datagram can carry at most 65,507 payload bytes. See the [loopback example](examples/06-network/README.md).
+TCP can split or combine messages. Use `readLine`, `readUntil` or `readExact` to get whole ones:
+
+```ms
+use mono.net.tcp
+
+[result<void>]printLines(TcpStream: stream)
+|   while !stream.atEnd()?
+|   |   echo(stream.readLine()?)
+|   return ok()
+```
+
+All reads of a stream share one buffer, so they can be mixed freely. When `readLine`, `readUntil` or `readExact` fails, the bytes that already arrived stay in the buffer: after a timeout repeat the call, and nothing is lost. If the peer closes the connection too early, the error is `connection closed`. The limit of `setTimeout` applies to each wait for data, not to the whole line.
+
+`readText` keeps an incomplete UTF-8 sequence for the next read. For UDP, a single datagram can carry at most 65,507 payload bytes. See the [loopback example](examples/06-network/README.md).
 
 ### HTTP client
 

@@ -17,6 +17,8 @@ use
 |   client.setTimeout(10)?
 |   client.write("x")?
 |   _ ^= client.readText()
+|   _ ^= tcp.connect("::1", 9, 10)
+|   _ ^= client.readLine()
 |   client.shutdownWrite()?
 |   echo(sockets.format(client.peer()))
 |   UdpSocket socket = udp.bind("", 0)?

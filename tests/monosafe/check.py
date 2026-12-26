@@ -447,6 +447,11 @@ with tempfile.TemporaryDirectory() as tmp:
 |   UdpSocket u = udp.bind("127.0.0.1", 0)? else: return 6
 |   u.sendTo("127.0.0.1", u.localPort()? else 0, buffer)? else: return 7
 |   u.receive()? else: return 8
+|   TcpStream c = tcp.connect("::1", l.localPort()? else 0, 1000)? else: return 13
+|   c.atEnd()? else: return 14
+|   c.readUntil("\\r\\n", 100)? else: return 15
+|   c.readExact(4)? else: return 16
+|   echo(c.readLine()? else "")
 |   return 0
 """, encoding="utf-8")
     for target in ("linux", "windows"):

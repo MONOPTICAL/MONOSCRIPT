@@ -1,9 +1,13 @@
-// IPv4 socket ABI. The address bytes and port stay in network order.
+// sockaddr_in and sockaddr_in6 in one record, told apart by family. Everything stays in network order.
 [struct]NetAddress @repr(C)
 |   u16 family
 |   u16 port
-|   u32 ip
-|   u8 padding[8]
+|   u32 ip                // IPv4 address. For IPv6 this is the flow label, always 0 here
+|   u32 ip6a              // IPv6 address, 16 bytes in four parts
+|   u32 ip6b
+|   u32 ip6c
+|   u32 ip6d
+|   u32 scope             // IPv6 interface number for link-local addresses, in host order
 
 [struct]NetAddrInfo @repr(C)
 |   i32 flags
@@ -19,6 +23,10 @@
 // @effects() значит, что функция трогает только свой дескриптор и наружу ничего не делает
 [extern]netos("ws2_32")
 |   // Общий номер сокета из mono/std/core/handles.d
+|   // Подключение с пределом времени из mono/std/net/connect_native.d
+|   [i64]ms_connect_deadline(i32: milliseconds) @effects()
+|   [i32]ms_socket_blocking(i64: fd, i32: blocking) @effects()
+|   [i32]ms_connect_wait(i64: fd, i64: deadline, i32: addresses) @effects(net.connect)
 |   [ptr<void>]ms_handle_new(i64: fd) @effects()
 |   [i64]ms_handle_enter(ptr<void>: handle) @effects()
 |   [i64]ms_handle_leave(ptr<void>: handle) @effects()

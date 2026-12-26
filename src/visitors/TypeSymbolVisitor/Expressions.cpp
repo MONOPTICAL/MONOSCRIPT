@@ -379,6 +379,18 @@ void TypeSymbolVisitor::visit(UnaryOpNode& node) {
     if (operandType && operandType->toString() == "char" && !node.operand->implicitCastTo)
         LogError("Unsupported operand type for unary operator: char, use ->i32", node.shared_from_this());
 
+    // !f()? и -f()?: тип даёт значение внутри result, а каст, если он есть, уже применён к нему
+    auto unwrapped = std::dynamic_pointer_cast<UnaryOpNode>(node.operand);
+    if (unwrapped && unwrapped->op == "try" && (node.op == "!" || node.op == "-")) {
+        if (unwrapped->implicitCastTo) operandType = unwrapped->implicitCastTo;
+        const std::string type = operandType ? operandType->toString() : "";
+        if (node.op == "!" ? type != "i1" : type == "i1" || !(isIntegerTypeName(type) || isFloatType(type)))
+            LogError("Unsupported operand type for '" + node.op + "': " + type + (node.op == "!" ? ", only i1" : ", only numbers"), node.shared_from_this());
+        node.op = node.op == "!" ? "not" : "neg";
+        node.inferredType = operandType;
+        return;
+    }
+
     // Узел уже обходили и переименовали оператор, второй обход ничего не меняет
     if (node.op == "nullcheck")
     {

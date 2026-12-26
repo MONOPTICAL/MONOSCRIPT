@@ -39,37 +39,113 @@ comptime if target.os == "linux"
 |   |   comptime if target.os == "linux"
 |   |   |   return code == 11
 |
+|   // A nonblocking connect has started and goes on (EINPROGRESS, WSAEWOULDBLOCK)
+|   [i1]connecting(i32: code) @private @pure
+|   |   comptime if target.os == "windows"
+|   |   |   return code == 10035
+|   |   comptime if target.os == "linux"
+|   |   |   return code == 115
+|
+|   // The system has no IPv6: the family is missing or no interface has an address of it
+|   [i1]unsupported(i32: code) @private @pure
+|   |   comptime if target.os == "windows"
+|   |   |   return code == 10047 or code == 10049
+|   |   comptime if target.os == "linux"
+|   |   |   return code == 97 or code == 99
+|
+|   // The number of the IPv6 address family
+|   [i32]family6() @private @pure
+|   |   comptime if target.os == "windows"
+|   |   |   return 23
+|   |   comptime if target.os == "linux"
+|   |   |   return 10
+|
+|   [i1]isIPv6(NetAddress: address) @pure
+|   |   return address.family->i32 == sockets.family6()
+|
+|   // An IPv4 address written as IPv6, ::ffff:1.2.3.4, becomes a plain IPv4 address
+|   [void]unmap(NetAddress: address) @private
+|   |   if !sockets.isIPv6(address): return
+|   |   if address.ip6a != 0 or address.ip6b != 0: return
+|   |   unsafe
+|   |   |   if netos.ntohl(address.ip6c) != 65535: return
+|   |   address.family = 2
+|   |   address.ip = address.ip6d
+|   |   address.ip6c = 0
+|   |   address.ip6d = 0
+|   |   address.scope = 0
+|
+|   // The opposite of unmap, in a new record: an IPv6 socket accepts only IPv6 addresses
+|   [NetAddress]mapped(NetAddress: address) @private
+|   |   if sockets.isIPv6(address): return address
+|   |   NetAddress wide = NetAddress()
+|   |   wide.family = sockets.family6()->u16
+|   |   wide.port = address.port
+|   |   unsafe
+|   |   |   wide.ip6c = netos.ntohl(65535)
+|   |   wide.ip6d = address.ip
+|   |   return wide
+|
+|   // IPv4 addresses before IPv6 ones. Used where nothing tells that the first address was a wrong choice
+|   [array<NetAddress>]ipv4First(array<NetAddress>: found) @private
+|   |   array<NetAddress> sorted = []
+|   |   for address in found
+|   |   |   if !sockets.isIPv6(address): push(sorted, address)
+|   |   for address in found
+|   |   |   // The size check only tells the verifier that the array can still grow
+|   |   |   if sockets.isIPv6(address) and len(sorted) < 2147483647: push(sorted, address)
+|   |   return sorted
+|
 |   [string]message(i32: code, string: failure) @pure
 |   |   if sockets.timedOut(code): return "timed out"
 |   |   return failure
 |
-|   // Every IPv4 address of host, in the order the resolver prefers. passive is for bind: "" means all interfaces.
+|   // Every IPv4 and IPv6 address of host, in the order the resolver prefers.
+|   // passive is for bind: "" means all interfaces, and IPv4 addresses come first.
 |   [result<array<NetAddress>>]resolveAll(string: host, i32: port, i32: kind, i1: passive)
 |   |   if port < 0 or port > 65535: return err("invalid port")
-|   |   string name = host
-|   |   if passive and len(name) == 0: name = "0.0.0.0"
-|   |   NetAddrInfo hints = NetAddrInfo()
-|   |   hints.family = 2
-|   |   hints.kind = kind
-|   |   if passive: hints.flags = 1
 |   |   array<NetAddress> found = []
+|   |   if passive and len(host) == 0
+|   |   |   // An IPv6 socket bound to :: serves IPv4 too. 0.0.0.0 is for systems without IPv6
+|   |   |   NetAddress all = NetAddress()
+|   |   |   unsafe
+|   |   |   |   all.port = netos.ntohs(port->u16)
+|   |   |   all.family = sockets.family6()->u16
+|   |   |   push(found, all)
+|   |   |   NetAddress all4 = NetAddress()
+|   |   |   all4.port = all.port
+|   |   |   all4.family = 2
+|   |   |   push(found, all4)
+|   |   |   return ok(found)
+|   |   NetAddrInfo hints = NetAddrInfo()
+|   |   // One query for both families: IPv4 comes as ::ffff:1.2.3.4, so every address has the same size
+|   |   hints.family = sockets.family6()
+|   |   hints.kind = kind
+|   |   comptime if target.os == "windows"
+|   |   |   hints.flags = 2304       // AI_V4MAPPED, AI_ALL
+|   |   comptime if target.os == "linux"
+|   |   |   hints.flags = 24
 |   |   unsafe
 |   |   |   ptr<NetAddrInfo> first = null
-|   |   |   i32 code = netos.getaddrinfo(name, cstr(port), addr(hints), addr(first))
+|   |   |   i32 code = netos.getaddrinfo(host, cstr(port), addr(hints), addr(first))
 |   |   |   if code != 0: return err(code, "cannot resolve " + host)
 |   |   |   ptr<NetAddrInfo> current = first
 |   |   |   while !ptrNull(current)
 |   |   |   |   NetAddrInfo entry = load(current)
 |   |   |   |   // The last check only tells the verifier that the array can still grow
-|   |   |   |   if !ptrNull(entry.address) and entry.length >= 16 and len(found) < 2147483647: push(found, load(entry.address))
+|   |   |   |   if !ptrNull(entry.address) and entry.length >= 28 and len(found) < 2147483647: push(found, load(entry.address))
 |   |   |   |   current = entry.next
 |   |   |   netos.freeaddrinfo(first)
-|   |   if len(found) == 0: return err("no IPv4 address")
+|   |   if len(found) == 0: return err("no address for " + host)
+|   |   for address in found
+|   |   |   sockets.unmap(address)
+|   |   if passive: return ok(sockets.ipv4First(found))
 |   |   return ok(found)
 |
+|   // One address: IPv4 if host has it, otherwise IPv6
 |   [result<NetAddress>]resolve(string: host, i32: port, i32: kind)
-|   |   array<NetAddress> found = sockets.resolveAll(host, port, kind, false)?
-|   |   if len(found) == 0: return err("no IPv4 address")
+|   |   array<NetAddress> found = sockets.ipv4First(sockets.resolveAll(host, port, kind, false)?)
+|   |   if len(found) == 0: return err("no address for " + host)
 |   |   return ok(found[0])
 |
 |   // Port of an address in host order
@@ -77,15 +153,55 @@ comptime if target.os == "linux"
 |   |   unsafe
 |   |   |   return netos.ntohs(address.port)->i32
 |
-|   // Dotted IPv4 text, "127.0.0.1"
+|   // "0" to "ffff"
+|   [string]hex(i32: group) @private @pure
+|   |   string digits = "0123456789abcdef"
+|   |   string text = ""
+|   |   for i in range(4)
+|   |   |   i32 digit = group shr (12 - i * 4) band 15
+|   |   |   if digit != 0 or len(text) > 0 or i == 3: text += digits[digit]
+|   |   return text
+|
+|   // RFC 5952: lower case, the longest run of zero groups becomes ::
+|   [string]host6(NetAddress: address) @private
+|   |   array<i32> groups = []
+|   |   array<u32> parts = [address.ip6a, address.ip6b, address.ip6c, address.ip6d]
+|   |   for part in parts
+|   |   |   u32 two = 0
+|   |   |   unsafe
+|   |   |   |   two = netos.ntohl(part)
+|   |   |   push(groups, (two shr 16)->i32)
+|   |   |   push(groups, (two band 65535)->i32)
+|   |   i32 start = -1
+|   |   i32 longest = 1          // a single zero group stays as it is
+|   |   i32 run = 0
+|   |   for i in range(8)
+|   |   |   if groups[i] == 0: run += 1
+|   |   |   else: run = 0
+|   |   |   if run > longest
+|   |   |   |   longest = run
+|   |   |   |   start = i - run + 1
+|   |   string text = ""
+|   |   for i in range(8)
+|   |   |   if start >= 0 and i >= start and i < start + longest
+|   |   |   |   if i == start: text += "::"
+|   |   |   else
+|   |   |   |   if i > 0 and (start < 0 or i != start + longest): text += ":"
+|   |   |   |   text += sockets.hex(groups[i])
+|   |   if address.scope != 0: text += "%" + cstr(address.scope)
+|   |   return text
+|
+|   // "127.0.0.1" or "::1"
 |   [string]host(NetAddress: address)
+|   |   if sockets.isIPv6(address): return sockets.host6(address)
 |   |   u32 ip = 0
 |   |   unsafe
 |   |   |   ip = netos.ntohl(address.ip)
 |   |   return cstr((ip shr 24)->i32) + "." + cstr((ip shr 16 band 255)->i32) + "." + cstr((ip shr 8 band 255)->i32) + "." + cstr((ip band 255)->i32)
 |
-|   // "127.0.0.1:8080"
+|   // "127.0.0.1:8080" or "[::1]:8080"
 |   [string]format(NetAddress: address)
+|   |   if sockets.isIPv6(address): return "[" + sockets.host(address) + "]:" + cstr(sockets.port(address))
 |   |   return sockets.host(address) + ":" + cstr(sockets.port(address))
 
 // Copies of a socket share one descriptor: closing any of them closes all, and a closed socket
@@ -94,6 +210,7 @@ comptime if target.os == "linux"
 |   ptr<void> handle = null @private
 |   // The other end: the server for connect, the client for accept
 |   NetAddress remote = NetAddress()
+|   i1 wide = false @private       // an IPv6 socket: IPv4 peers need sockets.mapped
 |
 |   // Descriptor for system calls, -1 if the socket is closed. It stays valid until leave
 |   comptime if target.os == "linux"
@@ -130,12 +247,23 @@ comptime if target.os == "linux"
 |
 |   // connect and bind are separate on purpose: a client must not show net.listen in its effects
 |   [result<void>]connect(string: host, i32: port, i32: kind)
+|   |   return self.connect(host, port, kind, 0)
+|
+|   // milliseconds limits all attempts together, 0 leaves the limit to the system. DNS lookup is not limited
+|   [result<void>]connect(string: host, i32: port, i32: kind, i32: milliseconds)
+|   |   if milliseconds < 0: return err("invalid timeout")
 |   |   array<NetAddress> found = self.prepare(host, port, kind, false)?
+|   |   i64 deadline = 0
+|   |   if milliseconds > 0
+|   |   |   unsafe
+|   |   |   |   deadline = netos.ms_connect_deadline(milliseconds)
+|   |   i32 left = len(found)
 |   |   // A name can have several addresses: try them in order, keep the last failure
 |   |   i32 code = 0
 |   |   string failure = ""
 |   |   for address in found
-|   |   |   result<void> opened = self.connectTo(address, kind)
+|   |   |   result<void> opened = self.connectTo(address, kind, milliseconds > 0, deadline, left)
+|   |   |   left -= 1
 |   |   |   if opened.ok
 |   |   |   |   self.remote = address
 |   |   |   |   return ok()
@@ -154,6 +282,8 @@ comptime if target.os == "linux"
 |   |   |   if opened.ok: return ok()
 |   |   |   code = opened.code
 |   |   |   failure = opened.error
+|   |   |   // "": a busy port must not end in a server that only IPv4 clients can reach
+|   |   |   if len(host) == 0 and !sockets.unsupported(code): break
 |   |   sockets.cleanup()
 |   |   return err(code, failure)
 |
@@ -166,30 +296,57 @@ comptime if target.os == "linux"
 |   |   return found
 |
 |   // One attempt without WSAStartup bookkeeping; on failure the descriptor is closed again
-|   [result<void>]connectTo(NetAddress: address, i32: kind) @private
+|   [result<void>]connectTo(NetAddress: address, i32: kind, i1: limited, i64: deadline, i32: left) @private
 |   |   NetAddress target = address
+|   |   comptime if target.os == "linux"
+|   |   |   u32 size = 16
+|   |   comptime if target.os == "windows"
+|   |   |   i32 size = 16
+|   |   if sockets.isIPv6(address): size = 28
 |   |   unsafe
-|   |   |   fd ^= netos.socket(2, kind, 0)
+|   |   |   fd ^= netos.socket(address.family->i32, kind, 0)
 |   |   |   if fd == -1: return err(sockets.lastError(), "socket failed")
-|   |   |   if netos.connect(fd, addr(target), 16) != 0: return self.failed(fd->i64, "connect failed")
+|   |   |   if limited and netos.ms_socket_blocking(fd->i64, 0) != 0: return self.failed(fd->i64, "connect failed")
+|   |   |   if netos.connect(fd, addr(target), size) != 0
+|   |   |   |   if !limited or !sockets.connecting(sockets.lastError()): return self.failed(fd->i64, "connect failed")
+|   |   |   |   i32 code = netos.ms_connect_wait(fd->i64, deadline, left)
+|   |   |   |   if code != 0
+|   |   |   |   |   self.closeRaw(fd->i64)
+|   |   |   |   |   return err(code, sockets.message(code, "connect failed"))
+|   |   |   if limited and netos.ms_socket_blocking(fd->i64, 1) != 0: return self.failed(fd->i64, "connect failed")
 |   |   |   self.handle = netos.ms_handle_new(fd->i64)
+|   |   self.wide = sockets.isIPv6(address)
 |   |   return ok()
 |
 |   [result<void>]bindTo(NetAddress: address, i32: kind) @private
 |   |   NetAddress target = address
+|   |   i1 wide = sockets.isIPv6(address)
+|   |   comptime if target.os == "linux"
+|   |   |   u32 size = 16
+|   |   comptime if target.os == "windows"
+|   |   |   i32 size = 16
+|   |   if wide: size = 28
 |   |   unsafe
-|   |   |   fd ^= netos.socket(2, kind, 0)
+|   |   |   fd ^= netos.socket(address.family->i32, kind, 0)
 |   |   |   if fd == -1: return err(sockets.lastError(), "socket failed")
 |   |   |   i32 status = 0
+|   |   |   if wide
+|   |   |   |   // IPV6_V6ONLY off: the default depends on the system, and :: must serve IPv4 everywhere
+|   |   |   |   i32 only = 0
+|   |   |   |   comptime if target.os == "linux"
+|   |   |   |   |   status = netos.setsockopt(fd, 41, 26, addr(only), 4)
+|   |   |   |   comptime if target.os == "windows"
+|   |   |   |   |   status = netos.setsockopt(fd, 41, 27, addr(only), 4)
 |   |   |   // Linux keeps a closed port in TIME_WAIT; without SO_REUSEADDR a restarted server cannot bind.
 |   |   |   // On Windows the same option lets another process steal the port, so it is not set there.
 |   |   |   comptime if target.os == "linux"
 |   |   |   |   i32 enable = 1
-|   |   |   |   status = netos.setsockopt(fd, 1, 2, addr(enable), 4)
-|   |   |   if status == 0: status = netos.bind(fd, addr(target), 16)
+|   |   |   |   if status == 0: status = netos.setsockopt(fd, 1, 2, addr(enable), 4)
+|   |   |   if status == 0: status = netos.bind(fd, addr(target), size)
 |   |   |   if status == 0 and kind == 1: status = netos.listen(fd, 128)
 |   |   |   if status != 0: return self.failed(fd->i64, "bind or listen failed")
 |   |   |   self.handle = netos.ms_handle_new(fd->i64)
+|   |   self.wide = wide
 |   |   return ok()
 |
 |   // Reads the error code first: closing the descriptor could replace it
@@ -209,12 +366,13 @@ comptime if target.os == "linux"
 |   |   while started.ok
 |   |   |   unsafe
 |   |   |   |   comptime if target.os == "linux"
-|   |   |   |   |   u32 size = 16
+|   |   |   |   |   u32 size = 28
 |   |   |   |   comptime if target.os == "windows"
-|   |   |   |   |   i32 size = 16
+|   |   |   |   |   i32 size = 28
 |   |   |   |   opened ^= netos.accept(fd, addr(peer), addr(size))
 |   |   |   |   if opened != -1
 |   |   |   |   |   client.handle = netos.ms_handle_new(opened->i64)
+|   |   |   |   |   sockets.unmap(peer)
 |   |   |   |   |   client.remote = peer
 |   |   |   |   |   self.leave()
 |   |   |   |   |   return ok(client)
@@ -280,14 +438,20 @@ comptime if target.os == "linux"
 |   |   fd ^= self.enter()
 |   |   if fd == -1: return err("socket closed")
 |   |   NetAddress target = peer
+|   |   if self.wide: target = sockets.mapped(peer)
+|   |   comptime if target.os == "linux"
+|   |   |   u32 size = 16
+|   |   comptime if target.os == "windows"
+|   |   |   i32 size = 16
+|   |   if sockets.isIPv6(target): size = 28
 |   |   i64 n = 0
 |   |   i32 code = 0
 |   |   while true
 |   |   |   unsafe
 |   |   |   |   comptime if target.os == "linux"
-|   |   |   |   |   n = netos.sendto(fd, data(buffer), len(buffer)->usize, 0, addr(target), 16)->i64
+|   |   |   |   |   n = netos.sendto(fd, data(buffer), len(buffer)->usize, 0, addr(target), size)->i64
 |   |   |   |   comptime if target.os == "windows"
-|   |   |   |   |   n = netos.sendto(fd, data(buffer), len(buffer), 0, addr(target), 16)->i64
+|   |   |   |   |   n = netos.sendto(fd, data(buffer), len(buffer), 0, addr(target), size)->i64
 |   |   |   if n >= 0: break
 |   |   |   code = sockets.lastError()
 |   |   |   if !sockets.interrupted(code): break
@@ -305,10 +469,10 @@ comptime if target.os == "linux"
 |   |   while true
 |   |   |   unsafe
 |   |   |   |   comptime if target.os == "linux"
-|   |   |   |   |   u32 size = 16
+|   |   |   |   |   u32 size = 28
 |   |   |   |   |   n = netos.recvfrom(fd, data(buffer), len(buffer)->usize, 0, addr(peer), addr(size))->i64
 |   |   |   |   comptime if target.os == "windows"
-|   |   |   |   |   i32 size = 16
+|   |   |   |   |   i32 size = 28
 |   |   |   |   |   n = netos.recvfrom(fd, data(buffer), len(buffer), 0, addr(peer), addr(size))->i64
 |   |   |   if n >= 0: break
 |   |   |   code = sockets.lastError()
@@ -316,6 +480,7 @@ comptime if target.os == "linux"
 |   |   if !self.leave() and n <= 0: return err("socket closed")
 |   |   if n < 0: return err(code, sockets.message(code, "recvfrom failed"))
 |   |   if n > len(buffer): return err("recvfrom reported a wrong size")
+|   |   sockets.unmap(peer)
 |   |   return ok(n->i32)
 |
 |   // Limits how long one read or write waits; 0 waits forever. An expired wait is an error "timed out".
@@ -359,9 +524,9 @@ comptime if target.os == "linux"
 |   |   if fd == -1: return err("socket closed")
 |   |   NetAddress address = NetAddress()
 |   |   comptime if target.os == "linux"
-|   |   |   u32 size = 16
+|   |   |   u32 size = 28
 |   |   comptime if target.os == "windows"
-|   |   |   i32 size = 16
+|   |   |   i32 size = 28
 |   |   i32 status = 0
 |   |   unsafe
 |   |   |   status = netos.getsockname(fd, addr(address), addr(size))

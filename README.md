@@ -238,7 +238,7 @@ The language already has functions, modules, arrays, maps, structs, generics, la
 | `mono.core.fs`, `path`, `os`, `time` | files, paths, arguments, clocks |
 | `mono.core.arrays`, `maps`, `option` | collections and optional fields |
 | `mono.json` | parse and write JSON |
-| `mono.net.tcp`, `mono.net.udp` | blocking IPv4 sockets |
+| `mono.net.tcp`, `mono.net.udp` | blocking IPv4 and IPv6 sockets, line and block reads |
 | `mono.tests` | `assert`, `assert_eq`, `assert_panics` |
 
 Import a module with `use`, then call through its namespace. The public names are in [LANGUAGE.md](LANGUAGE.md#standard-library-modules).

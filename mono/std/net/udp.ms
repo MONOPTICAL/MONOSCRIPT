@@ -26,8 +26,8 @@ use mono.net.socket
 |   // Resolves host on every call; for many packets resolve once with sockets.resolve and send to the address
 |   [result<void>]sendTo(string: host, i32: port, array<u8>: buffer)
 |   |   if !self.socket.isOpen(): return err("socket closed")
-|   |   NetAddress peer = sockets.resolve(host, port, 2)?
-|   |   return self.sendTo(peer, buffer)
+|   |   // IPv4 first: a lost datagram does not tell that nobody listens on the other address
+|   |   return self.sendTo(sockets.resolve(host, port, 2)?, buffer)
 |
 |   [result<UdpPacket>]receive()
 |   |   UdpPacket packet = UdpPacket()
