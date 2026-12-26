@@ -326,6 +326,34 @@ ret = "f64"
 args = ["string"]
 
 [[function]]
+name = "ms_parse_f32"
+pure = true
+ret = "float"
+args = ["string"]
+
+[[function]]
+name = "ms_fmt_fixed"
+panic_context = true
+pure = true
+ret = "string"
+args = ["f64", "i32"]
+
+[[function]]
+name = "ms_time_wall"
+ret = "i64"
+args = []
+
+[[function]]
+name = "ms_time_monotonic"
+ret = "i64"
+args = []
+
+[[function]]
+name = "ms_time_sleep"
+ret = "void"
+args = ["i64"]
+
+[[function]]
 name = "ms_os_args"
 ret = "array<string>"
 args = []

@@ -471,7 +471,7 @@ void TypeSymbolVisitor::checkLiteralValues(const std::shared_ptr<ASTNode>& node,
         " not fit in type " + targetType, node);
 }
 
-static bool checkIntLimits(const std::string& type, int64_t value) {
+bool checkIntLimits(const std::string& type, int64_t value) {
     if (type == "i1") return value == 0 || value == 1;
     if (type == "i8") return value >= -128 && value <= 127;
     if (type == "i16") return value >= -32768 && value <= 32767;

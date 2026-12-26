@@ -9,6 +9,7 @@ use
 |> mono.core.strings
 |> mono.core.fs
 |> mono.core.path
+|> mono.log
 
 [result<void>]touch()
 |   TcpListener server = tcp.listen("", 0)?
@@ -23,6 +24,8 @@ use
 |   _ ^= socket.receive()
 |   echo(time.utc()?)
 |   time.sleep(0)
+|   time.sleepMillis(1)
+|   log.create().info(time.now().rfc3339()?)
 |   return ok()
 
 [i32]main()

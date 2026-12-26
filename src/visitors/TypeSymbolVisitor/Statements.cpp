@@ -125,19 +125,21 @@ static std::shared_ptr<TypeNode> literalCollectionType(const std::shared_ptr<Blo
 }
 
 // Выбор перегрузки по стоимости приведения аргументов: точное совпадение 0, расширение тем дороже, чем дальше тип,
-// целое в float дороже любого целого. Целый литерал дешевле всего идёт в i32, дробный в f64: f(5) при f(i32) и f(i64) это f(i32)
+// целое в float дороже любого целого. Целый литерал дешевле всего идёт в i32, дробный в f64: f(5) при f(i32) и f(i64) это f(i32).
+// Литерал с явным кастом это уже не литерал, а значение своего типа: f(5->u64) это f(u64)
 std::string TypeSymbolVisitor::resolveOverload(const std::string& name, const std::vector<std::shared_ptr<FunctionNode>>& candidates,
                                                CallNode& call, const std::vector<std::shared_ptr<TypeNode>>& argTypes, size_t skip)
 {
-    auto literalOf = [](const std::shared_ptr<ASTNode>& argument) -> std::shared_ptr<ASTNode> {
-        if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(argument); unary && unary->op == "-") return unary->operand;
-        return argument;
-    };
-    constexpr int impossible = -1, toFloat = 10;
+    // misfit дороже любого другого: такую перегрузку берём, только если других нет, чтобы ошибка назвала число и тип
+    constexpr int impossible = -1, toFloat = 10, misfit = 1000;
     auto cost = [&](const std::shared_ptr<ASTNode>& argument, const std::shared_ptr<TypeNode>& argumentType, const std::string& parameter) {
-        auto literal = literalOf(argument);
+        auto unary = std::dynamic_pointer_cast<UnaryOpNode>(argument);
+        const bool negative = unary && unary->op == "neg";
+        auto literal = negative ? unary->operand : argument;
+        if (argument->implicitCastTo || literal->implicitCastTo) literal = nullptr;
         if (auto number = std::dynamic_pointer_cast<NumberNode>(literal); number && !number->isCharLiteral && !number->isBoolLiteral) {
-            if (isIntegerTypeName(parameter)) return std::abs(getTypeRank(parameter) - getTypeRank("i32"));
+            if (isIntegerTypeName(parameter))
+                return checkIntLimits(parameter, negative ? -number->value : number->value) ? std::abs(getTypeRank(parameter) - getTypeRank("i32")) : misfit;
             return isFloatType(parameter) ? toFloat : impossible;
         }
         if (std::dynamic_pointer_cast<FloatNumberNode>(literal)) return parameter == "f64" ? 0 : parameter == "float" ? 1 : impossible;

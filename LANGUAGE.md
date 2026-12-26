@@ -136,7 +136,7 @@ error: Variable not found: cuont
   = hint: did you mean 'count'?
 ```
 
-At runtime, integer addition, subtraction and multiplication wrap on overflow. Adding 1 to an `i32` variable holding 2147483647 produces -2147483648. A literal-only expression with an explicit target type is checked at compile time. Dividing the minimum signed value by `-1` panics. Use [checked arithmetic](#math-and-time) to handle overflow as a result.
+At runtime, integer addition, subtraction and multiplication wrap on overflow. Adding 1 to an `i32` variable holding 2147483647 produces -2147483648. A literal-only expression with an explicit target type is checked at compile time. Dividing the minimum signed value by `-1` panics. Use [checked arithmetic](#math) to handle overflow as a result.
 
 ### Typing
 
@@ -553,7 +553,7 @@ Functions and lambdas can also be stored in arrays, maps and struct fields, for 
 
 ### Overloading
 
-Functions with the same name and different parameters are separate functions. A call picks the one whose parameters fit the arguments best. It prefers an exact type, then the nearest lossless widening, then an integer to a float. An integer literal fits `i32` best and a decimal literal fits `f64`. Two equally good candidates make the call ambiguous. Add `->` to choose. An overloaded function cannot be passed by name. Wrap the one you need in a lambda. Generic functions and `main` cannot be overloaded. Overloads work the same across modules. An imported `show` picks among all of the module's `show` functions, also under an alias.
+Functions with the same name and different parameters are separate functions. A call picks the one whose parameters fit the arguments best. It prefers an exact type, then the nearest lossless widening, then an integer to a float. An integer literal fits `i32` best and a decimal literal fits `f64`. A literal never picks a type it does not fit while another overload accepts it. A literal with a cast, such as `1->u64`, has exactly that type. Two equally good candidates make the call ambiguous. Add `->` to choose. An overloaded function cannot be passed by name. Wrap the one you need in a lambda. Generic functions and `main` cannot be overloaded. Overloads work the same across modules. An imported `show` picks among all of the module's `show` functions, also under an alias.
 
 ```ms
 [string]show(i32: x)
@@ -1146,14 +1146,16 @@ Import a module with `use`. Functions generally live under the namespace in the 
 | --- | --- |
 | [`mono.core.os`](mono/std/core/os.ms) | [`os.args()`](#command-line-arguments) |
 | [`mono.core.strings`](mono/std/core/strings.ms) | [`strings`](#strings-and-parsing), [`StringBuilder`](#stringbuilder) |
-| [`mono.core.parse`](mono/std/core/parse.ms) | `parse.int32` |
+| [`mono.core.parse`](mono/std/core/parse.ms) | [`parse.int32`, `parse.uint64Base`, `parse.float64`, `parse.bool`](#parsing-numbers) |
+| [`mono.fmt`](mono/std/fmt.ms) | [`fmt.int`, `fmt.fixed`, `fmt.right`](#formatting-numbers-and-text) |
 | [`mono.core.arrays`](mono/std/core/arrays.ms) | [`arrays.sort`, `arrays.mapped`, `arrays.filter`](#collections) |
 | [`mono.core.maps`](mono/std/core/maps.ms) | [`maps.keys`, `maps.getOr`, `maps.merge`](#collections) |
 | [`mono.core.collections`](mono/std/core/collections.ms) | `pair<T, Q>`, `set<T>` |
 | [`mono.core.option`](mono/std/core/option.ms) | [`Option<T>`](#late-fields-and-option) |
 | [`mono.core.bytes`](mono/std/core/bytes.ms) | [`bytes`](#binary-data) |
-| [`mono.core.math`](mono/std/core/math.ms) | [`math.sqrt`, `math.clamp`, `math.checkedAdd`](#math-and-time) |
-| [`mono.core.time`](mono/std/core/time.ms) | [`time.current`, `time.utc`, `time.sleep`](#math-and-time) |
+| [`mono.core.math`](mono/std/core/math.ms) | [`math.sqrt`, `math.clamp`, `math.checkedAdd`](#math) |
+| [`mono.core.time`](mono/std/core/time.ms) | [`time.now`, `time.monotonic`, `time.parseRfc3339`, `time.sleepMillis`](#time) |
+| [`mono.log`](mono/std/log.ms) | [`log.create`, `log.capture`](#logging) |
 | [`mono.core.fs`](mono/std/core/fs.ms) | [`fs.readFile`, `fs.writeFile`, `fs.walk`](#files) |
 | [`mono.core.path`](mono/std/core/path.ms) | [`path.join`, `path.normalize`](#paths) |
 | [`mono.net.socket`](mono/std/net/socket.ms) | [`NetAddress`, `sockets.resolve`, `sockets.timedOut`](#networking) |
@@ -1225,11 +1227,91 @@ use mono.core.bytes
 
 Use `read`, `write` or `append` with `U16`, `U32` or `U64` and a byte order suffix. `BE` means big-endian and `LE` means little-endian. Offsets count bytes.
 
-### Math and time
+### Math
 
 - `mono.core.math` supplies numeric helpers such as `math.min`, `math.max`, `math.clamp`, `math.sqrt`, `math.pow`, `math.isNaN` and `math.isFinite`. Trigonometric functions use radians.
 - For signed 64-bit arithmetic, `math.checkedAdd`, `math.checkedSub`, `math.checkedMul` and `math.checkedPow` return `result<i64>`. Error code 1 indicates overflow. A negative exponent gives code 2.
-- `mono.core.time` provides `time.current()` and `time.local()` for local time, `time.utc()` for UTC and `time.date()` for the local date. These return `result<string>` in `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DD` format. `time.sleep(seconds)` takes a `u32` duration in seconds.
+
+### Time
+
+`mono.core.time` keeps two clocks apart. `time.monotonic()` never goes back and is for measuring. `time.now()` is the wall clock, which can jump, and is for dates and exchange with other programs.
+
+```ms
+use mono.core.time
+
+[i32]main()
+|   time.Instant start = time.monotonic()
+|   time.sleepMillis(20)
+|   if start.elapsed() > time.millis(10): echo("slept")
+|
+|   time.Timestamp t = time.parseRfc3339("2026-12-26T10:00:00+03:00")? else: echo(error.error); return 1
+|   echo(cstr(t.seconds))                                    // 1798268400
+|   echo(t.withOffset(0).rfc3339()? else "?")                // 2026-12-26T07:00:00Z
+|   echo(time.fromUnixMillis(1500).rfc3339()? else "?")      // 1970-01-01T00:00:01.500Z
+|   return 0
+```
+
+| Call | Result |
+| --- | --- |
+| `time.nanos(n)`, `micros`, `millis`, `seconds`, `minutes`, `hours` | A `time.Duration` from an `i64` |
+| `d.nanos`, `d.millis()`, `d.seconds()` | Nanoseconds, whole milliseconds with the rest dropped, seconds as `f64` |
+| `a + b`, `a - b`, `a < b`, `a > b`, `a == b` | Arithmetic and comparison of durations |
+| `time.monotonic()` | A `time.Instant` |
+| `start.elapsed()`, `later.since(earlier)` | The `time.Duration` between two instants |
+| `time.sleepMillis(n)`, `time.sleepFor(d)` | Sleep for at least this long. Zero and negative values return at once |
+| `time.now()` | The current `time.Timestamp` in UTC |
+| `time.fromUnix(seconds)`, `time.fromUnixMillis(ms)` | A `time.Timestamp` in UTC. Negative numbers are moments before 1970 |
+| `t.seconds`, `t.nanos`, `t.unixMillis()` | Unix seconds, nanoseconds after them, Unix milliseconds |
+| `t.withOffset(minutes)` | The same moment written with another offset, from -1439 to 1439 minutes |
+| `time.parseRfc3339(text)` | `result<time.Timestamp>` |
+| `t.rfc3339()`, `t.rfc3339(digits)` | `result<string>` |
+
+- **Duration.** It holds up to about 292 years. Creation, `+` and `-` stop at the limit instead of wrapping.
+- **Instant.** The number inside has no meaning by itself. Do not store it or send it to another process. On Linux the clock does not count the time the computer was suspended.
+- **Parsing.** The form is `2026-12-26T10:00:00Z` or the same with an offset such as `+03:00`, which is required. `t` and `z` may be lower case. A space instead of `T`, missing seconds, an offset without a colon and text around the time are error 1. An impossible date, time or offset is error 2. The fraction can have any number of digits, and those after the ninth are dropped. The offset is kept, but `-00:00` becomes UTC.
+- **Leap seconds.** Unix time has no place for them, so `23:59:60` is error 2.
+- **Writing.** Offset 0 is written as `Z`. `rfc3339()` writes 0, 3, 6 or 9 digits after the point, as few as keep the value. `rfc3339(digits)` writes exactly 0 to 9 digits and drops the rest without rounding. A year outside 0000 to 9999 is error 2.
+- **Wrong arguments.** An offset or a number of digits outside the range panics.
+- **Local time.** There is no time zone database. `time.current()` and `time.local()` give local time, `time.utc()` UTC and `time.date()` the local date, all as `result<string>` in `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DD` format. `time.sleep(seconds)` takes a `u32`.
+
+### Logging
+
+`mono.log` writes one line per record to stderr, so stdout stays free for the output of the program.
+
+```ms
+use mono.log
+
+[void]connect(log.Logger: logger, string: host)
+|   logger.info("connected", {"host": host})
+
+[i32]main()
+|   log.Logger logger = log.create()
+|   connect(logger.with({"id": "7"}), "db.local")
+|
+|   log.Logger seen = log.capture()                  // in a test
+|   connect(seen, "test")
+|   echo(seen.records[0].message + " " + seen.records[0].fields["host"])   // connected test
+|   return 0
+```
+
+```text
+time=2026-12-26T10:00:00.123Z level=INFO msg=connected id=7 host=db.local
+```
+
+| Call | Result |
+| --- | --- |
+| `log.create()`, `log.create(level)` | A `log.Logger` that writes to stderr. The default level is `Info` |
+| `log.capture()` | A logger that writes nothing and keeps every record in `logger.records` |
+| `logger.debug(text)`, `info`, `warn`, `error` | Write a record. The second argument, if any, is a `map<string, string>` of fields |
+| `logger.with(fields)` | A logger with the same output that adds these fields to every record |
+| `logger.level = log.Level.Debug`, `logger.enabled(level)` | Records below the level are dropped |
+| `log.format(record)` | The line for a `log.Record`, without the newline |
+
+- **Contents.** A record holds the time, the level, the message and the fields you passed. Environment variables, arguments, the process number and the host name are never added. The library does not read any settings from the environment either.
+- **Fields.** Values are strings, use `cstr(x)` for the rest. They keep their order. A field of the call replaces the field of `with` with the same name.
+- **Escaping.** Text that is empty or contains a space, `=`, `"`, `\` or a control character is written as a JSON string. Text from outside cannot start a new record or add a field.
+- **Tests.** Take `log.Logger` as a parameter and pass `log.capture()`. Child loggers from `with` add to the same `records`. A logger given to `spawn` is copied, so what the task captures stays in the task.
+- **Effects.** Writing a record needs `io.stderr`, `time.read` and `state.mutate`. The output cannot be a function of your own: a call through a field has the effect `unknown`, and it would spread to everything that logs.
 
 ### Strings and parsing
 
@@ -1246,6 +1328,80 @@ use mono.core.strings, mono.core.parse
 |   echo(cstr(port))
 |   return 0
 ```
+
+### Parsing numbers
+
+Every function in `mono.core.parse` returns a `result` and never panics on bad input.
+
+| Function | Result |
+| --- | --- |
+| `parse.int8`, `int16`, `int32`, `int64` | `i8`, `i16`, `i32`, `i64` in base 10. Use `int64` for `isize` |
+| `parse.uint8`, `uint16`, `uint32`, `uint64` | `u8`, `u16`, `u32`, `u64` in base 10. Use `uint64` for `usize` |
+| `parse.int8Base(text, base)` through `parse.uint64Base(text, base)` | The same eight types in any base from 2 to 36 |
+| `parse.float32`, `parse.float64` | `float`, `f64` |
+| `parse.bool` | `i1` |
+
+```ms
+use mono.core.parse
+
+[i32]main()
+|   u8 red = parse.uint8Base("FF", 16)? else 0
+|   f64 ratio = parse.float64("2.5e-3")? else 0.0
+|   echo(cstr(red) + " " + cstr(ratio))       // 255 0.0025
+|   result<i8> small = parse.int8("128")
+|   echo(cstr(small.code) + " " + small.error) // 2 integer is outside i8 range
+|   return 0
+```
+
+| Code | Meaning |
+| --- | --- |
+| 1 | The text is not a number, or not `true` or `false` |
+| 2 | The number does not fit the type |
+| 3 | The base is not from 2 to 36. This is checked before the text |
+
+The whole text must match. These rules have no exceptions:
+
+- **Spaces.** None are allowed, neither at the ends nor inside. Call `strings.trim` first if you need to. Empty text is error 1.
+- **Separators and prefixes.** `1_000`, `1,000` and `0x1f` are errors. In a base above 33 `x` is an ordinary digit, so `0x1f` is a number in base 36. Leading zeros are fine.
+- **Sign.** One `+` or `-` may come first, for unsigned types too. There `-0` is 0 and any other negative number is error 2.
+- **Digits.** After 9 come the letters `a` to `z` in either case. A digit that is not below the base is error 1.
+- **Overflow.** An integer never wraps and is never clamped. Integers are read from left to right and the first problem is reported, so a number that is already too large gives code 2 even if letters follow it.
+
+Floating-point text is decimal digits with an optional `.` and an optional exponent, `e` or `E` with an optional sign. At least one digit is needed before the exponent, on either side of the point, so `5.` and `.5` are accepted and `.` is not. The result is the nearest value of the type, and an exact tie goes to the even one. A number too large for the type is error 2. A number too small becomes zero and keeps its sign. `-0` gives `-0.0`.
+
+`nan`, `inf` and `infinity` are accepted in any case with an optional sign. The sign of `nan` is ignored. Hexadecimal floats and `nan(...)` are errors.
+
+`parse.bool` accepts exactly `true` and `false` in lower case.
+
+### Formatting numbers and text
+
+`cstr(x)` gives the usual text of any number or boolean: decimal for integers, the shortest text that reads back as the same value for `float` and `f64`. Import `mono.fmt` for other bases, a fixed number of decimals and alignment.
+
+| Function | Result |
+| --- | --- |
+| `fmt.int(x, base)`, `fmt.uint(x, base)` | An integer in a base from 2 to 36. `int` takes `i64` and `uint` takes `u64`. Smaller types widen by themselves |
+| `fmt.fixed(x, precision)` | An `f64` or `float` with exactly `precision` decimals, from 0 to 1074 |
+| `fmt.left(text, width)`, `fmt.right`, `fmt.center` | Text placed at the left, right or center of a field and padded with spaces |
+| `fmt.left(text, width, fill)`, `fmt.right`, `fmt.center` | The same with another fill character |
+| `fmt.zeros(text, width)` | Zeros on the left, after a leading `+` or `-` |
+
+```ms
+use mono.fmt
+
+[i32]main()
+|   echo(fmt.int(-255, 16))                     // -ff
+|   echo(fmt.zeros(fmt.uint(10, 2), 8))         // 00001010
+|   echo(fmt.left("total", 8, '.') + fmt.right(fmt.fixed(9.5, 2), 8)) // total...    9.50
+|   echo(fmt.zeros("-5", 4))                    // -005
+|   return 0
+```
+
+- **Integers.** Letters are lower case, use `strings.upper` for upper case. A negative number is a minus and its magnitude, not two's complement. There is no prefix, no leading zeros and no `+`. `parse` with the same base reads the text back.
+- **Rounding.** `fixed` rounds the exact binary value to the nearest decimal, and an exact tie goes to the even digit. `fmt.fixed(2.5, 0)` is `2`. `fmt.fixed(1.005, 2)` is `1.00`, because the stored value is slightly below 1.005. With precision 0 there is no point. There is never an exponent.
+- **Special values.** `nan` has no sign. Infinity is `inf` or `-inf`. The precision does not affect them. A negative zero, or a negative number rounded to zero, keeps the minus as in `-0.00`.
+- **Width** counts UTF-8 characters (code points), not bytes, so `fmt.left("да", 4)` adds two spaces. A combining mark counts as one more character, and a wide character such as an emoji as one. Text that already has the width, a zero width and a negative width leave the text unchanged. Text is never cut. If `center` cannot split the padding evenly, the extra character goes to the right.
+- **Fill** is a `char`, which is one byte, so use an ASCII character. `zeros` does not look at the text after the sign, so `inf` becomes `00inf`.
+- **Wrong arguments.** A base outside 2 to 36 and a precision outside 0 to 1074 are mistakes in the program and panic.
 
 ### StringBuilder
 

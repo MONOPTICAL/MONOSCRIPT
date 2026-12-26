@@ -35,6 +35,10 @@ check(here.parent / "http_client.ms", "50 proven, 0 possible violations, 0 unkno
 for path in ("mono/std/json.ms", "tests/frontend/examples/stack_vm.ms"):
     check(here.parent.parent / path, " proven, 0 possible violations, 0 unknown", "--verify-strict")
 
+# Разбор и запись чисел, журнал, часы
+for path in ("mono/std/core/parse.ms", "mono/std/fmt.ms", "mono/std/log.ms", "tests/monosafe/clock.ms"):
+    check(here.parent.parent / path, " proven, 0 possible violations, 0 unknown", "--verify-strict")
+
 # И сами строки std, и программа со StringBuilder
 check(here.parent.parent / "mono/std/core/strings.ms", " proven, 0 possible violations, 0 unknown", "--verify-strict")
 check("strings", "50 proven, 0 possible violations, 0 unknown", "--verify-strict")

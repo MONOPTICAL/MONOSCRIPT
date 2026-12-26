@@ -233,6 +233,8 @@ The language already has functions, modules, arrays, maps, structs, generics, la
 | Module | What it covers |
 |---|---|
 | `mono.core.strings`, `parse`, `math`, `bytes` | text, numbers, binary data |
+| `mono.fmt` | number bases, fixed decimals, alignment |
+| `mono.log` | log records with levels and fields |
 | `mono.core.fs`, `path`, `os`, `time` | files, paths, arguments, clocks |
 | `mono.core.arrays`, `maps`, `option` | collections and optional fields |
 | `mono.json` | parse and write JSON |

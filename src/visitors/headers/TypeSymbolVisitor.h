@@ -43,6 +43,7 @@ inline bool isFloatType(const std::string& type) {
 
 bool hasLabel(const std::shared_ptr<FunctionNode>& function, const std::string& label);
 std::string moduleNameOf(const std::string& path); // имя модуля по пути файла
+bool checkIntLimits(const std::string& type, int64_t value); // влезает ли литерал в целый тип
 
 class TypeSymbolVisitor : public ASTNodeVisitor {
 
