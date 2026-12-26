@@ -285,6 +285,24 @@ def entry_and_twin_names(root):
 
 
 @case
+def http_permissions(root):
+    files(root, {"net/monoscript.toml": manifest("net"),
+                 "app/src/main.ms": "use net\n" + MAIN + "|   return 0\n"})
+    network = ["net.connect", "net.read", "net.write"]
+    for call in ['ms_http_request("GET", url, [], [], [], [])', 'http.get(url)']:
+        files(root, {"net/src/net.ms": f'use mono.net.http\n[void]fetch(string: url)\n|   _ ^= {call}\n'})
+        for allowed in [network, ["fs.read"]] + [[e for e in network if e != missing] for missing in network]:
+            effects = ", ".join(f'"{e}"' for e in allowed)
+            dep = f'net = {{ path = "../net", effects = [{effects}] }}'
+            files(root, {"app/monoscript.toml": manifest("app", dep)})
+            if allowed == network:
+                run(root / "app", "check", text="Analysis finished")
+            else:
+                output = run(root / "app", "check", status=1, text="[E0423] Package 'net'")
+                assert any(f"effect '{e}'" in output for e in set(network) - set(allowed)), output
+
+
+@case
 def permissions(root):
     def app(effects):
         files(root, {"app/monoscript.toml": manifest("app", f'net = {{ path = "../net"{effects} }}')})

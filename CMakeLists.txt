@@ -74,7 +74,10 @@ if(LLVM_FOUND)
   # СТАНДАРНАЯ БИБЛИОТЕКА
   # ----------------------
   file(GLOB_RECURSE D_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/mono/*.d") # Все .d файлы в mono и подпапках
+  add_library(ms_http OBJECT mono/std/net/http.c)
+  set_target_properties(ms_http PROPERTIES POSITION_INDEPENDENT_CODE ON)
   if(WIN32)
+    include(cmake/WindowsCurl.cmake)
     # LDC, а не dmd: с -betterC druntime не нужен, и объектник собирается в DLL тем же gcc, что и всё остальное.
     # Триплет msvc, а не windows-gnu: для windows-gnu druntime не объявляет C-рантайм (нет FILE), а UCRT у MSVC
     # и MinGW UCRT64 один и тот же ucrtbase. DLL нужна JIT, статическая libm_std.a нужна ms --compile
@@ -85,13 +88,15 @@ if(LLVM_FOUND)
     add_custom_command(
         OUTPUT ${D_LIB} ${D_STATIC}
         COMMAND ${LDC2} "-I${CMAKE_SOURCE_DIR}" -betterC -O3 -mtriple=x86_64-pc-windows-msvc -c -singleobj -of=${D_OBJ} ${D_SOURCES}
-        COMMAND ${CMAKE_CXX_COMPILER} -shared -o ${D_LIB} ${D_OBJ} -lgc
+        COMMAND ${CMAKE_CXX_COMPILER} -shared -o ${D_LIB} ${D_OBJ} $<TARGET_OBJECTS:ms_http> -lgc ${HTTP_LIBS}
         COMMAND ${CMAKE_COMMAND} -E rm -f ${D_STATIC}
-        COMMAND ${CMAKE_AR} rcs ${D_STATIC} ${D_OBJ}
-        DEPENDS ${D_SOURCES}
+        COMMAND ${CMAKE_AR} rcs ${D_STATIC} ${D_OBJ} $<TARGET_OBJECTS:ms_http>
+        DEPENDS ${D_SOURCES} ms_http $<TARGET_OBJECTS:ms_http> ${CURL_ARCHIVE}
         COMMENT "Building D shared library: ${D_LIB}"
     )
   else()
+    find_package(CURL 7.62 REQUIRED)
+    target_link_libraries(ms_http PRIVATE CURL::libcurl)
     set(D_LIB ${CMAKE_BINARY_DIR}/libm_std.so) # Путь к .so библиотеке
 
     # Создаём .so библиотеку из .d файлов.
@@ -100,7 +105,8 @@ if(LLVM_FOUND)
     add_custom_command(
         OUTPUT ${D_LIB}
         COMMAND dmd "-I${CMAKE_SOURCE_DIR}" -betterC -O -inline -shared -fPIC -L-lgc -of=${D_LIB} ${D_SOURCES}
-        DEPENDS ${D_SOURCES}
+                $<TARGET_OBJECTS:ms_http> "-L$<TARGET_FILE:CURL::libcurl>"
+        DEPENDS ${D_SOURCES} ms_http $<TARGET_OBJECTS:ms_http>
         COMMENT "Building D shared library: ${D_LIB}"
     )
   endif()
@@ -242,7 +248,7 @@ if(LLVM_FOUND)
       # libgc.a рядом с libm_std.a: ms --compile линкует программы статически, и от MSYS2 нужен только gcc.
       # DLL, без которых не стартует ms.exe (libgc-1, libstdc++ и др.), докладывает в bin релизный workflow
       find_library(GC_STATIC_LIBRARY NAMES libgc.a REQUIRED)
-      install(FILES ${D_STATIC} ${GC_STATIC_LIBRARY} DESTINATION ${MS_DATA_DIR})
+      install(FILES ${D_STATIC} ${GC_STATIC_LIBRARY} ${CURL_ARCHIVE} DESTINATION ${MS_DATA_DIR})
   endif()
   install(DIRECTORY mono/std/ DESTINATION ${MS_DATA_DIR}/std
       FILES_MATCHING PATTERN "*.ms"
@@ -284,6 +290,7 @@ endif()
 # Все сочетания типа, источника значения и контекста: около минуты на режим, поэтому отдельно от обычных тестов
 if(LLVM_FOUND)
   add_test(NAME effects-cli COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/effects_cli.py $<TARGET_FILE:ms>)
+  add_test(NAME http-client COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/http_client.py $<TARGET_FILE:ms>)
   add_test(NAME projects COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/projects.py $<TARGET_FILE:ms>)
   add_test(NAME cli-paths COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/cli_paths.py $<TARGET_FILE:ms>)
   if(UNIX)

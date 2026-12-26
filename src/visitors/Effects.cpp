@@ -32,6 +32,7 @@ Set primitive(const FunctionNode& f) {
     static const std::map<std::string, Set> builtins = {
         {"echo",{"io.stdout"}}, {"print",{"io.stdout"}}, {"eecho",{"io.stderr"}},
         {"input",{"io.stdin"}}, {"ms_os_args",{"env.read"}},
+        {"ms_http_request",{"net.connect","net.write","net.read","state.mutate"}},
         {"readFile",{"fs.read"}}, {"writeFile",{"fs.write"}}, {"appendFile",{"fs.write"}},
         {"ms_fs_read_bytes",{"fs.read"}}, {"ms_fs_write_bytes",{"fs.write"}},
         {"ms_fs_stat",{"fs.read"}}, {"ms_fs_names",{"fs.read"}}, {"ms_fs_mkdir",{"fs.write"}},

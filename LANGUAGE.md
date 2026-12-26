@@ -1158,6 +1158,7 @@ Import a module with `use`. Functions generally live under the namespace in the 
 | [`mono.core.path`](mono/std/core/path.ms) | [`path.join`, `path.normalize`](#paths) |
 | [`mono.net.socket`](mono/std/net/socket.ms) | [`NetAddress`, `sockets.resolve`, `sockets.timedOut`](#networking) |
 | [`mono.net.tcp`](mono/std/net/tcp.ms) | [`tcp.connect`, `tcp.listen`](#networking) |
+| [`mono.net.http`](mono/std/net/http.ms) | [HTTP and HTTPS client](#http-client) |
 | [`mono.net.udp`](mono/std/net/udp.ms) | [`udp.bind`](#networking) |
 | [`mono.json`](mono/std/json.ms) | [`json.Value`, `json.parse`, `json.stringify`](#json) |
 | [`mono.tests`](mono/std/tests.ms) | [`assert`, `assert_eq`, `assert_err`, `assert_panics`](#testing) |
@@ -1394,6 +1395,33 @@ If the write fails, `?` returns the write error after closing the stream. If the
 Use `sockets.timedOut(r.code)` on a failed operation to recognize a timeout across platforms. Setting a timeout after `tcp.connect` cannot limit DNS lookup or connection setup. The API provides no TLS layer.
 
 TCP can split or combine messages. `readText` keeps an incomplete UTF-8 sequence for the next read. For UDP, a single datagram can carry at most 65,507 payload bytes. See the [loopback example](examples/06-network/README.md).
+
+### HTTP client
+
+`mono.net.http` sends a blocking request from the host. It needs `net.connect`, `net.write` and `net.read` permissions. It adds no MonoVM guest imports.
+
+```ms
+use
+|> mono.net.http
+|> mono.json
+
+[result<json.Value>]fetch(string: url)
+|   http.Response response = http.get(url)?
+|   if response.status != 200: return err("unexpected HTTP status " + response.status)
+|   return json.parse(response.text()?)
+```
+
+Both `http.get(url)` and `http.request(method, url, headers, body)` return `result<http.Response>`. Pass `"GET"` with an empty body or `"POST"` with an `array<u8>`. For example, `http.request("POST", url, ["Content-Type: application/octet-stream"], [65, 0, 66])` sends three bytes.
+
+* `status` is an `i32`. Redirects, 404 and 500 are completed transfers. Inspect the status before using the body.
+* `headers` is an ordered `array<string>` of response field lines without line endings. It preserves repeated fields, empty values and trailers. Interim fields count toward the limit and are discarded before the final response. Request headers use the same `"Name: value"` format.
+* `body` is an `array<u8>`. Call `text()` for a `result<string>`. NUL bytes and invalid UTF-8 cause decoding to fail. Use `mono.json` to parse JSON.
+
+Use explicit `http://` or `https://` URLs without credentials. The client ignores ambient proxies and never follows redirects. HTTPS verifies the chain and hostname using libcurl's default trust settings. Set `SSL_CERT_FILE` in the host process to supply a PEM CA file for a private issuer. There is no verification bypass.
+
+The connect timeout is 3 seconds including DNS and TLS. The entire transfer has a 5-second deadline. Each body is limited to 8 MiB. Caller-supplied headers including CRLF may total 65,536 bytes. The same separate limit covers all received header bytes including status lines, interim responses and trailers. Request fields must have a token name and a nonempty value without control characters other than tabs. The client reserves `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade` and `Trailer`.
+
+Errors carry a code and a message without the URL or headers. Code 1 means invalid input, 2 means setup or transfer failure, 3 means a size limit or malformed response field, 4 means timeout and 5 means TLS handshake or certificate failure. See the [runnable client](examples/06-network/client.ms).
 
 ### JSON
 

@@ -129,6 +129,7 @@ else
     say "It needs the Boehm GC library: sudo apt install libgc1  (Fedora: sudo dnf install gc, Arch: sudo pacman -S gc)"
 fi
 
+say "The runtime needs libcurl and CA certificates (Debian/Ubuntu: libcurl4 ca-certificates, Fedora: libcurl ca-certificates, Arch: curl ca-certificates)."
 command -v gcc >/dev/null 2>&1 || say "Note: 'ms --compile' needs gcc to link executables, 'ms run' works without it."
 if [ "$plugins" = yes ] && ! command -v "${ZIG:-zig}" >/dev/null 2>&1; then
     say "Note: 'ms plugin build' needs Zig to compile C plugins: https://ziglang.org/download/"

@@ -28,6 +28,9 @@ for name, count in {
 }.items():
     check(name, f"{count} proven, 0 possible violations, 0 unknown", "--verify-strict")
 
+check(here.parent.parent / "examples/06-network/client.ms", "3 proven, 0 possible violations, 0 unknown", "--verify-strict")
+check(here.parent / "http_client.ms", "50 proven, 0 possible violations, 0 unknown", "--verify-strict")
+
 # Сам json и большая программа поверх него проходят strict целиком, вместе с тем, что берут из std
 for path in ("mono/std/json.ms", "tests/frontend/examples/stack_vm.ms"):
     check(here.parent.parent / path, " proven, 0 possible violations, 0 unknown", "--verify-strict")
