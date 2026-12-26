@@ -15,6 +15,7 @@ class ProgramNode;
 class FunctionNode;
 class StructNode;
 class ASTNode;
+namespace project { struct Package; }
 
 // Информация о функции
 struct FunctionInfo {
@@ -124,6 +125,7 @@ private:
     // Загрузка модуля по пути
     bool                                                                                                loadModule(const std::string& moduleName, const std::string& filePath);
     std::string                                                                                         resolveModule(const std::string& name, const ModuleContext& importer);
+    std::string                                                                                         findInProject(const std::string& name, const std::string& nearby, const project::Package& owner);
     
     // Вспомогательная хуйня
     bool                                                                                                symbolExists(const std::string& moduleName, 

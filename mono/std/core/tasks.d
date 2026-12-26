@@ -31,7 +31,7 @@ struct MsTask
     bool done;
 }
 
-private extern(C) void taskMain(void* argument) nothrow @nogc
+private extern(C) void ms_task_main(void* argument) nothrow @nogc
 {
     auto task = cast(MsTask*) argument; // ссылка на стеке потока держит задачу и замыкание живыми для сборщика
     MsPanicContext panic; // у каждого потока свой контекст паники и свой предел стека
@@ -40,11 +40,9 @@ private extern(C) void taskMain(void* argument) nothrow @nogc
 
     msLock(&task.lock);
     task.ok = !panic.pending;
-    if (panic.pending)
-    {
-        task.code = 1;
-        task.error = panic.message; // ms_raise уже сделал из него строку языка
-    }
+    task.code = panic.pending ? 1 : 0;
+    // ms_raise уже сделал из message строку языка. При успехе error это "", как у ok(): ссылка не бывает null
+    task.error = panic.pending ? panic.message : stringFromCString("");
     task.closure = null;
     task.done = true;
     msBroadcast(&task.finished);
@@ -60,7 +58,7 @@ extern(C) MsTask* ms_spawn(MsTaskThunk thunk, void* closure) nothrow @nogc
     msMutexInit(&task.lock);
     msCondInit(&task.finished);
 
-    if (!msStartThread(&taskMain, task))
+    if (!msStartThread(&ms_task_main, task))
     {
         // Поток не создался: задача сразу готова с ошибкой, wait вернёт err
         task.code = 1;

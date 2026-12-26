@@ -3,6 +3,7 @@
 use
 |> mono.tests
 |> mono.net.tcp
+|> mono.net.socket
 
 [result<void>]run()
 |   TcpListener server = tcp.listen("", 0)?

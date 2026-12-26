@@ -11,7 +11,7 @@
 
 <img src=".github/readme/tagline.svg" alt="reads like a script · runs like C · fails gracefully" width="860">
 
-[Install](#install) · [Quick start](#quick-start) · [Language guide](LANGUAGE.md) · [Performance](#performance) · [Status](#status)
+[Install](#install) · [Quick start](#quick-start) · [Projects](#projects) · [Language guide](LANGUAGE.md) · [Performance](#performance) · [Status](#status)
 
 ![status](https://img.shields.io/badge/status-early%20development-ffb224?style=flat-square)
 ![LLVM](https://img.shields.io/badge/compiled%20with-LLVM-3f3f46?style=flat-square&logo=llvm)
@@ -27,6 +27,9 @@
 
 <br>
 
+> [!WARNING]
+> MONOSCRIPT is still in early development. Not recommended for production yet. 
+
 MONOSCRIPT is a small, statically typed language that **reads like a script and runs like C**. Write a plugin in a few minutes, run it instantly through the JIT, or compile it to a native executable. The compiler checks types, purity and narrowing before anything runs, so the bug in the branch nobody tested never makes it to production.
 
 The same program as the animation above is in [`tests/frontend/examples/restarts.ms`](tests/frontend/examples/restarts.ms).
@@ -38,7 +41,7 @@ The same program as the animation above is in [`tests/frontend/examples/restarts
 - **Native speed.** LLVM backend: a JIT for development, real executables for deployment.
 - **Easy to extend.** Call C libraries from MONOSCRIPT with [extern and unsafe](LANGUAGE.md#c-ffi), or add runtime functions in D through TOML.
 
-The full tour of types, syntax, modules and the standard library is in [LANGUAGE.md](LANGUAGE.md).
+The full tour of types, syntax, modules and the standard library is in [LANGUAGE.md](LANGUAGE.md). Small commented programs, each with its own explanation, are in [examples](examples) (in Russian).
 
 ## Why another language?
 
@@ -58,7 +61,7 @@ The fastest path is a [release build](https://github.com/MONOPTICAL/MONOSCRIPT/r
 curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
 ```
 
-The script installs into `~/.local` by default. Add `~/.local/bin` to `PATH` if the installer asks. `ms` needs the Boehm GC library: `sudo apt install libgc1` on Debian/Ubuntu, `gc` on Fedora and Arch.
+The script installs into `~/.local` by default. Add `~/.local/bin` to `PATH` if the installer asks. It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). `ms` needs the Boehm GC library: `sudo apt install libgc1` on Debian/Ubuntu, `gc` on Fedora and Arch. Programs that use `mono.net.http` also need libcurl and CA certificates: `libcurl4 ca-certificates` on Debian/Ubuntu, `libcurl ca-certificates` on Fedora, `curl ca-certificates` on Arch.
 
 **Windows x64** (PowerShell)
 
@@ -67,6 +70,8 @@ irm https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install
 ```
 
 `ms run` works after install. `ms --compile` needs `gcc` on `PATH`, for example from MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-gcc`.
+
+Run the same command again to update. What changed is in [CHANGELOG.md](CHANGELOG.md). To install a certain version, set `MONOSCRIPT_VERSION=0.3.0` first (`$env:MONOSCRIPT_VERSION = "0.3.0"` in PowerShell).
 
 To remove a release install:
 
@@ -100,7 +105,7 @@ Or build a native executable:
 ms --compile hello hello.ms
 ```
 
-On Linux, `ms --compile` needs `gcc`. The resulting binary uses `libm_std` and Boehm GC from the MONOSCRIPT install. On Windows, compiled programs are standalone `.exe` files.
+On Linux, `ms --compile` needs `gcc`. The resulting binary uses the installed `libm_std`, which links to system Boehm GC. It loads libcurl on the first HTTP request. On Windows, compiled programs are standalone `.exe` files.
 
 `ms` with no file opens a REPL. `ms test file.ms` runs `@test` functions. `ms --help` and `ms --version` print the rest.
 
@@ -118,6 +123,60 @@ skip: expected a decimal integer
 ```
 
 More working programs live in [`tests/frontend/examples`](tests/frontend/examples): packets, unit tests, generics.
+
+## Projects
+
+One file is enough for a script. When it grows, make it a project:
+
+```bash
+ms new myapp
+cd myapp
+ms run
+```
+
+```
+myapp/
+├── monoscript.toml
+├── src/
+│   ├── main.ms
+│   └── greeting.ms
+├── tests/
+│   └── greeting_test.ms
+└── examples/
+    └── hello.ms
+```
+
+| Command | What it does |
+|---|---|
+| `ms new NAME`, `ms init` | create a project in a new folder or in the current one |
+| `ms run`, `ms run -- a b` | run it, with arguments after `--` |
+| `ms build` | build a native executable into `build/` |
+| `ms test` | run every `@test` in the project |
+| `ms check` | check the code without running it |
+| `ms clean` | delete `build/` |
+
+**Libraries get only what you allow.** A dependency is another project on disk, and the manifest says what it may do:
+
+```toml
+[dependencies]
+utils = { path = "../utils", effects = ["fs.read"] }
+```
+
+If `utils` also tries to write a file, the program doesn't build:
+
+```
+error: [E0423] Package 'utils' has no permission for effect 'fs.write' in utils::save
+  --> /home/you/utils/src/utils.ms:4:15
+  │
+4 │ |   return fs.writeFile("notes.txt", text)
+  │               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+This is checked at compile time. `fs.read` covers all files: limits by folder don't exist yet.
+
+**Names don't collide.** Everything from `utils` is called `utils.Item` or `utils.load()`, so your own `Item` can stay.
+
+There is no package registry yet, only local paths. The full manifest is in the [language guide](LANGUAGE.md#projects).
 
 ## The compiler has your back
 
@@ -171,15 +230,22 @@ index 9 out of bounds (len 1) at line 7
 
 ## What you get
 
-The language already has functions, modules, arrays, maps, structs, generics, lambdas, pipes, enums and `result<T>`. The standard library is usable and still settling:
+The language already has functions, modules, arrays, maps, structs, generics, lambdas, pipes, enums, `match` and `result<T>`. The standard library is usable and still settling:
 
 | Module | What it covers |
 |---|---|
-| `mono.core.strings`, `parse`, `math`, `bytes` | text, numbers, binary data |
+| `mono.core.strings`, `parse`, `math`, `bytes` | text, numbers, checked arithmetic, binary data |
+| `mono.text.utf8`, `mono.text.unicode` | code points, safe slices, case and normalization |
+| `mono.encoding` | hex, Base64, Base64url |
+| `mono.fmt` | number bases, fixed decimals, alignment |
+| `mono.log` | log records with levels and fields |
 | `mono.core.fs`, `path`, `os`, `time` | files, paths, arguments, clocks |
-| `mono.core.arrays`, `maps`, `option` | collections and optional fields |
-| `mono.json` | parse and write JSON |
-| `mono.net.tcp`, `mono.net.udp` | blocking IPv4 sockets |
+| `mono.core.arrays`, `maps`, `collections`, `option` | sorting, search, grouping, sets, queues, optional fields |
+| `mono.random` | repeatable numbers for tests, secure bytes from the system |
+| `mono.json`, `mono.csv` | JSON, JSON Lines and CSV, whole or in parts |
+| `mono.net.tcp`, `mono.net.udp` | blocking IPv4 and IPv6 sockets, line and block reads |
+| `mono.net.url` | parse and build URLs, relative links, query parameters |
+| `mono.net.http`, `mono.net.httpserver` | HTTP and HTTPS client, HTTP/1.1 server |
 | `mono.tests` | `assert`, `assert_eq`, `assert_panics` |
 
 Import a module with `use`, then call through its namespace. The public names are in [LANGUAGE.md](LANGUAGE.md#standard-library-modules).
@@ -204,7 +270,9 @@ The same front end feeds both modes: `ms run` JIT-compiles and runs, and `ms --c
 
 ## Build from source
 
-You'll need CMake 3.24+, a C++20 compiler, LLVM, `gcc` and Boehm GC. Linux also needs `dmd`; Windows source builds use MSYS2 UCRT64 and `ldc2`. The release workflow currently builds with LLVM 22.
+You'll need CMake 3.24+, a C++20 compiler, LLVM, `gcc` and Boehm GC. Linux also needs `dmd` and libcurl 7.62+ headers (`libcurl4-openssl-dev` on Debian/Ubuntu). Windows source builds use MSYS2 UCRT64 and `ldc2`. CMake downloads a checksum-pinned libcurl and links it statically with Windows Schannel. The release workflow builds with LLVM 22.
+
+The HTTP tests use Python 3, the OpenSSL command line and loopback connections. Run `python3 -I tests/http_client.py ./ms` to test JIT and native programs with a temporary local CA. `tests/http_features.py` and `tests/http_server.py` test the rest of the client and the server the same way. See the [HTTP client example](examples/06-network/README.md#http-client).
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -216,6 +284,8 @@ The `ms` binary is written to the repository root, so use `./ms run hello.ms` un
 For [MONOSAFE](monosafe/README.md), install the Z3 development files before configuring (Debian/Ubuntu `libz3-dev`). CMake uses Soufflé when available. Pass `-DMS_REQUIRE_SOUFFLE=ON` to require it. The release packages include Z3. Use `ms --verify FILE` for analysis alone, or `ms --verify-strict --timings run FILE` to check before running.
 
 After a full build, `ctest --test-dir build --output-on-failure` runs the language suite, test-runner checks and CLI path tests. You can also run `./ms --run_tests`. Runtime cases exercise JIT and native execution with and without optimization.
+
+The compiler checks the LLVM IR it generates on every run and build. `Compiler bug: invalid code was generated` means a bug in MONOSCRIPT, not in your program: please report it with the program attached.
 
 To build and test only the frontend, without LLVM or a D compiler:
 
@@ -294,13 +364,15 @@ MONOSCRIPT is young and the syntax can still change. Here's where it stands:
 - [x] Numbers, strings, casts, `if` / `for` / `while`
 - [x] Functions, recursion, modules, `@strict`, `@pure`, `@entry`
 - [x] Arrays, maps, structs with methods
-- [x] Generics, lambdas, pipes, enums, overloading, namespaces
+- [x] Generics, lambdas, pipes, enums, `match`, overloading, namespaces
 - [x] `result<T>`, `?`, `? else`, `attempt`, panic handlers and `finally`
 - [x] Garbage collection, runtime errors with line numbers
 - [x] JIT, native executables, REPL, `@test`
 - [x] C FFI (`extern`, `unsafe`)
+- [x] [Sandboxed C plugins](LANGUAGE.md#plugins) in WebAssembly (Linux)
 - [x] Tasks and channels
-- [x] Standard library: files, paths, JSON, TCP/UDP, time
+- [x] [Projects](#projects) and local dependencies with declared effects
+- [x] Standard library: files, paths, JSON, CSV, Unicode text, time, logging, TCP/UDP, HTTP client and server
 - [ ] Stable standard library API
 - [ ] Null safety
 - [ ] Embedding and sandboxing

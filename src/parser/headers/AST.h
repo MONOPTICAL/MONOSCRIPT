@@ -90,12 +90,19 @@ class ASTNode : public std::enable_shared_from_this<ASTNode> {
         }
 };
 
+// json.Value в позиции типа: семантика проверит, что модуль импортировал json
+struct TypeMention {
+    std::string space;
+    int line, column;
+};
+
 class ModuleMark : public ASTNode {
     public:
         ModuleMark() = default;
         ModuleMark(const std::string& moduleName) : moduleName(moduleName) {}
         std::string moduleName;
         bool foreign = false; // Не главный файл программы
+        std::vector<TypeMention> typeMentions; // Только у первой метки модуля
 
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);
@@ -113,6 +120,9 @@ class SimpleTypeNode : public TypeNode {
     public:
         SimpleTypeNode(const std::string& name) : name(name) {}
         std::string name;
+        // Имя как в исходнике: P внутри [namespace]a это a.P. У выведенных и подставленных типов имя уже полное, его не трогаем
+        bool written = false;
+        std::vector<std::shared_ptr<TypeNode>> arguments; // Stack<P>: сам P, чтобы и он получил полное имя
 
         std::string toString() const override {
             return name;
@@ -155,6 +165,7 @@ class ProgramNode : public ASTNode {
             : body(body), moduleName(moduleName) {}
         std::vector<std::shared_ptr<ASTNode>> body;
         std::string moduleName;
+        std::vector<TypeMention> typeMentions;
 
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);
@@ -163,6 +174,9 @@ class ProgramNode : public ASTNode {
 
 // Имена enum: в LLVM это i32, а семантика держит их отдельными типами. Заполняет парсер
 inline std::set<std::string>& enumTypeNames() { static std::set<std::string> names; return names; }
+
+// Последние части имён enum, в которые программа кастует: 7->Color даёт значение не из списка. Заполняет парсер
+inline std::set<std::string>& enumCasts() { static std::set<std::string> names; return names; }
 
 class NamespaceNode: public ASTNode {
     public:
@@ -194,6 +208,7 @@ struct FunctionContracts {
 class FunctionNode : public ASTNode {
     public:
         std::string foreignLibrary, foreignSymbol;
+        std::string pluginPath; // где лежит .wasm плагина: рядом с файлом, который его объявил
         FunctionContracts contracts;
         bool effectsDeclared = false;
         std::set<std::string> declaredEffects, inferredEffects;
@@ -219,7 +234,10 @@ class FunctionNode : public ASTNode {
         // Тело лямбды, вынесенное в функцию: захваченные значения приходят в объекте замыкания перед контекстом паники
         bool isLambda = false;
         bool library = false; // Не из главного файла: паника внутри берёт строку места вызова в нём
+        bool trusted = false; // Из mono.*: эффектам, которые объявил extern, верим, а unsafe внутри это дело самой std
         std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> captures; // {тип, имя}
+        std::set<std::string> constCaptures; // какие из них снаружи константы: менять их объект нельзя и внутри
+        std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>> unassignedFinals; // final, которым ещё не дали значение: в лямбду не захвачены, чтение это ошибка
         
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);
@@ -237,7 +255,8 @@ class LambdaNode : public ASTNode {
                             std::shared_ptr<ASTNode> body)
             : returnType(returnType), parameters(parameters), body(body) {}
         std::shared_ptr<FunctionNode> lifted; // Функция верхнего уровня с телом лямбды, её создаёт семантика
-        bool library = false; // Как у FunctionNode
+        std::set<std::string> mentioned; // Имена из текста лямбды: захватывать остальные переменные незачем
+        bool library = false, trusted = false; // Как у FunctionNode
     
         void accept(ASTNodeVisitor& visitor) override { visitor.visit(*this); }
 };
@@ -248,6 +267,7 @@ class StructNode : public ASTNode {
         StructNode() = default;
         StructNode(const std::string& name, std::shared_ptr<ASTNode> body) : name(name), body(body) {}
         std::string name;
+        std::string module; // Где объявлена: @private поля и методы видны только там
         std::shared_ptr<ASTNode> body;
         // Шаблон [struct]Stack<T>: копию Stack<i32> парсер собирает заново, подставив типы вместо T
         std::vector<std::string> typeParameters;
@@ -258,9 +278,25 @@ class StructNode : public ASTNode {
         }
 };
 
+// match парсер сразу раскладывает в цепочку if, поэтому кодген и анализаторы про него не знают.
+// Семантике остаётся проверить, что ветки подходят к типу значения и разбирают все случаи
+struct MatchInfo {
+    struct Arm {
+        std::shared_ptr<ASTNode> place; // Для ошибки
+        std::string member;             // Red из Color.Red, у result: ok или err
+        std::string binding;            // ok(value): value
+    };
+    std::shared_ptr<ASTNode> subject; // Переменная с разбираемым значением
+    std::vector<Arm> arms;
+    bool onResult = false, hasElse = false;
+    std::string type; // Тип значения, ставит семантика
+};
+
 class BlockNode : public ASTNode {
     public:
         bool unsafeBlock = false;
+        std::shared_ptr<MatchInfo> match; // Блок получился из match
+        std::shared_ptr<MatchInfo> unreachable; // Паника после всех веток этого match: дальше по коду не идут
         BlockNode() = default;
         BlockNode(const std::vector<std::shared_ptr<ASTNode>>& statements) : statements(statements) {}
         std::vector<std::shared_ptr<ASTNode>> statements;
@@ -280,7 +316,10 @@ class VariableAssignNode : public ASTNode {
         bool isConst;
         unsigned fixedCount = 0;
         bool isLate = false;
+        bool isPrivate = false; // Поле структуры видно только в её модуле
         bool isDeferred = false; // final без значения: присвоить можно ровно один раз, позже
+        bool fromMatch = false; // ok(value) и err(error): тип выводится и в @strict
+        bool bindsError = false; // err(error): то же значение, но как result<void>
         bool isCaptured = false; // Копия в лямбде: присвоить нельзя, а объект менять можно
         std::shared_ptr<ASTNode> expression;
 
@@ -393,6 +432,7 @@ class CallNode : public ASTNode {
         std::shared_ptr<TypeNode> functionValueType; // Вызов параметра типа func: keep(x)
         std::shared_ptr<ASTNode> calleeValue; // table["k"](3): func берётся из выражения, а не из переменной callee
         std::string init; // P(args): имя выбранного init, init(string,u16) у перегрузки
+        bool changesArgument = false; // Встроенная функция без тела может поменять массив или объект из аргумента
 
         void accept(ASTNodeVisitor& visitor) override {
             visitor.visit(*this);
@@ -431,6 +471,8 @@ class UnaryOpNode : public ASTNode {
             : op(op), operand(operand) {}
         std::string op;
         std::shared_ptr<ASTNode> operand;
+        // Только "cast": тип из x->T. Свой узел нужен, чтобы приведение компилятора, которое идёт следом, его не заменило
+        std::shared_ptr<TypeNode> castType;
         // Only postfix try: lazy replacement value or a terminating local handler.
         std::shared_ptr<ASTNode> fallback;
         std::shared_ptr<BlockNode> errorBody;
@@ -440,6 +482,9 @@ class UnaryOpNode : public ASTNode {
         }
 };
     
+// Значение с уже известным типом: операнды внутри приводить к типу снаружи нельзя
+inline bool isOpaque(const UnaryOpNode& node) { return node.op == "try" || node.op == "cast"; }
+
 class IdentifierNode : public ASTNode {
     public:
         IdentifierNode() = default;

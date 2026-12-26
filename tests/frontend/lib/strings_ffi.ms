@@ -1,5 +1,5 @@
 // expect-output: ok
-// strings на FFI: indexOf, startsWith и toArray зовут @pure extern и сами остаются @pure
+// Функции strings остаются @pure, а программа может объявить свой [extern]libc рядом с ними
 use
 |> mono.tests
 |> mono.core.strings
@@ -10,7 +10,7 @@ use
 [i1]pureStart(string: text) @pure
 |   return strings.startsWith(text, "ab")
 
-// indexOf и toArray на FFI тоже @pure
+// indexOf и toArray тоже @pure
 [i32]pureFind(string: text) @pure
 |   return strings.indexOf(text, "lo") + len(strings.toArray(text))
 

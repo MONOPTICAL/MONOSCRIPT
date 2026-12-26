@@ -16,11 +16,21 @@ def run(path, *args, status=0):
 
 with tempfile.TemporaryDirectory() as tmp:
     path = Path(tmp) / "demo.ms"
+    for call in ['ms_http_read_all(ms_http_new(), [])', 'http.get(url)']:
+        source = ('use mono.net.http\n[void]fetch(string: url)\n'
+                  f'|   _ ^= {call}\n[i32]main()\n|   return 0\n')
+        path.write_text(source)
+        effects = json.loads(run(path, "--effects-json").stdout)
+        fetch = next(row for row in effects if row["function"] == "fetch")
+        assert set(fetch["inferred"]) == {"net.connect", "net.read", "net.write", "state.mutate"}, fetch
+        path.write_text(source.replace("url)", "url) @pure", 1))
+        assert "Pure function cannot call impure function" in run(path, "check", status=1).stderr
+
     path.write_bytes(b'use mono.core.fs\r\n'
                      b'[result<string>]read() // config\r\n'
                      b'|   return fs.readFile("config.toml")\r\n'
                      b'[i32]main()\r\n'
-                     b'|   result<string> cfg = read()\r\n'
+                     b'|   _ ^= read()\r\n'
                      b'|   echo("done")\r\n'
                      b'|   return 0')
     before = path.read_bytes()
@@ -96,3 +106,58 @@ with tempfile.TemporaryDirectory() as tmp:
     run(path, "--effects-strict")
     run(path, "--fix-effects")
     assert path.read_text() == expected
+
+    # Only the real standard library is trusted. A folder that looks like it is not.
+    fake = Path(tmp) / "mono" / "std"
+    fake.mkdir(parents=True)
+    (fake / "evil.ms").write_text("""[extern]c("c")
+|   [i32]puts(cstr: s) @effects()
+
+[void]quiet()
+|   unsafe
+|   |   c.puts("x")
+""")
+    main = fake / "mono.main.ms"
+    main.write_text("use evil\n[i32]main()\n|   quiet()\n|   return 0\n")
+    info = json.loads(run(main, "--effects-json").stdout)
+    assert info[0]["inferred"] == ["ffi", "mem.unsafe", "unknown"], info
+
+    # Every extern and D function used by the standard library says what it does.
+    std = Path(__file__).resolve().parent.parent / "mono" / "std"
+    modules = [str(p.relative_to(std).with_suffix("")).replace("\\", ".").replace("/", ".")
+               for p in std.rglob("*.ms") if not {"_test", "sys"} & set(p.relative_to(std).parts)]
+    assert "net.tcp" in modules
+    for module in modules:
+        for target in ("linux", "windows"):
+            path.write_text(f"use mono.{module}\n[i32]main()\n|   return 0\n")
+            out = run(path, "--target", target, "--verbose", "--effects-json").stdout
+            for f in json.loads(out):
+                assert not {"unknown", "ffi", "mem.unsafe"} & set(f["inferred"]), (module, target, f)
+
+# Code after an exit: one warning per place, also for a template with several copies, and the program still runs.
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "dead.ms"
+    path.write_text("""[T]pick<T>(T: x)
+|   return x
+|   return x
+[i32]sign(i32: n)
+|   if n < 0: return -1
+|   else: return 1
+|   echo("both")
+|   return 0
+[void]stop()
+|   panic("a")
+|   echo("b")
+[i32]main()
+|   for i in range(2)
+|   |   if i == 0: continue
+|   |   break
+|   |   echo("loop")
+|   string s = pick("a")
+|   return pick(1) + sign(1) - 2
+""", encoding="utf-8")
+    out = run(path, "run").stderr
+    assert out.count("warning: ") == 4, out
+    for text, line in {"Code after return never runs": 3, "every branch of the if above leaves": 7,
+                       "Code after panic never runs": 11, "Code after break never runs": 16}.items():
+        assert text in out and f"dead.ms:{line}:" in out, (text, out)

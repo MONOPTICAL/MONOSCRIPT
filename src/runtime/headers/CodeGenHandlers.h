@@ -50,7 +50,12 @@ namespace Objects {
     llvm::Value*                    emitNew(CodeGenContext& context, const std::string& name, const std::string& init = "");
     llvm::Value*                    emitCopy(CodeGenContext& context, llvm::Value* source, const std::shared_ptr<TypeNode>& type);
     // Глубокая копия для spawn и send. nullptr, если тип копировать не нужно
-    llvm::Function*                 deepCopyFunction(CodeGenContext& context, const std::shared_ptr<TypeNode>& type);
+    using Captures = std::vector<std::pair<std::shared_ptr<TypeNode>, std::string>>;
+    bool                            needsDeepCopy(CodeGenContext& context, const std::shared_ptr<TypeNode>& type);
+    bool                            holdsFunction(CodeGenContext& context, const std::shared_ptr<TypeNode>& type);
+    void                            deepCopySlots(CodeGenContext& context, const std::vector<std::pair<std::shared_ptr<TypeNode>, llvm::Value*>>& slots, int line);
+    llvm::Value*                    deepCopy(CodeGenContext& context, llvm::Value* value, const std::shared_ptr<TypeNode>& type, int line);
+    llvm::Function*                 closureCopier(CodeGenContext& context, llvm::Function* target, const std::string& name, const Captures& captures);
 };
 
 namespace Statements {

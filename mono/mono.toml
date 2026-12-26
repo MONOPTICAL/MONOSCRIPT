@@ -326,6 +326,34 @@ ret = "f64"
 args = ["string"]
 
 [[function]]
+name = "ms_parse_f32"
+pure = true
+ret = "float"
+args = ["string"]
+
+[[function]]
+name = "ms_fmt_fixed"
+panic_context = true
+pure = true
+ret = "string"
+args = ["f64", "i32"]
+
+[[function]]
+name = "ms_time_wall"
+ret = "i64"
+args = []
+
+[[function]]
+name = "ms_time_monotonic"
+ret = "i64"
+args = []
+
+[[function]]
+name = "ms_time_sleep"
+ret = "void"
+args = ["i64"]
+
+[[function]]
 name = "ms_os_args"
 ret = "array<string>"
 args = []
@@ -403,12 +431,14 @@ args = ["array<u8>"]
 
 [[function]]
 name = "ms_bytes_read_uint"
+panic_context = true
 pure = true
 ret = "u64"
 args = ["array<u8>", "i32", "i32", "i1"]
 
 [[function]]
 name = "ms_bytes_write_uint"
+panic_context = true
 ret = "void"
 args = ["array<u8>", "i32", "i32", "u64", "i1"]
 
@@ -478,3 +508,202 @@ args = ["string", "string"]
 name = "ms_fs_remove_all"
 ret = "result<void>"
 args = ["string"]
+
+[[function]]
+name = "ms_http_new"
+ret = "ptr<void>"
+args = []
+
+[[function]]
+name = "ms_http_start"
+ret = "result<i32>"
+args = ["ptr<void>", "string", "string", "array<string>", "array<u8>", "i32", "i64", "i32", "i32", "i64", "i32", "i32", "i64", "ptr<void>"]
+
+[[function]]
+name = "ms_http_status"
+ret = "result<i32>"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_http_headers"
+ret = "void"
+args = ["ptr<void>", "array<string>"]
+
+[[function]]
+name = "ms_http_read"
+ret = "result<i32>"
+args = ["ptr<void>", "array<u8>"]
+
+[[function]]
+name = "ms_http_read_all"
+ret = "result<i32>"
+args = ["ptr<void>", "array<u8>"]
+
+[[function]]
+name = "ms_http_write"
+ret = "result<i32>"
+args = ["ptr<void>", "array<u8>", "i32"]
+
+[[function]]
+name = "ms_http_close"
+ret = "void"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_parser"
+ret = "ptr<void>"
+args = ["i32", "i64"]
+
+[[function]]
+name = "ms_httpd_reset"
+ret = "void"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_feed"
+ret = "result<i32>"
+args = ["ptr<void>", "array<u8>", "i32", "i32"]
+
+[[function]]
+name = "ms_httpd_state"
+ret = "i32"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_number"
+ret = "i32"
+args = ["ptr<void>", "i32"]
+
+[[function]]
+name = "ms_httpd_method"
+ret = "string"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_target"
+ret = "string"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_httpd_headers"
+ret = "void"
+args = ["ptr<void>", "array<string>"]
+
+[[function]]
+name = "ms_httpd_take"
+ret = "void"
+args = ["ptr<void>", "array<u8>"]
+
+[[function]]
+name = "ms_gate_new"
+ret = "ptr<void>"
+args = []
+
+[[function]]
+name = "ms_gate_listen"
+ret = "i32"
+args = ["ptr<void>", "ptr<void>"]
+
+[[function]]
+name = "ms_gate_listener"
+ret = "ptr<void>"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_gate_start"
+ret = "i32"
+args = ["ptr<void>", "i32"]
+
+[[function]]
+name = "ms_gate_enter"
+ret = "i32"
+args = ["ptr<void>", "i32", "ptr<void>"]
+
+[[function]]
+name = "ms_gate_leave"
+ret = "void"
+args = ["ptr<void>", "i32"]
+
+[[function]]
+name = "ms_gate_busy"
+ret = "i32"
+args = ["ptr<void>", "i32", "i32"]
+
+[[function]]
+name = "ms_gate_stopping"
+ret = "i32"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_gate_stop"
+ret = "i32"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_gate_next"
+ret = "ptr<void>"
+args = ["ptr<void>", "array<i32>", "i32"]
+
+[[function]]
+name = "ms_gate_wait"
+ret = "i32"
+args = ["ptr<void>", "i64"]
+
+[[function]]
+name = "ms_gate_finish"
+ret = "void"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_gate_join"
+ret = "void"
+args = ["ptr<void>"]
+
+[[function]]
+name = "ms_utf8_error"
+pure = true
+ret = "i32"
+args = ["string"]
+
+[[function]]
+name = "ms_unicode_version"
+panic_context = true
+pure = true
+ret = "string"
+args = []
+
+[[function]]
+name = "ms_unicode_map"
+panic_context = true
+pure = true
+ret = "string"
+args = ["string", "i32"]
+
+[[function]]
+name = "ms_f64_bits"
+pure = true
+ret = "u64"
+args = ["f64"]
+
+[[function]]
+name = "ms_f64_from_bits"
+pure = true
+ret = "f64"
+args = ["u64"]
+
+[[function]]
+name = "ms_f32_bits"
+pure = true
+ret = "u32"
+args = ["float"]
+
+[[function]]
+name = "ms_f32_from_bits"
+pure = true
+ret = "float"
+args = ["u32"]
+
+[[function]]
+name = "ms_random_bytes"
+ret = "result<array<u8>>"
+args = ["i32"]

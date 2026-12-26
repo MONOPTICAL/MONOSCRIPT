@@ -4,10 +4,12 @@
 use
 |> mono.net.tcp
 |> mono.net.udp
+|> mono.net.socket
 |> mono.core.time
 |> mono.core.strings
 |> mono.core.fs
 |> mono.core.path
+|> mono.log
 
 [result<void>]touch()
 |   TcpListener server = tcp.listen("", 0)?
@@ -15,6 +17,8 @@ use
 |   client.setTimeout(10)?
 |   client.write("x")?
 |   _ ^= client.readText()
+|   _ ^= tcp.connect("::1", 9, 10)
+|   _ ^= client.readLine()
 |   client.shutdownWrite()?
 |   echo(sockets.format(client.peer()))
 |   UdpSocket socket = udp.bind("", 0)?
@@ -22,6 +26,8 @@ use
 |   _ ^= socket.receive()
 |   echo(time.utc()?)
 |   time.sleep(0)
+|   time.sleepMillis(1)
+|   log.create().info(time.now().rfc3339()?)
 |   return ok()
 
 [i32]main()

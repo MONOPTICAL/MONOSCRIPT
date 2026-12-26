@@ -1,17 +1,59 @@
 #include "../headers/TypeSymbolVisitor.h"
+#include "../../loader/headers/project.h"
 
-const std::string* TypeSymbolVisitor::findStructFullName(const std::string& name) const
+std::string TypeSymbolVisitor::structFullName(const std::string& name, const std::shared_ptr<ASTNode>& node)
 {
     for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
-        if (auto f = it->structsFullName.find(name); f != it->structsFullName.end()) return &f->second;
-    return nullptr;
+        if (auto f = it->structsFullName.find(name); f != it->structsFullName.end()) return f->second;
+    for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
+        if (!it->currentNamespace.empty()) {
+            if (registry.findStruct(it->currentNamespace + "." + name)) return it->currentNamespace + "." + name;
+            break;
+        }
+    if (registry.findStruct(name)) return name;
+    auto found = namespaceStructs.find(name);
+    if (found == namespaceStructs.end()) return name;
+    // Структуры чужого пакета зовут только полным именем: иначе новая зависимость делала бы Value неоднозначным
+    const auto here = project::dependencyOfModule(moduleNameOf(currentModuleName));
+    std::vector<std::string> candidates;
+    for (const auto& full : found->second) {
+        const auto structure = registry.findStruct(full);
+        const auto package = structure ? project::dependencyOfModule(structure->module) : nullptr;
+        if (!package || package == here) candidates.push_back(full);
+    }
+    if (candidates.empty()) return name;
+    if (candidates.size() > 1)
+        LogError("Struct name '" + name + "' is ambiguous: " + candidates[0] + " or " + candidates[1], node, "write the full name, for example " + candidates[0]);
+    return candidates[0];
 }
 
 // Value -> json.Value во всём типе, включая result<Value> и array<Value>. Неизвестные имена не трогает
-void TypeSymbolVisitor::qualifyStructNames(const std::shared_ptr<TypeNode>& type) const
+void TypeSymbolVisitor::qualifyStructNames(const std::shared_ptr<TypeNode>& type)
 {
     if (auto simple = std::dynamic_pointer_cast<SimpleTypeNode>(type)) {
-        if (auto full = findStructFullName(simple->name)) simple->name = *full;
+        if (!simple->written) return;
+        if (!simple->arguments.empty()) {
+            std::string arguments;
+            for (const auto& argument : simple->arguments) {
+                qualifyStructNames(argument);
+                arguments += (arguments.empty() ? "" : ",") + argument->toString();
+            }
+            simple->name = simple->name.substr(0, simple->name.find('<')) + "<" + arguments + ">";
+            return;
+        }
+        // Kind внутри [namespace]json это enum json.Kind, даже если есть глобальный Kind: ближний важнее
+        for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
+            if (!it->currentNamespace.empty()) {
+                if (const std::string full = it->currentNamespace + "." + simple->name; enumTypeNames().count(full)) {
+                    simple->name = full;
+                    simple->written = false;
+                    return;
+                }
+                break;
+            }
+        if (registry.findType(simple->name)) return;
+        simple->name = structFullName(simple->name, simple);
+        if (registry.findStruct(simple->name)) simple->written = false;
     } else if (auto generic = std::dynamic_pointer_cast<GenericTypeNode>(type)) {
         for (const auto& parameter : generic->typeParameters) qualifyStructNames(parameter);
     }
@@ -27,24 +69,20 @@ void TypeSymbolVisitor::resolveNamespaceVariable(std::string& name) const
 void TypeSymbolVisitor::visit(SimpleTypeNode &node)
 {
     if (node.name == "ptr") LogError("ptr requires a type argument", node.shared_from_this());
-    if (node.name.find('<') != std::string::npos) instantiateStruct(node.name);
-    // Kind внутри [namespace]json это enum json.Kind, даже если есть глобальный Kind: ближний важнее
-    for (auto it = contexts.rbegin(); it != contexts.rend(); ++it)
-        if (!it->currentNamespace.empty()) {
-            if (const std::string full = it->currentNamespace + "." + node.name; enumTypeNames().count(full))
-                node.name = full;
-            break;
-        }
+    // Голый array без <T> раньше доходил до кодогенерации
+    static const std::set<std::string> parameterized = {"array", "map", "result", "func", "task", "chan"};
+    if (node.written && parameterized.count(node.name) && !registry.findStruct(node.name))
+        LogError(node.name + " requires " + (node.name == "map" ? "two type arguments" : "a type argument"), node.shared_from_this());
+    qualifyStructNames(std::static_pointer_cast<TypeNode>(node.shared_from_this()));
+    if (node.name.find('<') != std::string::npos) {
+        for (const auto& argument : node.arguments) if (argument->toString() != "void") argument->accept(*this);
+        instantiateStruct(node.name);
+    }
     // Проверяем, существует ли тип в реестре
     auto type = registry.findType(node.name);
-    auto fullName = findStructFullName(node.name);
     
-    if (!type && !registry.findStruct(node.name) && !registry.findNamespace(node.name) && !fullName) {
+    if (!type && !registry.findStruct(node.name) && !registry.findNamespace(node.name)) {
         LogError("Unknown type: " + node.name, nullptr, hintType(node.name));
-    }
-
-    if (!type && fullName) {
-        node.name = *fullName;
     }
     if (!type && registry.findNamespace(node.name))
         node.name = contexts.back().scopePath + "." + node.name;
@@ -82,12 +120,13 @@ void TypeSymbolVisitor::visit(GenericTypeNode &node)
 
 void TypeSymbolVisitor::checkFinalAssigned(const std::shared_ptr<ASTNode>& variable, const std::string& name, const std::shared_ptr<ASTNode>& usage)
 {
+    readVariables.insert(variable);
+    analysis.touch(variable, name);
     auto final = std::dynamic_pointer_cast<VariableAssignNode>(variable);
     if (final && final->isDeferred && assignedFinals.count(variable.get()) == 0)
         LogError("Final variable '" + name + "' is used before it is assigned", usage);
 }
 
-std::string moduleNameOf(const std::string& path);
 
 // Тип функции как значения: func<параметры..., результат>
 std::shared_ptr<TypeNode> functionTypeOf(const FunctionNode& function) {
@@ -135,7 +174,8 @@ void TypeSymbolVisitor::visit(IdentifierNode& node)
             LogError("Generic function " + node.name + " cannot be passed as a value yet", node.shared_from_this());
         }
 
-        if (!function->foreignLibrary.empty()) LogError("External functions must be called inside unsafe", node.shared_from_this());
+        if (!function->foreignLibrary.empty() && function->pluginPath.empty()) LogError("External functions must be called inside unsafe", node.shared_from_this());
+        checkNotPrivate(internalName, node.shared_from_this());
         node.name = internalName;
         node.referencedFunction = function;
         node.inferredType = functionTypeOf(*function);
@@ -161,8 +201,11 @@ void TypeSymbolVisitor::visit(IdentifierNode& node)
 // char не число: неявно не приводится, а явно только в целое и из целого
 void TypeSymbolVisitor::checkCharCast(ASTNode& node)
 {
-    if (!node.inferredType || !node.implicitCastTo) return;
-    const std::string from = node.inferredType->toString(), to = node.implicitCastTo->toString();
+    if (node.inferredType && node.implicitCastTo) checkCast(node.inferredType->toString(), node.implicitCastTo->toString(), node);
+}
+
+void TypeSymbolVisitor::checkCast(const std::string& from, const std::string& to, ASTNode& node)
+{
     if (from == to) return;
 
     const bool integerFrom = getTypeRank(from) > 0 && !isFloatType(from);

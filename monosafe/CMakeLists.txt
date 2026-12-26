@@ -18,7 +18,7 @@ target_compile_features(monosafe PUBLIC cxx_std_20)
 set(SOUFFLE_ROOT "" CACHE PATH "Souffle installation prefix")
 find_program(SOUFFLE_EXECUTABLE souffle HINTS ${SOUFFLE_ROOT}/bin ${CMAKE_BINARY_DIR}/souffle/usr/bin)
 find_path(SOUFFLE_INCLUDE_DIR souffle/SouffleInterface.h HINTS ${SOUFFLE_ROOT}/include ${CMAKE_BINARY_DIR}/souffle/usr/include)
-target_sources(monosafe PRIVATE src/flow.cpp src/memory.cpp)
+target_sources(monosafe PRIVATE src/flow.cpp src/memory.cpp src/addrinfo.cpp)
 if(SOUFFLE_EXECUTABLE AND SOUFFLE_INCLUDE_DIR)
     set(flow_cpp "${CMAKE_CURRENT_BINARY_DIR}/msflow.cpp")
     add_custom_command(OUTPUT "${flow_cpp}"

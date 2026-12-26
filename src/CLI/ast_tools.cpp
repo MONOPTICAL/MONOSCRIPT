@@ -3,9 +3,15 @@
 #include "../parser/headers/Parser.h"
 #include "../linker/headers/Linker.h"
 #include "../loader/headers/loader.h"
+#include "../loader/headers/project.h"
+#include "../linker/headers/Packages.h"
 #include "../includes/ASTDebugger.hpp"
 #include "../errors/headers/ErrorEngine.h"
 #include "headers/ui.h"
+#include <string>
+#include <vector>
+#include <set>
+#include <functional>
 #include <iostream>
 #include <filesystem>
 
@@ -25,10 +31,14 @@ std::vector<std::vector<Token>> tokenizeSource(const std::string& sourceCode, bo
 }
 
 std::shared_ptr<ProgramNode> parseAndLinkModules(
-    const std::vector<std::vector<Token>>& tokens, 
+    const std::vector<std::vector<Token>>& source, 
     const std::string& inputFile, 
     bool showAST
 ) {
+    project::openFor(inputFile);
+    auto tokens = source;
+    packages::qualify(tokens, inputFile, project::ownerOf(inputFile));
+
     ui::stage("Parser: building the syntax tree");
     Parser parser(tokens, inputFile);
     auto program = parser.parse();
@@ -56,8 +66,25 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
 
     std::cout << "--- Модули ---" << std::endl;
 #endif     
+    // Сначала то, что импортируют, потом импортирующий: json.Value из mono.json должен быть известен раньше,
+    // чем его увидит чужая сигнатура, а глобальные библиотеки раньше тех, кто их читает
+    std::vector<std::string> order;
+    std::set<std::string> placed;
+    const std::function<void(const std::string&)> place = [&](const std::string& name) {
+        auto found = linker.getModules().find(name);
+        if (found == linker.getModules().end() || !placed.insert(name).second) return;
+        if (found->second.ast)
+            for (const auto& node : found->second.ast->body)
+                if (auto import = std::dynamic_pointer_cast<ImportNode>(node))
+                    for (const auto& [path, alias] : import->paths) if (!path.empty()) place(path[0]);
+        order.push_back(name);
+    };
+    place(mainModule);
+    for (const auto& [name, module] : linker.getModules()) place(name);
+
     // Выводим информацию о связанных модулях
-    for (const auto& [name, module] : linker.getModules()) {
+    for (const auto& name : order) {
+        const auto& module = linker.getModules().at(name);
 #if DEBUG
         std::cout << "Модуль: " << name << " (" << module.path << ")" << std::endl;
         std::cout << "  Функции: " << module.functions.size() << std::endl;
@@ -66,10 +93,13 @@ std::shared_ptr<ProgramNode> parseAndLinkModules(
 #endif
         // Копируем все узлы из текущего модуля в объединенный AST
         if (module.ast) {
+            bool first = true;
             for (const auto& node : module.ast->body) {
                 // Добавляем метку модуля в объединенный AST
                 auto newModuleMark = std::make_shared<ModuleMark>(module.path);
                 newModuleMark->foreign = name != mainModule;
+                if (first) newModuleMark->typeMentions = module.ast->typeMentions;
+                first = false;
                 combinedAST->body.push_back(newModuleMark);
 
                 // Импорты тоже оставляем: по ним семантика решает, что видно этому модулю

@@ -32,7 +32,7 @@ enum size_t MAX_LINE = 64 * 1024;
 MsResult!(char*)* readline(FILE* file, MsPanicContext* panic) nothrow @nogc
 {
     import core.stdc.stdio : fgetc, ungetc, EOF;
-    import core.stdc.string : memcpy;
+    import core.stdc.string : memchr, memcpy;
 
     size_t capacity = 64;
     size_t length = 0;
@@ -69,6 +69,8 @@ MsResult!(char*)* readline(FILE* file, MsPanicContext* panic) nothrow @nogc
 
     if (c == EOF && length == 0)
         return resultErr!(char*)(CODE.EOF, "end of input");
+    if (length > 0 && memchr(buffer, 0, length) !is null)
+        return resultErr!(char*)(CODE.INVALID, "input contains a NUL byte"); // Строка прочитана, следующий input() возьмёт новую
     buffer[length] = 0;
     return resultOk!(char*)(stringFromBytes(buffer, length, panic));
 }

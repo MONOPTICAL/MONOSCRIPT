@@ -3,10 +3,10 @@
 #   irm https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.ps1 | iex
 #
 # Через iex параметры не передать, поэтому у каждого есть переменная окружения:
-#   $env:MONOSCRIPT_VERSION = "0.1.0"   версия, по умолчанию последний релиз
+#   $env:MONOSCRIPT_VERSION = "0.3.0"   версия, по умолчанию последний релиз
 #   $env:MONOSCRIPT_INSTALL = "D:\ms"   куда ставить
 # Или с параметрами:
-#   & ([scriptblock]::Create((irm <url>))) -Version 0.1.0
+#   & ([scriptblock]::Create((irm <url>))) -Version 0.3.0
 #   & ([scriptblock]::Create((irm <url>))) -Uninstall
 #
 # Релиз должен содержать два файла:
@@ -66,6 +66,7 @@ function Remove-Installation {
 
 if ($Uninstall) {
     Remove-Installation
+    if (Test-Path "$InstallDir.monoscript-old") { Remove-Item -Recurse -Force "$InstallDir.monoscript-old" -ErrorAction SilentlyContinue }
     Set-UserPath (Get-UserPath | Where-Object { $_ -ne $BinDir })
     Write-Host "MONOSCRIPT removed from $InstallDir"
     return
@@ -118,7 +119,7 @@ try {
         "[i32]main()`n|   ensures result == 0`n|   return 0`n" | Set-Content -Encoding Ascii $check
         $log = Join-Path $temp "check.log"
         $proc = Start-Process -FilePath $candidate -NoNewWindow -Wait -PassThru `
-            -ArgumentList @("--verify-strict", ('"' + $check + '"')) -RedirectStandardError $log
+            -ArgumentList @("--verify-strict", ('"' + $check + '"')) -RedirectStandardError $log -RedirectStandardOutput "$log.out"
         if ($proc.ExitCode -ne 0) {
             Get-Content $log | Write-Host
             Fail "MONOSAFE self-test failed, keeping the current installation"
@@ -126,11 +127,31 @@ try {
         Write-Host "MONOSAFE self-test passed"
     }
 
-    # Старую версию убираем целиком: иначе в std останутся модули, которых в новой уже нет
-    Remove-Installation
+    # Сначала копируем рядом, потом меняем папки местами: при нехватке места или запущенном ms.exe старая версия
+    # остаётся целой. Copy, а не Move: Move-Item в PowerShell 5.1 не переносит папку на другой диск
     New-Item -ItemType Directory -Force -Path (Split-Path $InstallDir) | Out-Null
-    # Copy, а не Move: Move-Item в PowerShell 5.1 не переносит папку на другой диск
-    Copy-Item -Recurse -Path $unpacked -Destination $InstallDir
+    $fresh = "$InstallDir.monoscript-new" # имена, которых не может быть у чужой папки
+    $old = "$InstallDir.monoscript-old"
+    foreach ($left in $fresh, $old) {
+        if (Test-Path $left) { Remove-Item -Recurse -Force $left -ErrorAction SilentlyContinue }
+        if (Test-Path $left) { Fail "$left is in use. Close running ms programs, then try again" }
+    }
+    if ((Test-Path $InstallDir) -and -not (Test-Path (Join-Path $BinDir "ms.exe"))) {
+        Fail "$InstallDir exists but does not look like a MONOSCRIPT installation (no bin\ms.exe), not touching it"
+    }
+    Copy-Item -Recurse -Path $unpacked -Destination $fresh
+    if (Test-Path $InstallDir) {
+        try {
+            Move-Item $InstallDir $old
+        } catch {
+            Remove-Item -Recurse -Force $fresh
+            Fail "$InstallDir is in use. Close running ms programs and terminals opened in it, then try again"
+        }
+    }
+    Move-Item $fresh $InstallDir
+    # Папку с запущенным ms.exe Windows даёт переименовать, но не удалить. Остаток уберёт следующая установка или -Uninstall
+    if (Test-Path $old) { Remove-Item -Recurse -Force $old -ErrorAction SilentlyContinue }
+    if (Test-Path $old) { Write-Host "Note: the previous version is still running. After it stops, you can delete $old" }
 } finally {
     Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue
 }
@@ -149,4 +170,16 @@ if ($LASTEXITCODE -eq 0 -and $installed) {
 } else {
     Write-Host "Installed to $InstallDir, but 'ms --version' did not run, the build may be missing a DLL" -ForegroundColor Yellow
 }
-Write-Host "Try it: ms run hello.ms"
+if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+    Write-Host "Note: 'ms --compile' needs gcc in PATH, 'ms run' works without it"
+}
+# MonoVM пока собирается только под Linux
+if ($helpText -match "plugin build") {
+    Write-Host "Note: calling .wasm plugins is not supported on Windows yet"
+}
+# Другой ms раньше в PATH: без этого кажется, что обновление не сработало
+$found = Get-Command ms -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($found -and $found.Source -ne $ms) {
+    Write-Host "Note: 'ms' runs $($found.Source), not the version just installed" -ForegroundColor Yellow
+}
+Write-Host "Try it: ms new hello; cd hello; ms run"

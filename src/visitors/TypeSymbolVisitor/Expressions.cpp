@@ -6,7 +6,7 @@ std::shared_ptr<TypeNode> functionTypeOf(const FunctionNode& function); // Types
 bool isLiteralExpression(const std::shared_ptr<ASTNode>& node) {
     if (auto number = std::dynamic_pointer_cast<NumberNode>(node)) return !number->isCharLiteral;
     if (std::dynamic_pointer_cast<FloatNumberNode>(node)) return true;
-    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) return isLiteralExpression(unary->operand);
+    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) return unary->op != "cast" && isLiteralExpression(unary->operand);
     if (auto binary = std::dynamic_pointer_cast<BinaryOpNode>(node)) return isLiteralExpression(binary->left) && isLiteralExpression(binary->right);
     return false;
 }
@@ -46,6 +46,7 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         node.right = call->arguments[0];
 
         const bool methodIsPure = std::find(method->labels.begin(), method->labels.end(), "@pure") != method->labels.end();
+        if (!methodIsPure) checkConstArguments(call->arguments, methodName);
         if (checkLabels("@pure") && !methodIsPure)
             LogError("Pure function cannot call impure method: " + methodName, node.shared_from_this());
         if (auto baseId = std::dynamic_pointer_cast<IdentifierNode>(node.left); baseId && !methodIsPure) {
@@ -59,6 +60,10 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         node.inferredType = method->returnType;
         return;
     }
+
+    for (const auto& operand : {node.left, node.right})
+        if (isCollectionLiteral(operand))
+            LogError("Collection literal cannot be an operand of " + node.op + ", store it in a variable first", operand);
 
     // Литерал рядом с float становится float: иначе f == 0.1 сравнивало бы f с более точным 0.1 и было бы ложью
     if (rightType && rightType->toString() == "float" && isLiteralExpression(node.left) && !isLiteralExpression(node.right)) {
@@ -84,6 +89,12 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         LogError("Cannot mix " + leftType->toString() + " and " + rightType->toString() + ": one does not fit in the other, use ->", node.right);
     }
 
+    // u32 a > -1: -1 стало бы 4294967295, и сравнение всегда ложно
+    if (static const std::set<std::string> comparisons = {"==", "!=", "<", ">", "<=", ">="}; comparisons.contains(node.op) && leftType && rightType)
+        for (const auto& [literal, other] : {std::pair{node.left, rightType}, std::pair{node.right, leftType}})
+            if (isUnsignedTypeName(other->toString()) && isNegativeLiteral(literal))
+                LogError("A negative number cannot be compared with " + other->toString() + ", which is never negative", literal);
+
     std::shared_ptr<BinaryOpNode> root = std::make_shared<BinaryOpNode>(node.left, node.op, node.right);
     root->implicitCastTo = node.implicitCastTo; // Явный каст (a + b)->i32 не должен потеряться
     root->line = node.line; root->column = node.column;
@@ -107,6 +118,7 @@ void TypeSymbolVisitor::visit(BinaryOpNode& node) {
         const int line = node.line, column = node.column;
         node = *root;
         node.line = line; node.column = column;
+        widenLiteral(node);
     };
 
     // "+"
@@ -245,6 +257,7 @@ void TypeSymbolVisitor::lowerPipe(BinaryOpNode& node) {
                 if (auto var = std::dynamic_pointer_cast<VariableAssignNode>(it->second))
                     constant = var->isConst;
         }
+        constant = constant || !constantBehind(node.left).empty();
         auto var = std::make_shared<VariableAssignNode>(node.pipeBinding, constant, sourceType, node.left);
         var->inferredType = sourceType;
         contexts.back().variables[node.pipeBinding] = var;
@@ -257,7 +270,7 @@ void TypeSymbolVisitor::lowerPipe(BinaryOpNode& node) {
     std::shared_ptr<ASTNode> core = node.right;
     std::vector<std::shared_ptr<UnaryOpNode>> unwraps;
     while (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(core)) {
-        if (unary->op != "try") break;
+        if (!isOpaque(*unary)) break; // x |> f()->i32: каст относится к ответу f
         unwraps.push_back(unary);
         core = unary->operand;
     }
@@ -308,6 +321,35 @@ void TypeSymbolVisitor::lowerPipe(BinaryOpNode& node) {
     node.pipe = lowered;
     node.inferredType = node.tap ? sourceType : (lowered->implicitCastTo ? lowered->implicitCastTo : lowered->inferredType);
     node.implicitCastTo = savedCast;
+}
+
+// x->T: операнд считается в своём типе и только потом приводится
+void TypeSymbolVisitor::visitCast(UnaryOpNode& node) {
+    auto& operand = node.operand;
+    auto bin = std::dynamic_pointer_cast<BinaryOpNode>(operand);
+    auto unary = std::dynamic_pointer_cast<UnaryOpNode>(operand);
+    std::string from = operand->implicitCastTo || operand->inferredType ? resolveExprType(operand) : "";
+    if (from.empty() && operand->inferredType) from = operand->inferredType->toString();
+
+    const bool arithmetic = (bin && !bin->overload && bin->op != "|>" && bin->op != "ptrdiff") ||
+                            (unary && !isOpaque(*unary) && unary->op != "nullcheck");
+    if (arithmetic && getTypeRank(from) > 0) {
+        const auto cast = operand->implicitCastTo;
+        // (1 / 2)->f64 это 0.5: одни литералы считаются сразу в дробном типе
+        const bool fraction = isFloatType(node.castType->toString()) && isLiteralExpression(operand);
+        castNumbersInBinaryTree(operand, fraction ? node.castType->toString() : "auto");
+        operand->implicitCastTo = cast;
+        if (from == "i1") operand->inferredType = registry.findType("i1"); // У сравнений приведение оставляет тип операндов
+    }
+
+    auto source = operand->implicitCastTo ? operand->implicitCastTo : operand->inferredType;
+    const std::string type = source ? source->toString() : "this value";
+    if (unary && unary->op == "try" && type == "void") LogError("Cannot cast void after postfix '?'", node.shared_from_this());
+    if (getTypeRank(type) == 0 && type != "char" && !enumTypeNames().count(type))
+        LogError("Cannot cast " + type + " to " + node.castType->toString(), node.shared_from_this());
+    checkCast(type, node.castType->toString(), node);
+    node.inferredType = node.castType;
+    checkCharCast(node);
 }
 
 void TypeSymbolVisitor::visit(UnaryOpNode& node) {
@@ -362,9 +404,26 @@ void TypeSymbolVisitor::visit(UnaryOpNode& node) {
         return;
     }
 
+    if (node.op == "cast") {
+        visitCast(node);
+        return;
+    }
+
     // char не число: сначала каст
     if (operandType && operandType->toString() == "char" && !node.operand->implicitCastTo)
         LogError("Unsupported operand type for unary operator: char, use ->i32", node.shared_from_this());
+
+    // !f()? и -f()?: тип даёт значение внутри result, а каст, если он есть, уже применён к нему
+    auto unwrapped = std::dynamic_pointer_cast<UnaryOpNode>(node.operand);
+    if (unwrapped && isOpaque(*unwrapped) && (node.op == "!" || node.op == "-")) {
+        if (unwrapped->implicitCastTo) operandType = unwrapped->implicitCastTo;
+        const std::string type = operandType ? operandType->toString() : "";
+        if (node.op == "!" ? type != "i1" : type == "i1" || !(isIntegerTypeName(type) || isFloatType(type)))
+            LogError("Unsupported operand type for '" + node.op + "': " + type + (node.op == "!" ? ", only i1" : ", only numbers"), node.shared_from_this());
+        node.op = node.op == "!" ? "not" : "neg";
+        node.inferredType = operandType;
+        return;
+    }
 
     // Узел уже обходили и переименовали оператор, второй обход ничего не меняет
     if (node.op == "nullcheck")
@@ -460,23 +519,30 @@ void TypeSymbolVisitor::visit(LambdaNode &node)
     }
 
     static int lambdas = 0;
-    auto lifted = std::make_shared<FunctionNode>("__lambda" + std::to_string(++lambdas), "", node.returnType, node.parameters, std::vector<std::string>{}, body);
+    auto lifted = std::make_shared<FunctionNode>("lambda " + std::to_string(++lambdas), "", node.returnType, node.parameters, std::vector<std::string>{}, body);
     lifted->line = node.line; lifted->column = node.column;
     lifted->isLambda = true;
     lifted->library = node.library;
+    lifted->trusted = node.trusted;
 
     // Захват по значению в момент создания, как у Java: внутри лямбды захваченное только читается.
-    // shortcut: захватываются все видимые локальные переменные, а не только использованные. Считать использованные, если замыкания станут тяжёлыми
+    // Берём только упомянутое в тексте: spawn копирует захваченное целиком
     // Лямбда в значении поля структуры ничего не захватывает: соседние поля это не локальные переменные
     if (contexts.size() > 1 && !contexts.back().isStruct)
         for (const auto& [name, variable] : contexts.back().variables) {
             auto global = contexts[0].variables.find(name);
             if (global != contexts[0].variables.end() && global->second == variable) continue;
+            if (!node.mentioned.count(name)) continue;
+            readVariables.insert(variable);
             if (std::any_of(node.parameters.begin(), node.parameters.end(), [&](const auto& p) { return p.second == name; })) continue;
             auto type = variable->inferredType;
             if (auto declared = std::dynamic_pointer_cast<VariableAssignNode>(variable); declared && !type) type = declared->type;
             if (!type || type->toString() == "auto") continue;
-            lifted->captures.push_back({type, name});
+            // У final без значения копировать нечего: внутри лямбды такое имя видно, но прочитать его нельзя
+            auto final = std::dynamic_pointer_cast<VariableAssignNode>(variable);
+            const bool unassigned = final && final->isDeferred && assignedFinals.count(variable.get()) == 0;
+            (unassigned ? lifted->unassignedFinals : lifted->captures).push_back({type, name});
+            if (final && final->isConst) lifted->constCaptures.insert(name);
         }
     node.lifted = lifted;
     declaredFunctions[lifted->name] = lifted;
@@ -492,6 +558,7 @@ void TypeSymbolVisitor::visit(LambdaNode &node)
     const bool outerInMethod = insideMethod, outerIndexedString = lastAccessIndexedString;
     loopDepth = 0;
     insideMethod = false;
+    analysis.capture(*lifted);
     lifted->accept(*this);
     loopDepth = outerLoopDepth;
     insideMethod = outerInMethod;

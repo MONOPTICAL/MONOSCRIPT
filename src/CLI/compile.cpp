@@ -48,6 +48,9 @@ bool emitExecutable(llvm::Module* module, const std::string& outputPath) {
     const std::string gc = std::filesystem::path(gcPath).is_absolute() ? gcPath : "-lgc";
     // Стек 8 МБ как у ms.exe и на Linux: глубина рекурсии до паники не должна зависеть от способа запуска
     std::vector<std::string> linkArgs = {"-o", outputPath, objPath, stdlibPath, "-static", gc, "-Wl,--stack,8388608"};
+    // Same Schannel-only static build as m_std.dll. No curl DLL alongside user executables.
+    linkArgs.insert(linkArgs.end(), {loader::findLibraryPath("libcurl.a"), "-lws2_32", "-liphlpapi",
+                                    "-lbcrypt", "-lcrypt32", "-lsecur32"});
 #else
     const std::string stdlibPath = loader::findLibraryPath();
     // Библиотека подключается по полному пути, rpath даёт программе найти её там же при запуске
@@ -59,8 +62,23 @@ bool emitExecutable(llvm::Module* module, const std::string& outputPath) {
     std::cout << "Стандартная библиотека: " << stdlibPath << std::endl;
 #endif
 
-    for (const auto& name : ForeignLibraries::collect(*module))
+    for (const auto& name : ForeignLibraries::collect(*module)) {
+#if defined(_WIN32)
+        if (name == "c") continue; // libc.a в MinGW нет, а UCRT gcc подключает сам
+#endif
         linkArgs.push_back("-l" + name);
+    }
+    if (ForeignLibraries::needsMonoVM(*module)) {
+        const std::string path = ForeignLibraries::findMonoVM();
+        if (path.empty()) {
+            std::remove(objPath.c_str());
+            return false;
+        }
+        linkArgs.push_back(path);
+#if !defined(_WIN32)
+        linkArgs.push_back("-Wl,-rpath," + std::filesystem::path(path).parent_path().string());
+#endif
+    }
     auto gcc = llvm::sys::findProgramByName("gcc");
     if (!gcc) {
         ui::pipelineStop();

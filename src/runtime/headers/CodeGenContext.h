@@ -50,8 +50,12 @@ public:
     bool                                LibraryCode = false; // Генерируется не главный файл (модуль, stdlib): строку паники ставит место вызова в главном файле, в число файл не уместить
     int                                 sourceLine(int line) const; // Номер строки для паники, 0 внутри библиотеки
     // spawn: код задачи не должен трогать изменяемые глобальные, их проверяют по готовому IR (ASTGen, checkSpawnGlobals)
-    std::map<llvm::GlobalVariable*, std::string> MutableGlobals;
-    std::vector<std::pair<llvm::Function*, int>> SpawnSites; // функция задачи и строка spawn
+    struct SharedGlobal { std::string name, reason; };
+    std::map<llvm::GlobalVariable*, SharedGlobal> SharedGlobals;
+    struct SentFunction { llvm::Value* value; int line; std::string how; };
+    std::vector<SentFunction> SentFunctions; // значения func, которые уходят в другой поток: spawn или send
+    struct ClosureCopier { llvm::Function* copier; llvm::Function* target; std::string name; };
+    std::vector<ClosureCopier> ClosureCopiers;
 
     std::vector<llvm::BasicBlock*> loopEndBlocks;    // Стек для блоков выхода из цикла (для break)
     std::vector<llvm::BasicBlock*> loopCondBlocks;   // Стек для блоков условия цикла (для continue)

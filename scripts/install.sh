@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
 #
 # Настройки через переменные окружения (с curl | sh аргументы передаются так: | sh -s -- --uninstall):
-#   MONOSCRIPT_VERSION=0.1.0           версия, по умолчанию последний релиз
+#   MONOSCRIPT_VERSION=0.3.0           версия, по умолчанию последний релиз
 #   MONOSCRIPT_INSTALL=/usr/local      префикс, по умолчанию ~/.local (для /usr/local нужен sudo)
 #   MONOSCRIPT_BASE_URL=...            зеркало релизов, по умолчанию GitHub
 #
@@ -76,13 +76,21 @@ actual="$(hash_of "$tmp/$ASSET")"
 [ "$expected" = "$actual" ] || fail "checksum mismatch for $ASSET (expected $expected, got $actual)"
 
 mkdir "$tmp/unpacked"
-tar -xzf "$tmp/$ASSET" -C "$tmp/unpacked"
+tar --no-same-owner -xzf "$tmp/$ASSET" -C "$tmp/unpacked"
 [ -x "$tmp/unpacked/bin/ms" ] || fail "$ASSET has no bin/ms"
 [ -d "$tmp/unpacked/lib/monoscript" ] || fail "$ASSET has no lib/monoscript"
 
 # Проверяем новый комплект до замены старого. В ранних релизах MONOSAFE ещё не было.
 candidate="$tmp/unpacked/bin/ms"
-"$candidate" --version >/dev/null || fail "cannot start ms. Check the package libraries and install Boehm GC (Debian/Ubuntu: libgc1, Fedora/Arch: gc)"
+if ! "$candidate" --version >/dev/null 2>"$tmp/start.log"; then
+    cat "$tmp/start.log" >&2
+    if grep -q "GLIBC_" "$tmp/start.log"; then
+        fail "cannot start ms: it needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). On an older system build it from source"
+    elif grep -q "libgc" "$tmp/start.log"; then
+        fail "cannot start ms: install the Boehm GC library and run this script again (Debian/Ubuntu: sudo apt install libgc1, Fedora: sudo dnf install gc, Arch: sudo pacman -S gc)"
+    fi
+    fail "cannot start ms, the message above tells why"
+fi
 help_text="$("$candidate" --help)" || fail "cannot read ms --help"
 case "$help_text" in
     *--verify-strict*)
@@ -95,28 +103,54 @@ case "$help_text" in
         ;;
 esac
 
+# Плагины .wasm: библиотека MonoVM есть не в каждом архиве. Подсовываем ей заведомо кривой модуль:
+# если она дошла до его разбора и отказалась, значит, загрузилась вместе с Wasmtime.
+# Без плагинов язык работает, поэтому тут не ошибка, а предупреждение.
+plugins=no
+if [ -f "$tmp/unpacked/lib/monoscript/libmonovm.so" ]; then
+    printf 'mvm2:ping()->result<i32>' > "$tmp/check.wasm"
+    printf '[extern]p("check.wasm")\n|   [result<i32>]ping()\n\n[i32]main()\n|   echo(p.ping().error)\n|   return 0\n' > "$tmp/plugin.ms"
+    "$candidate" run "$tmp/plugin.ms" >"$tmp/plugin.log" 2>&1 || true
+    if grep -q "plugin was not loaded" "$tmp/plugin.log"; then
+        plugins=yes
+        say "Plugin self-test passed"
+    else
+        cat "$tmp/plugin.log" >&2
+        say "Warning: .wasm plugins will not work on this system, everything else will."
+    fi
+fi
+
 mkdir -p "$PREFIX/bin" "$PREFIX/lib" 2>/dev/null || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
 [ -w "$PREFIX/bin" ] && [ -w "$PREFIX/lib" ] || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
 
+# Сначала копируем всё под временными именами: если кончится место, старая установка останется целой.
+# И перезапись работающего бинарника на месте дала бы "Text file busy"
+rm -rf "$PREFIX/lib/.monoscript.new"
+if ! cp -R "$tmp/unpacked/lib/monoscript" "$PREFIX/lib/.monoscript.new" || ! cp "$tmp/unpacked/bin/ms" "$PREFIX/bin/.ms.new"; then
+    rm -rf "$PREFIX/lib/.monoscript.new" "$PREFIX/bin/.ms.new"
+    fail "could not copy the files to $PREFIX, keeping the current installation"
+fi
 # Старую std убираем целиком: иначе останутся модули, которых в новой версии уже нет
 rm -rf "$PREFIX/lib/monoscript"
-cp -R "$tmp/unpacked/lib/monoscript" "$PREFIX/lib/monoscript"
-# Через временное имя и mv: перезапись работающего бинарника на месте даёт "Text file busy"
-cp "$tmp/unpacked/bin/ms" "$PREFIX/bin/.ms.new"
+mv "$PREFIX/lib/.monoscript.new" "$PREFIX/lib/monoscript"
 mv -f "$PREFIX/bin/.ms.new" "$PREFIX/bin/ms"
 
-if installed="$("$PREFIX/bin/ms" --version 2>/dev/null)"; then
-    say "Installed $installed to $PREFIX"
-else
-    say "Installed to $PREFIX, but 'ms --version' did not run."
-    say "It needs the Boehm GC library: sudo apt install libgc1  (Fedora: sudo dnf install gc, Arch: sudo pacman -S gc)"
-fi
+say "Installed $("$PREFIX/bin/ms" --version) to $PREFIX"
 
+say "Note: programs that use mono.net.http need libcurl and CA certificates (Debian/Ubuntu: libcurl4 ca-certificates, Fedora: libcurl ca-certificates, Arch: curl ca-certificates)."
 command -v gcc >/dev/null 2>&1 || say "Note: 'ms --compile' needs gcc to link executables, 'ms run' works without it."
+if [ "$plugins" = yes ] && ! command -v "${ZIG:-zig}" >/dev/null 2>&1; then
+    say "Note: 'ms plugin build' needs Zig to compile C plugins: https://ziglang.org/download/"
+fi
 
 case ":$PATH:" in
     *":$PREFIX/bin:"*) ;;
     *) say "Add $PREFIX/bin to your PATH, for example:"
        say "  echo 'export PATH=\"$PREFIX/bin:\$PATH\"' >> ~/.profile" ;;
 esac
-say "Try it: ms run hello.ms"
+# Другой ms раньше в PATH: без этого кажется, что обновление не сработало
+found="$(command -v ms 2>/dev/null || true)"
+if [ -n "$found" ] && [ "$found" != "$PREFIX/bin/ms" ]; then
+    say "Note: 'ms' runs $found, not the version just installed. Put $PREFIX/bin first in PATH or remove the other one."
+fi
+say "Try it: ms new hello && cd hello && ms run"

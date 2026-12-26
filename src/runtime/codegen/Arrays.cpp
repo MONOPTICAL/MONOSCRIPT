@@ -91,16 +91,20 @@ namespace Arrays
         // Сначала все аргументы слева направо. Последний может изменить длину или переместить буфер.
         auto* dst = emitValue(context, node.arguments[0], array);
         auto* dstOffset = wide(emitValue(context, node.arguments[1], i32));
-        auto* src = emitValue(context, node.arguments[2], array);
+        // Источник массив или строка: строка это указатель сразу на байты, длина лежит перед ними
+        const auto sourceType = node.arguments[2]->inferredType;
+        const bool text = sourceType && sourceType->toString() == "string";
+        auto* src = emitValue(context, node.arguments[2], text ? sourceType : array);
+        auto srcLength = [&] { return wide(text ? context.getStringLength(src) : context.getArrayLength(src)); };
         const bool full = node.arguments.size() == 3;
         auto* srcOffset = full ? b.getInt64(0) : wide(emitValue(context, node.arguments[3], i32));
-        auto* count = full ? wide(context.getArrayLength(src)) : wide(emitValue(context, node.arguments[4], i32));
+        auto* count = full ? srcLength() : wide(emitValue(context, node.arguments[4], i32));
 
         // Сумма двух расширенных u32 помещается в i64. Любой отрицательный i32 после
         // zext больше максимальной длины массива, даже при нулевом count.
         auto* valid = b.CreateICmpULE(b.CreateAdd(dstOffset, count), wide(context.getArrayLength(dst)));
         if (!full)
-            valid = b.CreateAnd(valid, b.CreateICmpULE(b.CreateAdd(srcOffset, count), wide(context.getArrayLength(src))));
+            valid = b.CreateAnd(valid, b.CreateICmpULE(b.CreateAdd(srcOffset, count), srcLength()));
         auto* fn = b.GetInsertBlock()->getParent();
         auto block = [&](const char* name) { return llvm::BasicBlock::Create(context.TheContext, name, fn); };
         auto* checked = block("copy.checked");
@@ -114,7 +118,7 @@ namespace Arrays
         b.CreateCondBr(b.CreateICmpEQ(count, b.getInt64(0)), done, move);
         b.SetInsertPoint(move);
         auto* to = b.CreateGEP(element, context.getArrayData(dst), dstOffset);
-        auto* from = b.CreateGEP(element, context.getArrayData(src), srcOffset);
+        auto* from = b.CreateGEP(element, text ? src : context.getArrayData(src), srcOffset);
         const auto stride = context.TheModule->getDataLayout().getTypeAllocSize(element);
         b.CreateMemMove(to, llvm::MaybeAlign(), from, llvm::MaybeAlign(), b.CreateMul(count, b.getInt64(stride)));
         b.CreateBr(done);

@@ -30,6 +30,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
     while (true)
     if (auto idNode = std::dynamic_pointer_cast<IdentifierNode>(node.expression);
         idNode && !contexts.back().variables.count(idNode->name) && registry.findNamespace(idNode->name)) {
+        checkNamespaceVisible(idNode->name, node.shared_from_this());
         auto next = std::dynamic_pointer_cast<AccessExpression>(node.nextAccess);
         auto call = next ? std::dynamic_pointer_cast<CallNode>(next->expression) : nullptr;
         auto variable = next ? std::dynamic_pointer_cast<IdentifierNode>(next->expression) : nullptr;
@@ -173,6 +174,10 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
             }
             if (method && call) call->callee = method->name;
             auto fieldVar = std::dynamic_pointer_cast<VariableAssignNode>(*fieldIt);
+            if (((fieldVar && fieldVar->isPrivate) || (method && hasLabel(method, "@private")))
+                && currentStructDef->module != moduleNameOf(currentModuleName))
+                LogError((method ? "Method '" : "Field '") + accessNode->memberName + "' of struct '" + currentStructDef->name
+                    + "' is private in module '" + currentStructDef->module + "'", accessNode->nextAccess ? accessNode->nextAccess : accessNode);
             auto fieldFunc = fieldVar ? std::dynamic_pointer_cast<GenericTypeNode>(fieldVar->type) : nullptr;
             if (fieldFunc && fieldFunc->baseName != "func") fieldFunc = nullptr;
             if (call && !method && !fieldFunc)
@@ -205,6 +210,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                     LogError("Method " + methodName + " expects " + std::to_string(method->parameters.size() - 1) + " arguments, got " + std::to_string(call->arguments.size()), accessNode);
                 for (const auto& argument : call->arguments) argument->accept(*this);
                 checkCallArguments(call->arguments, method->parameters, 1, "Method " + methodName);
+                if (!methodIsPure) checkConstArguments(call->arguments, methodName);
 
                 // Explicit reinitialization operates on an existing receiver.
                 if (method->name == "init" || method->name.starts_with("init("))
@@ -225,6 +231,7 @@ void TypeSymbolVisitor::visit(AccessExpression& node) {
                     LogError("Field " + fieldName + " expects " + std::to_string(parameters.size()) + " arguments, got " + std::to_string(call->arguments.size()), accessNode);
                 for (const auto& argument : call->arguments) argument->accept(*this);
                 checkCallArguments(call->arguments, parameters, 0, "Field " + fieldName);
+                checkConstArguments(call->arguments, "the func field " + fieldName);
                 analysis.add(*call, "unknown");
                 call->functionValueType = fieldFunc;
                 currentType = fieldFunc->typeParameters.back();
@@ -337,8 +344,85 @@ void TypeSymbolVisitor::checkPureAlias(const std::shared_ptr<ASTNode>& expr, boo
 }
 
 void TypeSymbolVisitor::trackMutation(ASTNode& site, const std::shared_ptr<ASTNode>& expr) {
+    if (auto call = dynamic_cast<CallNode*>(&site)) call->changesArgument = true;
     if (!borrowedReference(expr, false, true)) return;
     analysis.add(site, "state.mutate");
+}
+
+// Объект, который можно изменить через ссылку на него. У result поля не меняются, но значение внутри может быть объектом
+bool TypeSymbolVisitor::holdsObject(const std::shared_ptr<TypeNode>& type) {
+    if (!type) return false;
+    if (auto generic = std::dynamic_pointer_cast<GenericTypeNode>(type); generic && generic->baseName == "result")
+        return holdsObject(generic->typeParameters.front());
+    const auto name = type->toString();
+    return name.starts_with("array<") || name.starts_with("map<") || registry.findStruct(name) != nullptr;
+}
+
+std::string TypeSymbolVisitor::constantBehind(const std::shared_ptr<ASTNode>& expr, bool shallowCopy) {
+    if (!expr) return "";
+    auto changeable = [&](const std::shared_ptr<TypeNode>& type) { return holdsObject(type); };
+    // Копия copy(x) своя только снаружи: вложенные объекты остаются общими
+    auto sharesInside = [&](const std::shared_ptr<TypeNode>& type) {
+        if (auto generic = std::dynamic_pointer_cast<GenericTypeNode>(type))
+            return std::any_of(generic->typeParameters.begin(), generic->typeParameters.end(), changeable);
+        auto structure = type ? registry.findStruct(type->toString()) : nullptr;
+        auto body = structure ? std::dynamic_pointer_cast<BlockNode>(structure->body) : nullptr;
+        return body && std::any_of(body->statements.begin(), body->statements.end(), [&](const auto& member) {
+            auto field = std::dynamic_pointer_cast<VariableAssignNode>(member);
+            return field && changeable(field->type);
+        });
+    };
+    if (shallowCopy && !sharesInside(expr->inferredType)) return "";
+    std::function<std::string(const std::shared_ptr<ASTNode>&)> find = [&](const std::shared_ptr<ASTNode>& value) -> std::string {
+        if (!value) return "";
+        auto first = [&](const auto& items) {
+            for (const auto& item : items) if (auto name = find(item); !name.empty()) return name;
+            return std::string();
+        };
+        if (auto block = std::dynamic_pointer_cast<BlockNode>(value)) return first(block->statements);
+        if (auto pair = std::dynamic_pointer_cast<KeyValueNode>(value)) return find(pair->value);
+        if (auto call = std::dynamic_pointer_cast<CallNode>(value)) {
+            // Обычная функция константу не получает, а @pure возвращает только своё
+            const bool own = contexts.back().functions.count(call->callee) || declaredFunctions.count(call->callee);
+            if (own || call->calleeValue || call->arguments.empty()) return "";
+            if (call->callee == "ok" || (call->callee == "copy" && sharesInside(call->inferredType))) return find(call->arguments.front());
+            return "";
+        }
+        if (!changeable(value->implicitCastTo ? value->implicitCastTo : value->inferredType)) return "";
+        if (auto id = std::dynamic_pointer_cast<IdentifierNode>(value)) {
+            auto it = contexts.back().variables.find(id->name);
+            auto variable = it != contexts.back().variables.end() ? std::dynamic_pointer_cast<VariableAssignNode>(it->second) : nullptr;
+            return variable && variable->isConst ? id->name : "";
+        }
+        if (auto access = std::dynamic_pointer_cast<AccessExpression>(value)) {
+            for (auto link = std::dynamic_pointer_cast<AccessExpression>(access->nextAccess); link;
+                 link = std::dynamic_pointer_cast<AccessExpression>(link->nextAccess))
+                if (std::dynamic_pointer_cast<CallNode>(link->expression)) return ""; // У константы это @pure метод
+            return find(access->expression);
+        }
+        if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(value)) {
+            const auto name = find(unary->operand);
+            return name.empty() ? find(unary->fallback) : name;
+        }
+        if (auto bin = std::dynamic_pointer_cast<BinaryOpNode>(value); bin && bin->op == "|>") return find(bin->tap ? bin->left : bin->pipe);
+        return "";
+    };
+    return find(expr);
+}
+
+void TypeSymbolVisitor::checkConstAlias(const std::shared_ptr<ASTNode>& expr, bool shallowCopy) {
+    const std::string name = constantBehind(expr, shallowCopy);
+    if (name.empty()) return;
+    LogError((name.starts_with("$pipe") ? "The constant pipe input" : "Constant '" + name + "'")
+        + " could be changed through this reference", expr, "make a copy: copy(x) detaches the outer object, copy the nested ones too");
+}
+
+void TypeSymbolVisitor::checkConstArguments(const std::vector<std::shared_ptr<ASTNode>>& arguments, const std::string& callee, bool keeps) {
+    if (checkLabels("@pure") && !keeps) return; // Отсюда зовут только чистое
+    for (const auto& argument : arguments)
+        if (const std::string name = constantBehind(argument); !name.empty())
+            LogError((name.starts_with("$pipe") ? "The constant pipe input" : "Constant '" + name + "'")
+                + " can only be passed to @pure functions, not " + callee, argument, "mark the function @pure or pass a copy");
 }
 
 bool TypeSymbolVisitor::borrowedReference(const std::shared_ptr<ASTNode>& expr, bool shallowCopy, bool globals) {
@@ -463,6 +547,8 @@ void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
     if (std::dynamic_pointer_cast<BlockNode>(node.expression)) {
         node.expression->accept(*this);
         validateCollectionElements(targetType, node.expression, false);
+        checkPureAlias(node.expression);
+        checkConstAlias(node.expression);
         analysis.tableValue(access, node.expression, targetType);
         node.inferredType = targetType;
         return;
@@ -470,6 +556,7 @@ void TypeSymbolVisitor::visit(ReassignMemberNode& node) {
 
     node.expression->accept(*this);
     checkPureAlias(node.expression);
+    checkConstAlias(node.expression);
     checkConversion(node.expression, targetTypeStr);
     if (targetTypeStr.starts_with("func<")) analysis.tableWrite(access, node.expression);
     else analysis.tableValue(access, node.expression, targetType);

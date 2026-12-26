@@ -1,5 +1,5 @@
-# Релиз: git tag v0.1.0 && git push origin v0.1.0
-# Тег должен совпадать с project(ms VERSION ...) в CMakeLists.txt, иначе сборка остановится.
+# Релиз: git tag v0.3.0 && git push origin v0.3.0
+# Тег должен совпадать с project(ms VERSION ...) в CMakeLists.txt, а в CHANGELOG.md должен быть раздел этой версии.
 # Запуск по кнопке (Actions -> release -> Run workflow) на ветке собирает и проверяет архив, но релиз не публикует:
 # архив остаётся в артефактах запуска. Если в кнопке выбрать тег, релиз публикуется, как при пуше тега.
 name: release
@@ -18,6 +18,13 @@ env:
   DMD_SHA256: fe4e7cd23bab67d7fb0dcea6a8e25ece2934405e716e5ff3292122944a324a95 # меняется вместе с DMD_VERSION
   LDC_VERSION: 1.40.1
   LDC_SHA256: 6f3333e6c8b5650be0af67795b000d6ea588ccfecda987986c795ec4bd175e85 # ldc2-*-windows-x64.7z, меняется вместе с LDC_VERSION
+  Z3_VERSION: 4.13.3
+  Z3_SHA256: 32c7377026733c9d7b33c21cd77a68f50ba682367207b031a6bfd80140a8722f # z3-*-x64-glibc-2.35.zip, меняется вместе с Z3_VERSION
+  Z3_WINDOWS_SHA256: 014e313f5aa414c48f36620a32eced705002fdc8c840ed8a1b51f186f0da0348 # z3-*-x64-win.zip, тоже
+  WASMTIME_VERSION: 51.0.0
+  WASMTIME_SHA256: 515694e57d8b376f536280a7343a69b976e83d1ce6fb57bdb87c658b18b356d3 # wasmtime-*-x86_64-linux-c-api, меняется вместе с WASMTIME_VERSION
+  ZIG_VERSION: 0.17.1
+  ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a # zig-x86_64-linux-*, меняется вместе с ZIG_VERSION
 
 jobs:
   linux:
@@ -37,7 +44,17 @@ jobs:
           sudo apt-get update
           # zlib/zstd/libxml2/polly: на них ссылается LLVMConfig.cmake из этих пакетов, без них find_package падает
           sudo apt-get install -y llvm-$LLVM_VERSION llvm-$LLVM_VERSION-dev libpolly-$LLVM_VERSION-dev \
-            zlib1g-dev libzstd-dev libxml2-dev libgc-dev libz3-dev g++-12
+            zlib1g-dev libzstd-dev libxml2-dev libgc-dev libcurl4-openssl-dev openssl g++-12
+
+      # Z3 из Ubuntu 22.04 (4.8.12) не доказывает часть того, что доказывает эта версия. Она же попадает в архив
+      - name: Install Z3 for MONOSAFE
+        run: |
+          z3="z3-$Z3_VERSION-x64-glibc-2.35"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/$z3.zip"
+          echo "$Z3_SHA256  $z3.zip" | sha256sum -c -
+          unzip -q "$z3.zip"
+          echo "Z3_DIR=$RUNNER_TEMP/$z3" >> "$GITHUB_ENV"
 
       - name: Install Souffle for MONOSAFE
         run: |
@@ -56,11 +73,28 @@ jobs:
           sudo apt-get install -y "./$deb"
           dmd --version | head -1
 
+      # Wasmtime нужен MonoVM: без него архив соберётся, но плагины .wasm работать не будут.
+      # Zig в архив не попадает, им ms plugin build собирает плагины в тестах
+      - name: Install Wasmtime and Zig for plugins
+        run: |
+          wasmtime="wasmtime-v$WASMTIME_VERSION-x86_64-linux-c-api"
+          zig="zig-x86_64-linux-$ZIG_VERSION"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/bytecodealliance/wasmtime/releases/download/v$WASMTIME_VERSION/$wasmtime.tar.xz"
+          curl -fsSLO "https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz"
+          echo "$WASMTIME_SHA256  $wasmtime.tar.xz" | sha256sum -c -
+          echo "$ZIG_SHA256  $zig.tar.xz" | sha256sum -c -
+          tar -xJf "$wasmtime.tar.xz"
+          tar -xJf "$zig.tar.xz"
+          echo "WASMTIME_DIR=$RUNNER_TEMP/$wasmtime" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/$zig" >> "$GITHUB_PATH"
+
       - name: Build
         # libstdc++ статически: иначе бинарник требует libstdc++ не старее, чем у gcc-12
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release -DMS_REQUIRE_SOUFFLE=ON -DMS_BUNDLE_Z3=ON \
-            -DLLVM_DIR=/usr/lib/llvm-$LLVM_VERSION/lib/cmake/llvm \
+            -DLLVM_DIR=/usr/lib/llvm-$LLVM_VERSION/lib/cmake/llvm "-DWASMTIME_DIR=$WASMTIME_DIR" \
+            "-DZ3_LIBRARY=$Z3_DIR/bin/libz3.so" "-DZ3_INCLUDE_DIR=$Z3_DIR/include" \
             "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc"
           cmake --build build -j"$(nproc)"
 
@@ -85,6 +119,7 @@ jobs:
           sha256sum "$ASSET" > "$ASSET.sha256"
           echo "Needs glibc: $(objdump -T staging/bin/ms | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
           ldd staging/bin/ms | grep 'libz3.*lib/monoscript/'
+          ldd staging/lib/monoscript/libmonovm.so | grep 'libwasmtime.*lib/monoscript/'
           staging/bin/ms --verify-strict --verbose tests/monosafe/proven.ms 2>&1 | grep 'Souffle:'
 
       # Ставим архив тем же install.sh, что и пользователи, с подставным сервером вместо GitHub,
@@ -98,11 +133,16 @@ jobs:
           # Прячем то, на что указывают зашитые при сборке пути, чтобы ms нашёл всё только в установке
           mv mono mono.hidden
           mv build/libm_std.so build/libm_std.so.hidden
-          MONOSCRIPT_BASE_URL=http://localhost:8000 MONOSCRIPT_VERSION=0.0.0 MONOSCRIPT_INSTALL="$RUNNER_TEMP/prefix" sh scripts/install.sh
+          mv build/libmonovm.so build/libmonovm.so.hidden
+          MONOSCRIPT_BASE_URL=http://localhost:8000 MONOSCRIPT_VERSION=0.0.0 MONOSCRIPT_INSTALL="$RUNNER_TEMP/prefix" sh scripts/install.sh | tee "$RUNNER_TEMP/install.log"
+          # У пользователя сломанные плагины это предупреждение, а в релизе ошибка
+          grep -q "Plugin self-test passed" "$RUNNER_TEMP/install.log"
           printf 'use\n|> mono.core.math\n\n[i32]main()\n|   echo("hello from release")\n|   return 0\n' > "$RUNNER_TEMP/hello.ms"
           "$RUNNER_TEMP/prefix/bin/ms" run "$RUNNER_TEMP/hello.ms" | grep -q "hello from release"
+          python3 -I tests/http_client.py "$RUNNER_TEMP/prefix/bin/ms"
           mv mono.hidden mono
           mv build/libm_std.so.hidden build/libm_std.so
+          mv build/libmonovm.so.hidden build/libmonovm.so
 
       - uses: actions/upload-artifact@v4
         with:
@@ -133,17 +173,24 @@ jobs:
       - name: Install toolchain
         run: |
           pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-llvm22 mingw-w64-ucrt-x86_64-gc \
-            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-z3 mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-openssl
           # LDC архивом, а не action: политика MONOPTICAL пускает только actions от GitHub
           curl -fsSL -o ldc.7z "https://github.com/ldc-developers/ldc/releases/download/v$LDC_VERSION/ldc2-$LDC_VERSION-windows-x64.7z"
           echo "$LDC_SHA256  ldc.7z" | sha256sum -c -
           "/c/Program Files/7-Zip/7z.exe" x -bd -y ldc.7z >/dev/null
+          # Z3 от авторов, а не из MSYS2: тот (4.16.0-1) неверно считает -0x80000000, и доказательствам нельзя верить
+          curl -fsSL -o z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/z3-$Z3_VERSION-x64-win.zip"
+          echo "$Z3_WINDOWS_SHA256  z3.zip" | sha256sum -c -
+          "/c/Program Files/7-Zip/7z.exe" x -bd -y z3.zip >/dev/null
 
       - name: Build
         run: |
           export PATH="$PWD/ldc2-$LDC_VERSION-windows-x64/bin:$PATH"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=/ucrt64/opt/llvm$LLVM_VERSION/lib/cmake/llvm
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=/ucrt64/opt/llvm$LLVM_VERSION/lib/cmake/llvm \
+            "-DZ3_LIBRARY=$(cygpath -m "$PWD/z3-$Z3_VERSION-x64-win/bin/libz3.dll")" \
+            "-DZ3_INCLUDE_DIR=$(cygpath -m "$PWD/z3-$Z3_VERSION-x64-win/include")"
           cmake --build build
+          cp "z3-$Z3_VERSION-x64-win/bin/libz3.dll" . # ms.exe ищет её рядом с собой
 
       - name: Check version matches tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -160,30 +207,56 @@ jobs:
           ./ms.exe --run_tests
           python -I tests/cli_paths.py ./ms.exe
           python -I tests/monosafe/check.py ./ms.exe
+          python -I tests/monosafe/probes.py ./ms.exe
+          python -I tests/http_client.py ./ms.exe
+          python -I tests/http_features.py ./ms.exe
+          python -I tests/text_data.py ./ms.exe
+          python -I tests/http_server.py ./ms.exe
 
       - name: Package
         run: |
           cmake --install build --prefix staging
           cp LICENSE staging/
           # DLL из MinGW, без которых не стартуют ms.exe и m_std.dll: обходим таблицы импорта, системные DLL пропускаем.
+          # libz3.dll и нужные ей msvcp140 и vcruntime140 берём из архива Z3, в чистой Windows их может не быть.
           # libgc-1.dll остаётся DLL нарочно: ms.exe и m_std.dll должны делить один сборщик мусора
           queue="staging/bin/ms.exe staging/lib/monoscript/m_std.dll"
           while [ -n "$queue" ]; do
             set -- $queue; file=$1; shift; queue="$*"
             for dll in $(objdump -p "$file" | sed -n 's/^\s*DLL Name: //p'); do
-              if [ -f "/ucrt64/bin/$dll" ] && [ ! -f "staging/bin/$dll" ]; then
-                cp "/ucrt64/bin/$dll" staging/bin/
-                queue="$queue staging/bin/$dll"
-              fi
+              for dir in "z3-$Z3_VERSION-x64-win/bin" /ucrt64/bin; do
+                if [ -f "$dir/$dll" ] && [ ! -f "staging/bin/$dll" ]; then
+                  cp "$dir/$dll" staging/bin/
+                  queue="$queue staging/bin/$dll"
+                fi
+              done
             done
           done
-          mkdir -p staging/lib/monoscript/Z3-LICENSE
-          pacman -Qlq mingw-w64-ucrt-x86_64-z3 | while read -r path; do
-            if [[ "$path" == */licenses/* && -f "$path" ]]; then
-              cp "$path" staging/lib/monoscript/Z3-LICENSE/
-            fi
+          ls staging/bin | grep -x libz3.dll
+          mkdir -p staging/lib/monoscript/licenses/{z3,gc}
+          cp /ucrt64/share/doc/gc/README.md staging/lib/monoscript/licenses/gc/ # отдельного файла лицензии в пакете нет
+          cp "z3-$Z3_VERSION-x64-win/LICENSE.txt" staging/lib/monoscript/licenses/z3/
+          # Лицензии пакетов, чьи файлы попали в архив: DLL из bin и libgc.a. Лицензию curl кладёт cmake --install
+          for file in staging/bin/*.dll; do
+            file="/ucrt64/bin/$(basename "$file")"
+            if [ -f "$file" ]; then pacman -Qqo "$file"; fi
+          done | sort -u | while read -r package; do
+            { pacman -Qlq "$package" | grep '/licenses/.*[^/]$' || echo "No license files in $package" >&2; } | while read -r path; do
+              mkdir -p "staging/lib/monoscript/licenses/${package#mingw-w64-ucrt-x86_64-}"
+              cp "$path" "staging/lib/monoscript/licenses/${package#mingw-w64-ucrt-x86_64-}/"
+            done
           done
           ls staging/bin
+          staging/bin/ms.exe --compile build/client.exe examples/06-network/client.ms
+          objdump -p build/client.exe staging/lib/monoscript/m_std.dll > build/http-imports.txt
+          if grep -Ei 'DLL Name: .*(curl|libcrypto|libssl|libssh|nghttp|libpsl|brotli|zstd|zlib)' build/http-imports.txt; then
+            echo "::error::HTTP added a non-system DLL dependency"
+            exit 1
+          fi
+          python -I tests/http_client.py staging/bin/ms.exe
+          python -I tests/http_features.py staging/bin/ms.exe
+          python -I tests/text_data.py staging/bin/ms.exe
+          python -I tests/http_server.py staging/bin/ms.exe
           (cd staging && "/c/Program Files/7-Zip/7z.exe" a -tzip -bd "../$ASSET" . >/dev/null)
           sha256sum "$ASSET" > "$ASSET.sha256"
 
@@ -204,6 +277,35 @@ jobs:
             "use`n|> mono.core.math`n`n[i32]main()`n|   echo(`"hello from release`")`n|   return 0`n" | Set-Content -NoNewline "$env:RUNNER_TEMP\hello.ms"
             $output = ms run "$env:RUNNER_TEMP\hello.ms"
             if ($output -notcontains "hello from release") { throw "unexpected output: $output" }
+            # Compile with the installed archives while the build tree is hidden.
+            $smoke = Join-Path $env:RUNNER_TEMP "http-smoke"
+            New-Item -ItemType Directory $smoke | Out-Null
+            Copy-Item tests/http_client.ms, tests/http_client.py, tests/http_certificate.py -Destination $smoke
+            $compiler = "$env:RUNNER_TEMP\ms\bin\ms.exe"
+            $tools = "C:\msys64\ucrt64\bin"
+            Push-Location $smoke
+            try {
+              $env:Path = "$tools;C:\Windows\System32;C:\Windows"
+              & $compiler --compile client.exe http_client.ms
+              if ($LASTEXITCODE) { throw "HTTP client compilation failed" }
+              $imports = & "$tools\objdump.exe" -p client.exe
+              if ($LASTEXITCODE) { throw "HTTP import inspection failed" }
+              $dlls = $imports | ForEach-Object { if ($_ -match 'DLL Name:\s+(\S+)') { $Matches[1] } }
+              if (!$dlls) { throw "Missing executable imports" }
+              foreach ($dll in $dlls) {
+                Write-Host "Standalone HTTP import $dll"
+                if ($dll -notmatch '^(api|ext)-ms-' -and !(Test-Path "$env:SystemRoot\System32\$dll")) {
+                  throw "Non-system HTTP dependency $dll"
+                }
+              }
+              # Only the fixture uses absolute paths to Python and OpenSSL.
+              # Neither client may find DLLs via MSYS2 or an installation on PATH.
+              $env:Path = "C:\Windows\System32;C:\Windows"
+              & "$tools\python.exe" -I http_client.py $compiler .\client.exe
+              if ($LASTEXITCODE) { throw "Installed HTTP smoke failed" }
+            } finally {
+              Pop-Location
+            }
           } finally {
             Rename-Item mono.hidden mono
             Rename-Item build.hidden build
@@ -222,6 +324,8 @@ jobs:
     needs: [linux, windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -231,7 +335,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cat > notes.md <<'EOF'
+          # Раздел этой версии из CHANGELOG.md, без него релиз не выходит
+          version="${GITHUB_REF_NAME#v}"
+          awk -v head="## ${version%%-*}" '/^## /{on = ($0 == head || index($0, head " ") == 1); next} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
+          cat >> notes.md <<'EOF'
+
           ## Install
 
           Linux x86_64:
@@ -239,8 +348,10 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
           ```
 
-          Requires the Boehm GC library (`sudo apt install libgc1`, Fedora `gc`, Arch `gc`).
+          Requires glibc 2.35 or newer (Ubuntu 22.04, Debian 12) and the Boehm GC library (`sudo apt install libgc1`, Fedora `gc`, Arch `gc`).
+          Programs that use `mono.net.http` also need libcurl and CA certificates (`sudo apt install libcurl4 ca-certificates`).
           `ms --compile` also needs `gcc` to link executables; `ms run` does not.
+          `ms plugin build` needs [Zig](https://ziglang.org/download/). `.wasm` plugins run only on Linux for now.
 
           Windows x64 (PowerShell):
           ```
@@ -255,4 +366,4 @@ jobs:
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes $prerelease
+            --title "MONOSCRIPT $version" --notes-file notes.md $prerelease

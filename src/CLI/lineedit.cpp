@@ -21,7 +21,7 @@ std::vector<std::string> modules;
 
 // Слова из грамматики MONOSCRIPT-vscode (syntaxes/ms.tmLanguage.json)
 static const std::set<std::string> KEYWORDS = {"if", "else", "while", "for", "in", "return", "break", "continue", "and", "or", "not", "is",
-    "use", "const", "final", "public", "private", "this", "defined", "struct", "attempt", "panic", "namespace"};
+    "use", "const", "final", "public", "private", "this", "defined", "struct", "attempt", "panic", "namespace", "enum", "match"};
 static const std::set<std::string> CONSTANTS = {"true", "false", "null", "none"};
 static const std::set<std::string> TYPES = {"i1", "i8", "i16", "i32", "i64", "float", "f64", "char", "string", "void", "auto", "bool",
     "array", "map", "func", "result"};

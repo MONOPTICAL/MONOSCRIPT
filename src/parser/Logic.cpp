@@ -90,6 +90,11 @@ void Parser::throwError(const std::string &errMsg)
     ErrorEngine::getInstance().fail(diagnostic);
 }
 
+void Parser::grow(const char* tooLong)
+{
+    if (++height > MAX_HEIGHT) throwError(tooLong);
+}
+
 /// @brief Проверяет, совпадает ли текущий токен с заданным типом и переходит к следующему токену, если совпадает
 /// @param Token Тип токена, с которым нужно сравнить текущий токен
 /// @param errMsg Сообщение об ошибке, если токен не совпадает с заданным типом
@@ -99,6 +104,8 @@ void Parser::consume(TokenType Token, const std::string &errMsg)
 {
     if (match(Token)) return;
 
+    if (Token == TokenType::Identifier && (check(TokenType::Keyword) || check(TokenType::Type)))
+        throwError("'" + current().value + "' is a reserved word and cannot be a name");
     throwError(errMsg);
 }
 
@@ -121,6 +128,20 @@ bool Parser::isEndOfLine() const
 /// @details Уровень отступа определяется количеством токенов типа Pipe в начале строки
 /// @param line Строка токенов, для которой нужно получить уровень отступа 
 /// @return Уровень отступа для данной строки токенов
+bool Parser::branchFollows(int indent)
+{
+    size_t next = lineIndex;
+    while (next < lines.size() && static_cast<size_t>(getIndentLevel(lines[next])) == lines[next].size()) next++;
+    if (next >= lines.size() || getIndentLevel(lines[next]) != indent) return false;
+    const auto& line = lines[next];
+    const Token& word = line[indent];
+    if (word.type != TokenType::Keyword || (word.value != "else" && word.value != "panic" && word.value != "finally")) return false;
+    if (word.value == "panic" && line.size() > static_cast<size_t>(indent) + 1 && line[indent + 1].type == TokenType::LeftParen) return false;
+    lineIndex = next;
+    tokenIndex = indent;
+    return true;
+}
+
 int Parser::getIndentLevel(const std::vector<Token>& line)
 {
     int indentLevel = 0;
@@ -158,6 +179,7 @@ Token Parser::getLastTokenInCurrentLine() const
 /// @return Полный тип токена, если он существует, иначе возвращает пустую строку
 std::shared_ptr<TypeNode> Parser::getFullType()
 {
+    Nested nested(*this);
     Token currentToken = current();
     if (currentToken.type != TokenType::Type && currentToken.type != TokenType::Identifier) {
         throwError("Expected type identifier");
@@ -169,6 +191,7 @@ std::shared_ptr<TypeNode> Parser::getFullType()
     advance();
 
     // Тип из namespace: Xyi.x
+    if (check(TokenType::Dot) && peek().type == TokenType::Identifier) typeMentions.push_back({baseName, lineIndex, tokenIndex - 1});
     while (check(TokenType::Dot) && peek().type == TokenType::Identifier) {
         advance();
         baseName += "." + current().value;
@@ -210,7 +233,7 @@ std::shared_ptr<TypeNode> Parser::getFullType()
         } while (true);
         
         // Проверяем закрывающий >
-        if (!check(TokenType::Operator) && !(current().value == "<")) {
+        if (!check(TokenType::Operator) || current().value != ">") {
             throwError("Expected > to close generic type");
         }
         advance(); // Пропускаем >
@@ -221,6 +244,8 @@ std::shared_ptr<TypeNode> Parser::getFullType()
             for (const auto& parameter : genericType->typeParameters)
                 arguments += (arguments.empty() ? "" : ",") + parameter->toString();
             auto node = std::make_shared<SimpleTypeNode>(baseName + "<" + arguments + ">");
+            node->written = true;
+            node->arguments = genericType->typeParameters;
             node->line = genericType->line; node->column = genericType->column;
             return node;
         }
@@ -228,6 +253,7 @@ std::shared_ptr<TypeNode> Parser::getFullType()
     } else {
         // Простой тип
         auto node = std::make_shared<SimpleTypeNode>(baseName);
+        node->written = true;
         node->line = lineIndex; node->column = tokenIndex;
         return node;
     }
@@ -256,6 +282,9 @@ int Parser::getPrecedence(const Token &token) const
 
 std::shared_ptr<ASTNode> Parser::parseBinary(int precedence) 
 {
+    Nested nested(*this);
+    const int outerHeight = height; // высота левого соседа, наше дерево считается с нуля
+    height = 0;
     auto left = parseUnary(); // 2
     const int startLine = left ? left->line : lineIndex, startColumn = left ? left->column : tokenIndex; // Место начала a в a + b
     while (true) {
@@ -266,6 +295,8 @@ std::shared_ptr<ASTNode> Parser::parseBinary(int precedence)
             if (indent < next.size() && next[indent].type == TokenType::PipeArrow) {
                 nextLine();
                 tokenIndex = indent;
+                if (static_cast<int>(indent) < blockIndent)
+                    throwError("This " + current().value + " continues the statement above and needs at least the same indentation");
             }
         }
         const Token op = current();
@@ -292,7 +323,9 @@ std::shared_ptr<ASTNode> Parser::parseBinary(int precedence)
             left->line = startLine;
             left->column = startColumn;
         }
+        grow();
     }
+    height = std::max(height, outerHeight);
     return left; // Возвращаем разобранное выражение
 }
 
@@ -303,6 +336,7 @@ std::shared_ptr<ASTNode> Parser::parseUnary()
         || (currentToken.type == TokenType::Keyword && currentToken.value == "bnot"))
     {
         const int line = lineIndex, column = tokenIndex;
+        Nested nested(*this);
         advance(); // Переходим к следующему токену
         auto right = parseUnary(); // Рекурсивно разбираем правую часть выражения
         // A bare 1 fits i1, but -1 needs a signed representation even without a target type.
@@ -323,6 +357,7 @@ std::shared_ptr<ASTNode> Parser::parsePostfix(std::shared_ptr<ASTNode> expressio
     while (check(TokenType::Operator) && current().value == "?") {
         const int line = lineIndex, column = tokenIndex;
         advance();
+        grow();
         if (activeContract) throwError("Cannot propagate errors from a contract");
         auto unwrap = std::make_shared<UnaryOpNode>("try", expression);
         expression = unwrap;
@@ -333,7 +368,13 @@ std::shared_ptr<ASTNode> Parser::parsePostfix(std::shared_ptr<ASTNode> expressio
             else unwrap->fallback = parseBinary(1);
             break;
         }
-        if (check(TokenType::Arrow)) expression = parseCast(expression);
+        if (check(TokenType::Dot) || check(TokenType::LeftBracket)) { // f()?.name, f()?[0]: дальше по цепочке, как у f().name
+            auto root = std::make_shared<AccessExpression>();
+            root->line = line; root->column = column;
+            root->expression = expression;
+            expression = parseAccessChain(root);
+        }
+        else if (check(TokenType::Arrow)) expression = parseCast(expression);
     }
     return expression;
 }
@@ -452,6 +493,8 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
         std::optional<double> floatValue; // Переменная для хранения значения числа с плавающей точкой
         try
         {
+            if (std::count(currentToken.value.begin(), currentToken.value.end(), '.') > 1)
+                throw std::invalid_argument(currentToken.value); // stod прочитал бы 1.2.3 как 1.2
             if(std::find(currentToken.value.begin(), currentToken.value.end(), '.') != currentToken.value.end()) // Если число с плавающей точкой
             {
                 floatValue = std::stod(currentToken.value); // Преобразуем строку в число с плавающей точкой
@@ -510,7 +553,6 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
     }
     else if (currentToken.type == TokenType::Char) // Литерал 'a': один байт
     {
-        advance();
         std::string text = currentToken.value.substr(1, currentToken.value.size() - 2);
         int code = -1;
         if (text.size() == 1 && text[0] != '\\') {
@@ -534,6 +576,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             throwError("A char is one byte, this does not fit: '" + text + "'. Use a string");
         }
 
+        advance();
         auto ASTnode = std::make_shared<NumberNode>(code, std::make_shared<SimpleTypeNode>("char"));
         ASTnode->isCharLiteral = true;
         ASTnode->line = lineIndex; ASTnode->column = tokenIndex;
@@ -542,8 +585,6 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
     }
     else if (currentToken.type == TokenType::String) // Если токен - строка
     {
-        advance(); // Переходим к следующему токену
-        
         std::string strValue = currentToken.value.substr(1, currentToken.value.length()-2); // Получаем значение строки обрезая кавычки
 
         // Обрабатываем экранированные последовательности
@@ -563,11 +604,11 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
                     case '\'': processedValue.push_back('\''); break;
                     case '"': processedValue.push_back('"'); break;
                     case '\\': processedValue.push_back('\\'); break;
-                    default: 
-                        // Неизвестная экранированная последовательность - сохраняем как есть
-                        processedValue.push_back('\\');
-                        processedValue.push_back(strValue[i + 1]);
-                        break;
+                    default: {
+                        size_t end = i + 2; // символ UTF-8 показываем целиком
+                        while (end < strValue.size() && (static_cast<unsigned char>(strValue[end]) & 0xC0) == 0x80) end++;
+                        throwError("Unknown escape in string: \\" + strValue.substr(i + 1, end - i - 1) + ". For a backslash write \\\\");
+                    }
                 }
                 ++i;
             } else {
@@ -575,6 +616,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             }
         }
         
+        advance(); // Только теперь: ошибка выше должна указать на саму строку
         auto stringNode = std::make_shared<StringNode>(processedValue); // Используем обработанное значение // Создаём узел строки обризаяя кавычки
         stringNode->line = lineIndex; stringNode->column = tokenIndex; // Устанавливаем строку и колонку для узла
         
@@ -630,6 +672,18 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             ~RestoreStage() { slot = outer; }
         } restore{pipeStage, pipeStage};
         pipeStage = nullptr;
+        const int firstLine = lineIndex, firstToken = tokenIndex;
+        // Все имена от начала лямбды до текущего места, кроме полей после точки
+        auto mentionedNames = [&] {
+            std::set<std::string> names;
+            for (int line = firstLine; line <= lineIndex && line < static_cast<int>(lines.size()); ++line) {
+                const auto& row = lines[line];
+                const size_t end = line == lineIndex ? std::min<size_t>(tokenIndex, row.size()) : row.size();
+                for (size_t i = line == firstLine ? firstToken : 0; i < end; ++i)
+                    if (row[i].type != TokenType::String && (i == 0 || row[i - 1].type != TokenType::Dot)) names.insert(row[i].value);
+            }
+            return names;
+        };
         advance(); // [
 
         std::shared_ptr<TypeNode> returnType = getFullType();
@@ -665,6 +719,8 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             auto body = std::make_shared<BlockNode>(std::vector<std::shared_ptr<ASTNode>>{statement});
             auto lambda = std::make_shared<LambdaNode>(returnType, params, body);
             lambda->library = isLibrary();
+            lambda->trusted = trusted;
+            lambda->mentioned = mentionedNames();
             lambda->line = lineIndex; lambda->column = tokenIndex; // Устанавливаем строку и колонку для узла
             return lambda; // Возвращаем узел лямбда-функции
         }
@@ -684,15 +740,19 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
                     tokenIndex = first;
                     auto lambda = std::make_shared<LambdaNode>(returnType, params, body);
                     lambda->library = isLibrary();
+                    lambda->trusted = trusted;
+                    lambda->mentioned = mentionedNames();
                     lambda->line = lineIndex; lambda->column = tokenIndex;
                     return lambda;
                 }
             }
 
             lineIndex--; // Без этого он скипает 2 линии а не одну
-            tokenIndex = getIndentLevel(lines[lineIndex]); // Перепрыгиваем через пайпы/отступы
+            tokenIndex = lines[lineIndex].size(); // Тело разобрано целиком, выражение продолжит только следующая строка
             auto lamda = std::make_shared<LambdaNode>(returnType, params, body);
             lamda->library = isLibrary();
+            lamda->trusted = trusted;
+            lamda->mentioned = mentionedNames();
             lamda->line = lineIndex; lamda->column = tokenIndex; // Устанавливаем строку и колонку для узла
             return lamda; // Возвращаем узел лямбда-функции
         }
@@ -792,6 +852,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             numberNode->isBoolLiteral = true;
 
             numberNode->line = lineIndex; numberNode->column = tokenIndex; // Устанавливаем строку и колонку для узла
+            if (check(TokenType::Arrow)) return parseCast(numberNode); // true->i32
             return numberNode; // Создаём узел булевого значения
         }
         else if (currentToken.value == "null") // Если токен - null
@@ -814,6 +875,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             auto call = std::make_shared<CallNode>();
             call->line = lineIndex; call->column = tokenIndex; // Устанавливаем строку и колонку для узла
             call->callee = "defined";
+            Nested nested(*this);
             call->arguments.push_back(parseUnary());
             return call;
         }
@@ -848,6 +910,7 @@ void Parser::parseDotNotation(std::shared_ptr<AccessExpression> next)
     else
     {
         next->expression = std::make_shared<IdentifierNode>(current().value); // Изначально выражение - это идентификатор
+        next->expression->line = lineIndex; next->expression->column = tokenIndex; // ns.x сворачивается в этот узел, ошибка укажет сюда
         if(!check(TokenType::LeftBracket)) advance();
     }
 
@@ -908,6 +971,7 @@ std::shared_ptr<ASTNode> Parser::parseAccessChain(std::shared_ptr<AccessExpressi
     while (check(TokenType::Dot) || check(TokenType::LeftBracket) || 
            (check(TokenType::LeftParen) && currentNode->baseName.size() > 0))
     {
+        grow();
         auto next = std::make_shared<AccessExpression>();
         next->line = lineIndex; next->column = tokenIndex; // Устанавливаем строку и колонку для узла
         
@@ -943,6 +1007,7 @@ std::shared_ptr<ASTNode> Parser::parseAccessChain(std::shared_ptr<AccessExpressi
 
     // table["k"](3): звено [] дало значение func, скобки после него вызывают это значение
     if (check(TokenType::LeftParen)) {
+        Nested nested(*this); // f[0](1)[0](1)...: продолжение цепочки разбирает рекурсивный вызов
         auto call = std::make_shared<CallNode>();
         call->line = lineIndex; call->column = tokenIndex;
         advance();

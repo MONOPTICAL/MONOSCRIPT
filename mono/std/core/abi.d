@@ -69,7 +69,7 @@ private __gshared void*[SMALL_LISTS] smallAtomic; // без ссылок, пам
 
 // Перед каждой сборкой списки сбрасываем: блок без ссылок в нашем списке сборщик не видит
 // и мог бы отдать второй раз. Брошенные блоки он просто соберёт
-private extern(C) void dropSmallLists() nothrow @nogc
+private extern(C) void ms_drop_small_lists() nothrow @nogc
 {
     smallNormal[] = null;
     smallAtomic[] = null;
@@ -77,7 +77,7 @@ private extern(C) void dropSmallLists() nothrow @nogc
 
 void installSmallAllocator() nothrow @nogc
 {
-    GC_set_start_callback(&dropSmallLists);
+    GC_set_start_callback(&ms_drop_small_lists);
 }
 
 // Меняется только в единственном потоке до создания второго: pthread_create сам даёт новому потоку увидеть true
@@ -88,7 +88,7 @@ extern(C) void ms_enter_threaded() nothrow @nogc
 {
     if (threaded) return;
     threaded = true;
-    dropSmallLists();
+    ms_drop_small_lists();
 }
 
 extern(C) void* ms_alloc(size_t size) nothrow @nogc

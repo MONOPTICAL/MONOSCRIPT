@@ -1,13 +1,16 @@
 use mono.net.socket
 
+// One received datagram and its sender
 [struct]UdpPacket
 |   array<u8> data = []
 |   // Sender; sockets.format(packet.peer) gives "ip:port"
 |   NetAddress peer = NetAddress()
 
+// A UDP socket, from udp.bind
 [struct]UdpSocket
 |   NetSocket socket = NetSocket()
 |
+|   // The port of this socket. Useful after udp.bind with port 0
 |   [result<i32>]localPort()
 |   |   return self.socket.localPort()
 |
@@ -15,57 +18,35 @@ use mono.net.socket
 |   [result<void>]setTimeout(i32: milliseconds)
 |   |   return self.socket.setTimeout(milliseconds)
 |
+|   // Closes the socket for all its copies
 |   [result<void>]close()
 |   |   return self.socket.close()
 |
+|   // Sends one datagram, at most 65507 bytes. Success does not mean that it was delivered
 |   [result<void>]sendTo(NetAddress: peer, array<u8>: buffer)
-|   |   if self.socket.fd == -1: return err("socket closed")
-|   |   if len(buffer) > 65507: return err("datagram too large")
-|   |   NetAddress target = peer
-|   |   while true
-|   |   |   unsafe
-|   |   |   |   comptime if target.os == "linux"
-|   |   |   |   |   isize n = netos.sendto(self.socket.fd, data(buffer), len(buffer)->usize, 0, addr(target), 16)
-|   |   |   |   comptime if target.os == "windows"
-|   |   |   |   |   i32 n = netos.sendto(self.socket.fd, data(buffer), len(buffer), 0, addr(target), 16)
-|   |   |   |   if n >= 0
-|   |   |   |   |   if n != len(buffer): return err("incomplete datagram")
-|   |   |   |   |   return ok()
-|   |   |   i32 code = sockets.lastError()
-|   |   |   if !sockets.interrupted(code): return err(code, sockets.message(code, "sendto failed"))
-|   |   return err("unreachable")
+|   |   if !self.socket.isOpen(): return err(sockets.closedCode(), "socket closed")
+|   |   if len(buffer) > 65507: return err(sockets.invalidCode(), "datagram too large")
+|   |   return self.socket.sendTo(peer, buffer)
 |
 |   // Resolves host on every call; for many packets resolve once with sockets.resolve and send to the address
 |   [result<void>]sendTo(string: host, i32: port, array<u8>: buffer)
-|   |   if self.socket.fd == -1: return err("socket closed")
-|   |   NetAddress peer = sockets.resolve(host, port, 2)?
-|   |   return self.sendTo(peer, buffer)
+|   |   if !self.socket.isOpen(): return err(sockets.closedCode(), "socket closed")
+|   |   // IPv4 first: a lost datagram does not tell that nobody listens on the other address
+|   |   return self.sendTo(sockets.resolve(host, port, 2)?, buffer)
 |
+|   // Waits for the next datagram
 |   [result<UdpPacket>]receive()
-|   |   if self.socket.fd == -1: return err("socket closed")
 |   |   UdpPacket packet = UdpPacket()
-|   |   NetAddress peer = NetAddress()
 |   |   array<u8> buffer = make<u8>(65535)
-|   |   while true
-|   |   |   unsafe
-|   |   |   |   comptime if target.os == "linux"
-|   |   |   |   |   u32 size = 16
-|   |   |   |   |   isize n = netos.recvfrom(self.socket.fd, data(buffer), 65535, 0, addr(peer), addr(size))
-|   |   |   |   comptime if target.os == "windows"
-|   |   |   |   |   i32 size = 16
-|   |   |   |   |   i32 n = netos.recvfrom(self.socket.fd, data(buffer), 65535, 0, addr(peer), addr(size))
-|   |   |   |   if n >= 0
-|   |   |   |   |   resize(buffer, n->i32)
-|   |   |   |   |   packet.data = buffer
-|   |   |   |   |   packet.peer = peer
-|   |   |   |   |   return ok(packet)
-|   |   |   i32 code = sockets.lastError()
-|   |   |   if !sockets.interrupted(code): return err(code, sockets.message(code, "recvfrom failed"))
-|   |   return err("unreachable")
+|   |   i32 received = self.socket.receiveFrom(buffer, packet.peer)?
+|   |   if received >= 0 and received <= len(buffer): resize(buffer, received)
+|   |   packet.data = buffer
+|   |   return ok(packet)
 
+// UDP datagrams. The code of an error goes to sockets.reason
 [namespace]udp
-|   // host "" binds all interfaces, port 0 picks a free port
+|   // host "" binds all IPv4 interfaces, "::" all IPv4 and IPv6 ones, port 0 picks a free port
 |   [result<UdpSocket>]bind(string: host, i32: port)
 |   |   UdpSocket bound = UdpSocket()
-|   |   bound.socket.open(host, port, 2, true)?
+|   |   bound.socket.bind(host, port, 2)?
 |   |   return ok(bound)
