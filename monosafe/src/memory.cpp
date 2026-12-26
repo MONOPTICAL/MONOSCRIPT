@@ -163,6 +163,11 @@ std::optional<Shape> Memory::shape(const Node& n, const Env& env, const Eval& ev
         return Shape{++serial,width,length,cap,false,false,type};
     }
     auto call = callOf(n);
+    if (call && call->callee=="copy" && call->arguments.size()==1 && !custom("copy")) { // Новый массив той же длины
+        auto source = shape(call->arguments[0],env,eval);
+        if (source && !source->string) return Shape{++serial,width,source->length,{},false,false,type};
+        return {};
+    }
     if (call && call->makeElementType && !call->arguments.empty()) {
         auto len = eval(call->arguments.front());
         auto cap = eval(call->arguments.back());
@@ -265,6 +270,10 @@ std::optional<Pointer> Memory::allocation(const CallNode& call, const Eval& eval
     return Pointer{id,1,zero(),*n,ctx.bool_const(("$malloc"+std::to_string(id)).c_str()),true,false,false,false};
 }
 
+Pointer Memory::lent(unsigned width, unsigned bytes) {
+    return Pointer{++serial,width,zero(),ctx.bv_val(bytes,64),ctx.bool_val(true),false,false,false,true}; // readOnly значило бы строку с нулём в конце
+}
+
 // То же, что pointer, плюс адреса, которые точно живы прямо в этом вызове: addr(переменная) и errno.
 // В переменную такой указатель не запоминаем: она может пережить то, на что он смотрит
 std::optional<Pointer> Memory::borrowed(const Node& n, const Env& env, const Eval& eval) {
@@ -310,12 +319,13 @@ static const std::map<std::string,size_t> plain = { // Указателей не
 // на числа и структуры C, поэтому длину массива MONOSCRIPT они поменять не могут
 bool Memory::modeled(const std::string& name) {
     static const std::set<std::string> known{"malloc","free","memcpy","memmove","memcmp","strstr","WSAStartup","getaddrinfo","freeaddrinfo",
+                                             "strlen","gmtime_r","qsort",
                                              "addr","data","load","store","ptrNull","ptrAdd"};
     return known.contains(name) || signatures.contains(name) || plain.contains(name);
 }
 
 bool Memory::writes(const std::string& name) {
-    static const std::set<std::string> silent{"malloc","free","memcmp","strstr","freeaddrinfo","addr","data","load","ptrNull","ptrAdd"};
+    static const std::set<std::string> silent{"malloc","free","memcmp","strstr","strlen","freeaddrinfo","addr","data","load","ptrNull","ptrAdd"};
     if (silent.contains(name) || plain.contains(name)) return false;
     auto it = signatures.find(name);
     return it==signatures.end() || std::any_of(it->second.ranges.begin(),it->second.ranges.end(),[](auto& range){ return range.write; });
@@ -325,6 +335,7 @@ bool Memory::writes(const std::string& name) {
 bool Memory::borrows(const CallNode& c, size_t argument) const {
     if (c.ffiBuiltin=="load" || c.ffiBuiltin=="store" || c.ffiBuiltin=="ptrNull") return argument==0;
     auto it = external.find(c.callee);
+    if (it != external.end() && it->second=="gmtime_r") return argument==0; // Второй адрес она возвращает
     return it != external.end() && (signatures.contains(it->second) || it->second=="memcmp" || it->second=="WSAStartup" ||
                                      it->second=="getaddrinfo");
 }
@@ -406,6 +417,28 @@ bool Memory::nativeOp(const CallNode& c, const std::string& name, Env& env, cons
             }
         }
         check(name+" bounds and lifetime",valid,true);
+        return true;
+    }
+    if (name=="strlen" && a.size()==1) { // У string в конце всегда есть ноль, про другую память этого не знаем
+        Value valid;
+        if (typeOf(a[0])=="string") valid = ctx.bool_val(true);
+        else if (dst && dst->readOnly) valid = dst->present && !dst->freed && dst->offset>=0 && z3::ule(dst->offset,dst->bytes);
+        check("strlen pointer bounds and lifetime",valid,true);
+        return true;
+    }
+    if (name=="gmtime_r" && a.size()==2) { // time_t и struct tm в 64-битных glibc, musl и macOS
+        auto seconds = borrowed(a[0],env,eval), out = borrowed(a[1],env,eval);
+        Value valid;
+        if (seconds && out) valid = fits(*seconds,ctx.bv_val(8,64),false) && fits(*out,ctx.bv_val(56,64),true);
+        check("gmtime_r buffer bounds and lifetime",valid,true);
+        return true;
+    }
+    if (name=="qsort" && a.size()==4 && sorts.contains(&c)) {
+        auto count = eval(a[1]);
+        Value valid;
+        if (dst && count && count->get_sort().bv_size()==64) // Делим, а не умножаем: произведение может переполниться
+            valid = fits(*dst,ctx.bv_val(0,64),true) && z3::ule(*count,z3::udiv(dst->bytes - dst->offset,ctx.bv_val(sorts.at(&c),64)));
+        check("qsort bounds and lifetime",valid,true);
         return true;
     }
     if (name=="strstr" && a.size()==2) {

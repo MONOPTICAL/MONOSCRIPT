@@ -1,7 +1,8 @@
 // JSON: дерево json.Value, json.parse и json.stringify
 
+// JSON: json.parse gives a tree of json.Value, json.stringify and json.pretty write it. Lines and Writer work in parts
 [namespace]json
-|   // Вид значения: снаружи json.Kind.Int, внутри namespace просто Kind.Int
+|   // The kind of a value: json.Kind.Int outside this namespace
 |   [enum]Kind
 |   |   Null
 |   |   Bool
@@ -11,9 +12,9 @@
 |   |   Array
 |   |   Object
 |
-|   // Одно значение JSON. Целое без точки и экспоненты, которое влезает в i64, хранится в integer (Int),
-|   // остальные числа в number (Float). Объект хранит ключи в keys, а значения в items под тем же индексом,
-|   // порядок полей сохраняется
+|   // One JSON value. A whole number without a point and an exponent that fits in i64 is in integer (Int),
+|   // other numbers are in number (Float). An object has its keys in keys and the values in items under the same index,
+|   // the order of the fields is kept
 |   [struct]Value
 |   |   Kind kind = Kind.Null
 |   |   i1 boolean = false
@@ -23,6 +24,7 @@
 |   |   array<Value> items = []
 |   |   array<string> keys = []
 |   |
+|   |   // The kind as a word for messages: "null", "bool", "integer", "number", "string", "array" or "object"
 |   |   [string]typeName() @pure
 |   |   |   if self.kind == Kind.Null: return "null"
 |   |   |   if self.kind == Kind.Bool: return "bool"
@@ -32,21 +34,23 @@
 |   |   |   if self.kind == Kind.Array: return "array"
 |   |   |   return "object"
 |   |
+|   |   // Whether this is null
 |   |   [i1]isNull() @pure
 |   |   |   return self.kind == Kind.Null
 |   |
-|   |   // Число элементов массива или полей объекта, у остальных значений 0
+|   |   // The number of elements of an array or fields of an object, 0 for other values
 |   |   [i32]len() @pure
 |   |   |   if self.kind == Kind.Array or self.kind == Kind.Object: return len(self.items)
 |   |   |   return 0
 |   |
-|   |   // Индекс поля объекта или -1. Поиск линейный: объекты в JSON обычно маленькие
+|   |   // The index of a field of an object, or -1. The search goes through all keys
 |   |   [i32]keyIndex(string: key) @pure
 |   |   |   ensures result >= -1 and result < len(self.keys)
 |   |   |   for i in range(len(self.keys))
 |   |   |   |   if self.keys[i] == key: return i
 |   |   |   return -1
 |   |
+|   |   // Whether this is an object with such a key
 |   |   [i1]hasKey(string: key) @pure
 |   |   |   return self.kind == Kind.Object and self.keyIndex(key) >= 0
 |   |
@@ -56,7 +60,7 @@
 |   |   |   ensures len(self.items) == len(self.keys) and len(self.keys) == old(len(self.keys))
 |   |   |   if len(self.items) != len(self.keys): resize(self.items, len(self.keys))
 |   |
-|   |   // Поле объекта: ошибка 1 - это не объект, 2 - ключа нет, 3 - у ключа нет значения (items меняли руками)
+|   |   // A field of an object. Error code 1: not an object, 2: no such key, 3: the key has no value because items was changed by hand
 |   |   [result<Value>]get(string: key)
 |   |   |   if self.kind != Kind.Object: return err(1, "json: expected object, got " + self.typeName())
 |   |   |   i32 i = self.keyIndex(key)
@@ -64,21 +68,23 @@
 |   |   |   if i >= len(self.items): return err(3, "json: key '" + key + "' has no value")
 |   |   |   return ok(self.items[i])
 |   |
-|   |   // Элемент массива: ошибка 1 - это не массив, 2 - индекс вне массива
+|   |   // An element of an array. Error code 1: not an array, 2: the index is outside the array
 |   |   [result<Value>]at(i32: index)
 |   |   |   if self.kind != Kind.Array: return err(1, "json: expected array, got " + self.typeName())
 |   |   |   if index < 0 or index >= len(self.items): return err(2, "json: index " + index + " out of range (len " + len(self.items) + ")")
 |   |   |   return ok(self.items[index])
 |   |
+|   |   // The text of a string. Another kind is an error
 |   |   [result<string>]asString()
 |   |   |   if self.kind != Kind.String: return err(1, "json: expected string, got " + self.typeName())
 |   |   |   return ok(self.text)
 |   |
+|   |   // The value of true or false. Another kind is an error
 |   |   [result<i1>]asBool()
 |   |   |   if self.kind != Kind.Bool: return err(1, "json: expected bool, got " + self.typeName())
 |   |   |   return ok(self.boolean)
 |   |
-|   |   // Целое; дробное число без дробной части (3.0, 1e3) тоже подходит, если влезает в i64
+|   |   // A whole number. 3.0 and 1e3 fit too if they are within i64. Another kind is an error
 |   |   [result<i64>]asInt()
 |   |   |   if self.kind == Kind.Int: return ok(self.integer)
 |   |   |   if self.kind == Kind.Float
@@ -88,13 +94,13 @@
 |   |   |   |   return err(1, "json: expected integer, got " + cstr(x))
 |   |   |   return err(1, "json: expected integer, got " + self.typeName())
 |   |
-|   |   // Любое число; большое целое теряет точность после 2^53
+|   |   // Any number. A large integer loses precision above 2^53. Another kind is an error
 |   |   [result<f64>]asFloat()
 |   |   |   if self.kind == Kind.Float: return ok(self.number)
 |   |   |   if self.kind == Kind.Int: return ok(self.integer->f64)
 |   |   |   return err(1, "json: expected number, got " + self.typeName())
 |   |
-|   |   // Поле объекта: заменяет значение существующего ключа или добавляет новый в конец. У не-объекта паника
+|   |   // Sets a field of an object: replaces the value of the key or adds the key at the end. Anything but an object panics
 |   |   [void]put(string: key, Value: value)
 |   |   |   ensures len(self.keys) <= old(len(self.keys)) + 1
 |   |   |   if self.kind != Kind.Object
@@ -108,7 +114,7 @@
 |   |   |   |   push(self.keys, key)
 |   |   |   |   push(self.items, value)
 |   |
-|   |   // Элемент в конец массива. У не-массива паника
+|   |   // Adds an element to the end of an array. Anything but an array panics
 |   |   [void]add(Value: value)
 |   |   |   ensures len(self.items) == old(len(self.items)) + 1
 |   |   |   if self.kind != Kind.Array
@@ -116,7 +122,7 @@
 |   |   |   if len(self.items) >= 2147483647: panic("json: array is too large")
 |   |   |   push(self.items, value)
 |   |
-|   |   // Удаление поля; отсутствующий ключ ничего не меняет. У не-объекта паника
+|   |   // Removes a field of an object. An absent key changes nothing. Anything but an object panics
 |   |   [void]removeKey(string: key)
 |   |   |   ensures len(self.keys) <= old(len(self.keys))
 |   |   |   if self.kind != Kind.Object
@@ -130,46 +136,53 @@
 |   |   |   pop(self.keys)
 |   |   |   pop(self.items)
 |
-|   // Состояние разбора: текст, позиция в байтах и предел вложенности
+|   // The state of parsing: the text, the position in bytes and the nesting limit. For json.parse itself
 |   [struct]Reader
 |   |   string source = ""
 |   |   i64 firstLine = 1
 |   |   i32 pos = 0
 |   |   i32 maxDepth = 512
 |
+|   // A new null
 |   [Value]nullValue()
 |   |   return Value()
 |
+|   // A new true or false
 |   [Value]boolValue(i1: x)
 |   |   Value v = Value()
 |   |   v.kind = Kind.Bool
 |   |   v.boolean = x
 |   |   return v
 |
+|   // A new whole number
 |   [Value]intValue(i64: x)
 |   |   Value v = Value()
 |   |   v.kind = Kind.Int
 |   |   v.integer = x
 |   |   return v
 |
+|   // A new number with a fraction. nan and infinity are written as null
 |   [Value]floatValue(f64: x)
 |   |   Value v = Value()
 |   |   v.kind = Kind.Float
 |   |   v.number = x
 |   |   return v
 |
+|   // A new string
 |   [Value]stringValue(string: x)
 |   |   Value v = Value()
 |   |   v.kind = Kind.String
 |   |   v.text = x
 |   |   return v
 |
+|   // A new empty array, fill it with add
 |   [Value]arrayValue()
 |   |   ensures result.kind == Kind.Array and len(result.items) == 0
 |   |   Value v = Value()
 |   |   v.kind = Kind.Array
 |   |   return v
 |
+|   // A new empty object, fill it with put
 |   [Value]objectValue()
 |   |   ensures result.kind == Kind.Object and len(result.keys) == 0
 |   |   Value v = Value()
@@ -178,11 +191,12 @@
 |
 |   // ---------- Разбор ----------
 |
-|   // Разбор всего текста в одно значение. Ошибки: 1 - синтаксис, 2 - вложенность глубже 512,
-|   // 3 - число вне диапазона f64. Сообщение начинается с "json: line L, column C:", колонка в байтах
+|   // Parses the whole text as one value. Error code 1: syntax, 2: nesting deeper than 512,
+|   // 3: a number outside f64. The message starts with "json: line L, column C:", the column counts bytes
 |   [result<Value>]parse(string: source)
 |   |   return parseWith(source, 512)
 |
+|   // parse with another nesting limit
 |   [result<Value>]parseWith(string: source, i32: maxDepth)
 |   |   return parseAt(source, maxDepth, 1)
 |
@@ -452,11 +466,11 @@
 |
 |   // ---------- Запись ----------
 |
-|   // Компактный JSON без пробелов. Значение объекта, для которого нет ключа, пропускается. nan и бесконечность пишутся как null, как в JavaScript
+|   // Compact JSON without spaces. nan and infinity are written as null, as in JavaScript
 |   [string]stringify(Value: value)
 |   |   return write(value, "", "")
 |
-|   // JSON с переносами строк и отступом indent пробелов
+|   // JSON with line breaks and indent spaces for each level
 |   [string]pretty(Value: value, i32: indent)
 |   |   string unit = ""
 |   |   for i in range(indent)
@@ -495,7 +509,7 @@
 |   |   if len(unit) == 0: return open + joinRange(parts, ",", 0, len(parts)) + close
 |   |   return open + "\n" + inner + joinRange(parts, ",\n" + inner, 0, len(parts)) + "\n" + current + close
 |
-|   // Строка в кавычках с экранированием кавычки, обратной черты и управляющих символов
+|   // A JSON string literal: quotes around the text, with the quote, the backslash and control characters escaped
 |   [string]quote(string: s)
 |   |   array<string> parts = ["\""]
 |   |   i32 start = 0
@@ -531,11 +545,11 @@
 |
 |   // ---------- JSON Lines: по одному значению на строке ----------
 |
-|   // Значение одной строкой с \n на конце: готовая запись, чтобы дописать её в файл, сокет или ответ
+|   // A value on one line with a line break after it: a ready record of JSON Lines for a file, a socket or an answer
 |   [string]line(Value: value)
 |   |   return stringify(value) + "\n"
 |
-|   // Весь текст сразу. Первая же ошибка останавливает разбор
+|   // All records of a JSON Lines text at once. The first error stops parsing
 |   [result<array<Value>>]parseLines(string: text)
 |   |   Lines all = Lines()
 |   |   all.maxRecord = 2147483647
@@ -546,9 +560,9 @@
 |   |   |   appendValue(values, all.value)
 |   |   return ok(values)
 |
-|   // Записи из текста, который приходит кусками, разрезанными где угодно:
-|   // write(кусок), потом while lines.next()?: lines.value. После последнего куска finish() и тот же цикл.
-|   // Коды ошибок: 1-3 как у parse, 4: строка длиннее maxRecord. Плохая строка пропущена, и next можно звать дальше
+|   // Records of JSON Lines from text that comes in parts, cut anywhere:
+|   // lines.write(part), then while lines.next()?: use lines.value. After the last part lines.finish() and the same loop again.
+|   // Error codes: 1-3 as in parse, 4 is a line longer than maxRecord. A bad line is skipped, and next can be called again
 |   [struct]Lines
 |   |   i32 maxRecord = 1048576   // байт в одной строке
 |   |   i32 maxDepth = 512
@@ -560,17 +574,17 @@
 |   |   i1 skipping = false @private
 |   |   array<char> pending = [] @private // начало строки, конец которой ещё не пришёл
 |   |
-|   |   // Готовые записи забирай через next до следующего write, чтобы они не копились в памяти
+|   |   // Adds the next part of the text. Take the ready records with next before the next write, so that they do not pile up
 |   |   [void]write(string: part)
 |   |   |   if self.at >= 0 and self.at < len(self.input): self.input = substr(self.input, self.at, len(self.input) - self.at) + part
 |   |   |   else: self.input = part
 |   |   |   self.at = 0
 |   |
-|   |   // Текста больше не будет: последняя строка может быть без переноса
+|   |   // No more text: the last line may have no line break
 |   |   [void]finish()
 |   |   |   self.ended = true
 |   |
-|   |   // true: в value следующая запись. false: нужен ещё текст, а после finish записи кончились
+|   |   // true: value holds the next record. false: more text is needed, or after finish there are no more records
 |   |   [result<i1>]next()
 |   |   |   while self.at >= 0 and self.at < len(self.input)
 |   |   |   |   char c = self.input[self.at]
@@ -603,8 +617,8 @@
 |
 |   // ---------- Запись по частям ----------
 |
-|   // Пишет один документ, не собирая его дерево в памяти: beginArray(), value(...) сколько угодно раз, end().
-|   // take() отдаёт готовый кусок текста, его можно сразу отправить. Неверный порядок вызовов это паника
+|   // Writes one document without keeping its tree in memory: beginArray(), any number of value(...), end().
+|   // take() gives the ready part of the text, which can be sent at once. A wrong order of calls panics
 |   [struct]Writer
 |   |   i32 maxDepth = 512
 |   |   array<string> out = [] @private
@@ -613,17 +627,19 @@
 |   |   i1 named = false @private        // ключ записан и ждёт значение
 |   |   i1 started = false @private
 |   |
+|   |   // Opens an object. Then call key and a value for each field, and end
 |   |   [void]beginObject()
 |   |   |   if len(self.objects) >= self.maxDepth: panic("json.Writer: nesting is deeper than " + self.maxDepth)
 |   |   |   if !self.fits(): panic("json.Writer: a value does not fit here: the document is complete or a key is missing")
 |   |   |   self.open(true)
 |   |
+|   |   // Opens an array. Then write its values, and end
 |   |   [void]beginArray()
 |   |   |   if len(self.objects) >= self.maxDepth: panic("json.Writer: nesting is deeper than " + self.maxDepth)
 |   |   |   if !self.fits(): panic("json.Writer: a value does not fit here: the document is complete or a key is missing")
 |   |   |   self.open(false)
 |   |
-|   |   // Закрывает последний открытый массив или объект
+|   |   // Closes the last open array or object
 |   |   [void]end()
 |   |   |   if len(self.objects) == 0: panic("json.Writer: nothing to end")
 |   |   |   if self.named: panic("json.Writer: the key has no value")
@@ -631,26 +647,27 @@
 |   |   |   else: self.text("]")
 |   |   |   self.filled = true
 |   |
-|   |   // Ключ следующего значения. Повторы ключей не проверяются
+|   |   // The key of the next value. Repeated keys are not checked
 |   |   [void]key(string: name)
 |   |   |   if !self.inObject() or self.named: panic("json.Writer: a key does not fit here")
 |   |   |   if self.filled: self.text(",")
 |   |   |   self.text(json.quote(name) + ":")
 |   |   |   self.named = true
 |   |
+|   |   // Writes a whole value: an element, the value of a key or the document itself
 |   |   [void]value(Value: item)
 |   |   |   if !self.fits(): panic("json.Writer: a value does not fit here: the document is complete or a key is missing")
 |   |   |   self.before()
 |   |   |   self.text(json.stringify(item))
 |   |   |   self.filled = true
 |   |
-|   |   // Текст, записанный после прошлого take
+|   |   // The text written since the last take
 |   |   [string]take()
 |   |   |   string text = json.joinRange(self.out, "", 0, len(self.out))
 |   |   |   self.out = []
 |   |   |   return text
 |   |
-|   |   // Документ закончен: все скобки закрыты
+|   |   // Whether the document is complete: every bracket is closed
 |   |   [i1]isDone() @pure
 |   |   |   return self.started and len(self.objects) == 0
 |   |

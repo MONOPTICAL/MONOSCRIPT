@@ -22,13 +22,21 @@ help_text = subprocess.check_output([ms, "--help"], text=True)
 assert "--verify-strict" in help_text and "MONOSAFE" in help_text
 for name, count in {
     "proven": 4, "casts": 2, "logic": 4, "divide": 5, "panic": 0, "unknown": 1,
-    "callback": 1, "filter": 4,
+    "callback": 1, "filter": 6,
     "method_valid": 3, "array": 2, "memory": 3, "array_ops": 9, "capacity": 5, "compare": 1,
     "heap": 2, "skip": 1, "while_empty": 0, "adjacent": 4, "substring": 5, "modular": 2, "socket": 12, "method_nested": 2, "leaked_address": 4, "invariants": 10, "tasks": 3, "asserts": 10, "range_append": 10, "partial_condition": 39, "fields": 34, "array_types": 7,
 }.items():
     check(name, f"{count} proven, 0 possible violations, 0 unknown", "--verify-strict")
 
 check(here.parent.parent / "examples/06-network/client.ms", "60 proven, 0 possible violations, 0 unknown", "--verify-strict")
+check(here / "arrays.ms", " proven, 0 possible violations, 0 unknown", "--verify-strict")
+# Быстрая сортировка std и модуль с тестом на нарушенный requires
+for path in ("examples/01-words/main.ms", "examples/09-modules-tests/money.ms"):
+    check(here.parent.parent / path, " proven, 0 possible violations, 0 unknown", "--verify-strict")
+# strlen, gmtime_r и qsort вместе с функцией сравнения, которую он зовёт
+check(here.parent.parent / "examples/07-ffi/main.ms", "7 proven, 0 possible violations, 0 unknown", "--verify-strict")
+# Обход array<string>, пока std дописывает байты в свой array<u8>
+check(here.parent.parent / "examples/06-network/main.ms", "54 proven, 0 possible violations, 0 unknown", "--verify-strict")
 check(here.parent / "http_client.ms", "108 proven, 0 possible violations, 0 unknown", "--verify-strict")
 for target in ("linux", "windows"):
     check("http_server", "112 proven, 0 possible violations, 0 unknown", "--verify-strict", "--target", target)

@@ -1,21 +1,26 @@
+// Builds a long string from parts without copying the whole text each time, unlike += in a loop
 [struct]StringBuilder
 |   array<char> buffer = []
 |
+|   // An empty builder
 |   [void]init()
 |   |   return
 |
+|   // An empty builder with room for initialCapacity bytes
 |   [void]init(i32: initialCapacity)
 |   |   reserve(self.buffer, initialCapacity)
 |
+|   // A builder that starts with text
 |   [void]init(string: text)
 |   |   ensures len(self.buffer) == len(text)
 |   |   resize(self.buffer, 0)
 |   |   self.append(text)
 |
-|   // Строка не длиннее 2147483647 байт: влезет ли ещё n. Когда длина заранее не известна, спроси до append
+|   // Whether n more bytes fit: a string is at most 2147483647 bytes long. Ask before append if the length is not known in advance
 |   [i1]fits(i32: n) @pure
 |   |   return n >= 0 and n <= 2147483647 - len(self.buffer)
 |
+|   // Adds text to the end. Panics if the string becomes too long
 |   [void]append(string: text)
 |   |   ensures len(self.buffer) == old(len(self.buffer)) + len(text)
 |   |   if len(text) > 2147483647 - len(self.buffer): panic("StringBuilder: string too long")
@@ -24,10 +29,12 @@
 |   |   resize(self.buffer, start + len(text))
 |   |   copyInto(self.buffer, start, text)
 |
+|   // Adds one character to the end
 |   [void]append(char: c)
 |   |   ensures len(self.buffer) == old(len(self.buffer)) + 1
 |   |   push(self.buffer, c)
 |
+|   // Adds an array of characters to the end. Panics if the string becomes too long
 |   [void]append(array<char>: chars)
 |   |   ensures len(self.buffer) == old(len(self.buffer)) + old(len(chars))
 |   |   if len(chars) > 2147483647 - len(self.buffer): panic("StringBuilder: string too long")
@@ -37,39 +44,48 @@
 |   |   // Сохраняем исходную длину и при добавлении собственного буфера.
 |   |   if count <= len(chars): copyInto(self.buffer, start, chars, 0, count)
 |
+|   // Adds one character to the end, the same as append
 |   [void]appendChar(char: c)
 |   |   ensures len(self.buffer) == old(len(self.buffer)) + 1
 |   |   push(self.buffer, c)
 |
+|   // Adds a line break
 |   [void]appendLine()
 |   |   ensures len(self.buffer) == old(len(self.buffer)) + 1
 |   |   push(self.buffer, '\n')
 |
+|   // Adds text and a line break after it. Panics if the string becomes too long
 |   [void]appendLine(string: text)
 |   |   ensures len(self.buffer) == old(len(self.buffer)) + len(text) + 1
 |   |   if len(text) >= 2147483647 - len(self.buffer): panic("StringBuilder: string too long")
 |   |   self.append(text)
 |   |   self.appendLine()
 |
+|   // Makes room for n bytes in advance
 |   [void]reserve(i32: n)
 |   |   reserve(self.buffer, n)
 |
+|   // The number of bytes added so far
 |   [i32]length() @pure
 |   |   return len(self.buffer)
 |
+|   // How many bytes fit without a new allocation
 |   [i32]capacity() @pure
 |   |   return capacity(self.buffer)
 |
+|   // Removes the text, the allocated memory stays for the next one
 |   [void]clear()
 |   |   ensures len(self.buffer) == 0
 |   |   resize(self.buffer, 0)
 |
-|   // cstr копирует байты. Готовая строка не зависит от дальнейших изменений буфера.
+|   // The text as a string. It is a copy: later changes of the builder do not affect it
 |   [string]build() @pure
 |   |   return cstr(self.buffer)
 
 
+// Text by bytes: positions and lengths count bytes, and letter case is ASCII only. For Unicode see mono.text.utf8 and mono.text.unicode
 [namespace]strings
+|   // lhs and rhs joined, the same as lhs + rhs
 |   [string]concat(string: lhs, string: rhs) @pure
 |   |   return scat(lhs, rhs)
 |
@@ -133,17 +149,21 @@
 |   |   |   k = borders[last]                    
 |   |   return 0
 |
+|   // The byte position where needle first occurs, or -1. An empty needle is found at 0
 |   [i32]indexOf(string: text, string: needle) @pure
 |   |   ensures result >= -1 and result <= len(text)
 |   |   return findFrom(text, needle, 0)
 |
+|   // Whether text begins with prefix
 |   [i1]startsWith(string: text, string: prefix) @pure
 |   |   return matched(text, prefix, 0) == len(prefix)
 |
+|   // Whether text ends with suffix
 |   [i1]endsWith(string: text, string: suffix) @pure
 |   |   if len(suffix) > len(text): return false
 |   |   return matched(text, suffix, len(text) - len(suffix)) == len(suffix)
 |
+|   // How many times part occurs without overlaps: "aa" occurs in "aaaa" 2 times. An empty part gives len(text) + 1
 |   [i32]count(string: text, string: part) @pure
 |   |   if len(part) == 0: return len(text) + 1
 |   |   i32 found = 0
@@ -153,6 +173,7 @@
 |   |   |   at = findFrom(text, part, at + len(part))
 |   |   return found
 |
+|   // Whether text is not empty and has only the digits 0-9. A sign and a point do not pass, for them use mono.core.parse
 |   [i1]isNumeric(string: text) @pure
 |   |   i32 i = 0
 |   |   if len(text) == 0 : return false
@@ -163,12 +184,14 @@
 |   |   |   |   return false
 |   |   return true
 |
+|   // Whether text has only spaces, tabs and line breaks. true for an empty text
 |   [i1]isSpace(string: text) @pure
 |   |   for c in text
 |   |   |   if c != ' ' and c != '\t' and c != '\n' and c != '\r'
 |   |   |   |   return false
 |   |   return true
 |
+|   // text without spaces, tabs and line breaks at both ends
 |   [string]trim(string: text) @pure
 |   |   ensures len(result) <= len(text)
 |   |   i32 start = 0
@@ -183,6 +206,7 @@
 |   |   if start < 0 or end < start or end >= len(text): return ""
 |   |   return substr(text, start, end - start + 1)
 |
+|   // The parts between separators, empty ones included: "a,,b" gives "a", "" and "b". An empty separator panics
 |   [array<string>]split(string: text, string: separator) @pure
 |   |   if len(separator) == 0: panic("split: empty delimiter")
 |   |   array<string> parts = []
@@ -196,7 +220,7 @@
 |   |   if start >= 0 and start <= len(text) and len(parts) < 2147483647: push(parts, substr(text, start, len(text) - start))
 |   |   return parts
 |
-|   // Обратное к split. Время O(n log k) для k частей, а не квадрат, как у += в цикле
+|   // Joins parts with separator between them, the opposite of split. Fast for many parts, unlike += in a loop
 |   [string]join(array<string>: parts, string: separator) @pure
 |   |   return joinRange(parts, separator, 0, len(parts))
 |
@@ -207,6 +231,7 @@
 |   |   i32 middle = lo + (hi - lo) / 2
 |   |   return joinRange(parts, separator, lo, middle) + separator + joinRange(parts, separator, middle, hi)
 |
+|   // The bytes in reverse order. Breaks characters outside ASCII
 |   [string]reverse(string: text) @pure
 |   |   ensures len(result) == len(text)
 |   |   const i32 n = len(text)
@@ -215,6 +240,7 @@
 |   |   |   chars[i] = text[n - i - 1]
 |   |   return cstr(chars)
 |
+|   // A-Z become a-z, other characters stay. For all languages use unicode.lower
 |   [string]lower(string: text) @pure
 |   |   ensures len(result) == len(text)
 |   |   string result = ""
@@ -225,6 +251,7 @@
 |   |   |   |   result += c
 |   |   return result
 |
+|   // a-z become A-Z, other characters stay. For all languages use unicode.upper
 |   [string]upper(string: text) @pure
 |   |   ensures len(result) == len(text)
 |   |   string result = ""
@@ -235,6 +262,7 @@
 |   |   |   |   result += c
 |   |   return result
 |
+|   // The bytes of the text as a new array of char
 |   [array<char>]toArray(string: text) @pure
 |   |   ensures len(result) == len(text)
 |   |   const i32 n = len(text)

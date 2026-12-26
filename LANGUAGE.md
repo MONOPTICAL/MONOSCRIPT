@@ -602,7 +602,7 @@ use
 |   return ok(x + y)
 ```
 
-Use `r?->i64` for a cast after unwrapping. A nested result can be unwrapped with `r??`. Mutable values borrowed from arguments remain subject to `@pure` checks.
+Use `r?->i64` for a cast after unwrapping. A nested result can be unwrapped with `r??`. A field, a method or an index can follow directly: `load()?.name`, `load()?.items[0]`. Mutable values borrowed from arguments remain subject to `@pure` checks.
 
 `parse.int32(s)` returns `result<i32>`. It accepts decimal digits with an optional leading `+` or `-`. Empty input, whitespace, trailing characters and values outside the `i32` range return errors (code 1 for syntax, 2 for range). Check `.ok` before reading `.value`.
 

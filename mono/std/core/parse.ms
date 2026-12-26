@@ -1,70 +1,89 @@
-// Ошибки: 1 запись неверна, 2 число не помещается в тип, 3 основание вне 2..36.
-// Пробелы, префиксы (0x) и разделители не принимаются нигде. Правила целиком в LANGUAGE.md, раздел Parsing numbers
+// Text to numbers. Error codes: 1 is wrong notation, 2 is a number that does not fit in the type, 3 is a base outside 2..36.
+// Spaces, prefixes such as 0x and digit separators are never accepted. The full rules are in LANGUAGE.md, Parsing numbers
 [namespace]parse
+|   // A decimal i32 from the whole text
 |   [result<i32>]int32(string: text) @pure
 |   |   return toInt(text)
 |
+|   // A decimal i8 from the whole text
 |   [result<i8>]int8(string: text) @pure
 |   |   return int8Base(text, 10)
 |
+|   // An i8 written in a base from 2 to 36, letters in any case
 |   [result<i8>]int8Base(string: text, i32: base) @pure
 |   |   return ok(signed(text, magnitude(text, base, 127->u64, 127->u64 + 1->u64, "i8")?)->i8)
 |
+|   // A decimal i16 from the whole text
 |   [result<i16>]int16(string: text) @pure
 |   |   return int16Base(text, 10)
 |
+|   // An i16 written in a base from 2 to 36, letters in any case
 |   [result<i16>]int16Base(string: text, i32: base) @pure
 |   |   return ok(signed(text, magnitude(text, base, 32767->u64, 32767->u64 + 1->u64, "i16")?)->i16)
 |
+|   // An i32 written in a base from 2 to 36, letters in any case
 |   [result<i32>]int32Base(string: text, i32: base) @pure
 |   |   return ok(signed(text, magnitude(text, base, 2147483647->u64, 2147483647->u64 + 1->u64, "i32")?)->i32)
 |
+|   // A decimal i64 from the whole text
 |   [result<i64>]int64(string: text) @pure
 |   |   return int64Base(text, 10)
 |
+|   // An i64 written in a base from 2 to 36, letters in any case
 |   [result<i64>]int64Base(string: text, i32: base) @pure
 |   |   return ok(signed(text, magnitude(text, base, 9223372036854775807->u64, 9223372036854775807->u64 + 1->u64, "i64")?))
 |
+|   // A decimal u8 from the whole text
 |   [result<u8>]uint8(string: text) @pure
 |   |   return uint8Base(text, 10)
 |
+|   // A u8 written in a base from 2 to 36, letters in any case
 |   [result<u8>]uint8Base(string: text, i32: base) @pure
 |   |   u64 value = magnitude(text, base, 255->u64, 0->u64, "u8")?
 |   |   return ok(value->u8)
 |
+|   // A decimal u16 from the whole text
 |   [result<u16>]uint16(string: text) @pure
 |   |   return uint16Base(text, 10)
 |
+|   // A u16 written in a base from 2 to 36, letters in any case
 |   [result<u16>]uint16Base(string: text, i32: base) @pure
 |   |   u64 value = magnitude(text, base, 65535->u64, 0->u64, "u16")?
 |   |   return ok(value->u16)
 |
+|   // A decimal u32 from the whole text
 |   [result<u32>]uint32(string: text) @pure
 |   |   return uint32Base(text, 10)
 |
+|   // A u32 written in a base from 2 to 36, letters in any case
 |   [result<u32>]uint32Base(string: text, i32: base) @pure
 |   |   u64 value = magnitude(text, base, 4294967295->u64, 0->u64, "u32")?
 |   |   return ok(value->u32)
 |
+|   // A decimal u64 from the whole text
 |   [result<u64>]uint64(string: text) @pure
 |   |   return uint64Base(text, 10)
 |
+|   // A u64 written in a base from 2 to 36, letters in any case
 |   [result<u64>]uint64Base(string: text, i32: base) @pure
 |   |   u64 value = magnitude(text, base, bnot 0->u64, 0->u64, "u64")?
 |   |   return ok(value)
 |
+|   // A decimal float, with an exponent if needed: "1.5", "2e-3". "nan" and "inf" are accepted too
 |   [result<float>]float32(string: text) @pure
 |   |   if !isFloat(text): return err(1, "expected a number")
 |   |   float value = ms_parse_f32(text)
 |   |   if value - value != 0.0 and hasDigit(text): return err(2, "number is outside float range")
 |   |   return ok(value)
 |
+|   // A decimal f64, with an exponent if needed: "1.5", "2e-3". "nan" and "inf" are accepted too
 |   [result<f64>]float64(string: text) @pure
 |   |   if !isFloat(text): return err(1, "expected a number")
 |   |   f64 value = ms_parse_f64(text)
 |   |   if value - value != 0.0 and hasDigit(text): return err(2, "number is outside f64 range")
 |   |   return ok(value)
 |
+|   // Exactly "true" or "false", anything else is an error with code 1
 |   [result<i1>]bool(string: text) @pure
 |   |   if text == "true": return ok(true)
 |   |   if text == "false": return ok(false)

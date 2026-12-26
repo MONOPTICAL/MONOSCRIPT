@@ -79,6 +79,7 @@ class Analysis {
     std::map<std::pair<std::string,std::string>,const FunctionNode*> methodIndex;
     std::set<std::string> globals; // Их может поменять любой вызов
     Scalars members; // Константы внутри enum и namespace: "json.Kind.Null" -> 0
+    std::map<const FunctionNode*,unsigned> comparators; // Зовёт их только qsort -> по сколько байт за адресами в аргументах
     std::set<const FunctionNode*> values; // Функции и лямбды, которые где-то берут как значение
     bool foreignValue = false; // Среди них есть такая, чьего кода мы не видим
     std::map<const FunctionNode*,Footprint> footprints;
@@ -1721,7 +1722,14 @@ class Analysis {
                     if (type.empty()) out.all = true;
                     out.arrays.insert(bare(type));
                 }
-                else if (c->changesArgument && c->callee!="copyInto" && c->callee!="del") out.all = true;
+                else if (c->changesArgument && c->callee!="copyInto" && c->callee!="del") for (auto& arg : c->arguments) {
+                    // Функция среды меняет только то, что ей дали: у массива чисел или строк длину и элементы, про остальное не гадаем
+                    const auto type = typeOf(arg);
+                    if (plain(type) && !type.starts_with("ptr<")) continue;
+                    if (type.starts_with("ptr<") || !plain(elementOf(type)) || elementOf(type).starts_with("ptr<")) { out.all = true; break; }
+                    out.arrays.insert(bare(type));
+                    out.cells = out.capacities = true;
+                }
                 if (auto type = constructed(*c,structs); !type.empty()) traceBuild(type,c->init,out,seen);
             }
         }
@@ -1775,6 +1783,49 @@ class Analysis {
             maps = maps || touchesMaps(*fn,seen);
         }
         if (any) changedOutside(env,maps,changed,{[](auto&){ return true; },[&](auto&){ return keeps; }});
+    }
+    // qsort зовёт функцию сравнения с адресами двух элементов своего массива. Влезает ли массив, проверяем у самого qsort
+    void findSorts(const ProgramNode& program) {
+        std::map<const FunctionNode*,unsigned> uses, sorted;
+        std::function<void(const Node&)> scan = [&](const Node& n) {
+            if (!n) return;
+            if (auto id = dynamic_cast<IdentifierNode*>(n.get()); id && id->referencedFunction) ++uses[id->referencedFunction.get()];
+            if (auto c = dynamic_cast<CallNode*>(n.get())) {
+                if (auto fn = functions.find(c->callee); fn!=functions.end()) ++uses[fn->second];
+                scan(c->calleeValue);
+                auto symbol = external.find(c->callee);
+                auto compare = symbol!=external.end() && symbol->second=="qsort" && c->arguments.size()==4 ? callOf(c->arguments[3]) : nullptr;
+                auto name = compare && compare->ffiBuiltin=="callback" ? dynamic_cast<IdentifierNode*>(compare->arguments[0].get()) : nullptr;
+                auto fn = name ? name->referencedFunction.get() : nullptr;
+                const auto size = elementSize(c->arguments.size()==4 ? c->arguments[2] : nullptr);
+                if (fn && size && compares(*fn)) {
+                    memory.sorts.emplace(c,size);
+                    ++sorted[fn];
+                    auto known = comparators.emplace(fn,size).first;
+                    known->second = std::min(known->second,size);
+                }
+            }
+            if (auto fn = dynamic_cast<FunctionNode*>(n.get())) { if (fn->typeParameters.empty()) scan(fn->body); }
+            else if (auto record = dynamic_cast<StructNode*>(n.get())) { if (record->typeParameters.empty()) scan(record->body); }
+            else if (auto ns = dynamic_cast<NamespaceNode*>(n.get())) scan(ns->body);
+            else children(n,scan);
+        };
+        for (auto& node : program.body) scan(node);
+        std::erase_if(comparators,[&](auto& e) { return uses[e.first]!=sorted[e.first]; }); // Её зовёт и кто-то ещё, с любыми адресами
+    }
+    unsigned elementSize(const Node& n) const {
+        if (auto number = dynamic_cast<NumberNode*>(n.get())) return number->value > 0 && number->value <= 65536 ? number->value : 0;
+        auto c = callOf(n);
+        if (!c || c->ffiBuiltin!="sizeof" || !c->ffiType) return 0;
+        auto record = memory.records.find(c->ffiType->toString());
+        return record!=memory.records.end() ? record->second : scalarSize(c->ffiType->toString());
+    }
+    // Берёт два адреса, отвечает i32 и ничего вокруг не меняет: посреди сортировки это было бы опасно
+    bool compares(const FunctionNode& fn) const {
+        std::set<const FunctionNode*> seen;
+        return fn.parameters.size()==2 && fn.returnType->toString()=="i32" && fn.contracts.pre.empty() && !pokes(fn,seen) &&
+            std::all_of(fn.parameters.begin(),fn.parameters.end(),[](auto& p) { return p.first->toString().starts_with("ptr<"); }) &&
+            std::all_of(fn.inferredEffects.begin(),fn.inferredEffects.end(),[](auto& effect) { return effect=="mem.unsafe"; });
     }
     void findValues(const Node& n) {
         if (!n) return;
@@ -2904,6 +2955,8 @@ class Analysis {
                 inputs.emplace("len("+name+")",s.length);
                 env.buffers.emplace(name,s);
             }
+            else if (auto it = comparators.find(&fn); it!=comparators.end())
+                env.pointers.emplace(name,memory.lent(std::max(1u,scalarSize(t.substr(4,t.size()-5))),it->second));
         }
 
         // Проверяем requires (предусловия)  функции перед анализом тела функции
@@ -3030,6 +3083,7 @@ public:
         }
         memory.custom = [&](const std::string& name){ return functions.contains(name); };
         for (auto& node : program.body) findValues(node);
+        findSorts(program);
         findSteady(program);
         std::vector<const FunctionNode*> all; // Собираем все функции и методы для анализа
         for (auto& [name,fn] : functions) all.push_back(fn); // Добавляем все функции в список для анализа
@@ -3050,7 +3104,16 @@ public:
 };
 }
 
+// Z3 4.16.0-1 из MSYS2 считает, что -0x80000000 != 0x80000000. С таким Z3 доказанное может оказаться ложью
+void checkZ3() {
+    z3::context ctx;
+    const auto least = ctx.bv_val(uint64_t{1} << 31,32);
+    if (!(-least == least).simplify().is_true())
+        throw std::runtime_error("this build of Z3 calculates wrong, use the one from github.com/Z3Prover/z3/releases");
+}
+
 Report analyze(const ProgramNode& program, Progress progress, unsigned timeoutMs) {
+    checkZ3();
     return Analysis(timeoutMs).run(program,progress);
 }
 

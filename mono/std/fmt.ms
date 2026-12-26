@@ -1,46 +1,51 @@
 // Запись чисел и выравнивание. Обычная десятичная и кратчайшая вещественная запись это встроенная cstr(x)
 use mono.core.strings
 
+// Numbers and text of a given form and width
 [namespace]fmt
-|   // Целое в основании 2..36: строчные буквы, минус перед модулем (-ff), без префикса.
-|   // Меньшие типы расширяются сами
+|   // An integer in a base from 2 to 36: lower case letters, a minus before the digits (-ff), no prefix.
+|   // Smaller signed types widen by themselves. Another base panics
 |   [string]int(i64: value, i32: base) @pure
 |   |   checkBase(base)
 |   |   if value < 0: return digits(0->u64 - value->u64, base, 1)
 |   |   return digits(value->u64, base, 0)
 |
-|   // Отдельное имя, а не перегрузка int: иначе вызов с u8, u32 или литералом неоднозначен
+|   // An unsigned integer in a base from 2 to 36: lower case letters, no prefix. Another base panics
 |   [string]uint(u64: value, i32: base) @pure
 |   |   checkBase(base)
 |   |   return digits(value, base, 0)
 |
-|   // Ровно precision знаков после точки, без экспоненты. Половина округляется к чётной цифре
+|   // Exactly precision digits after the point, from 0 to 1074, without an exponent. Halves go to the even digit
 |   [string]fixed(f64: value, i32: precision) @pure
 |   |   if precision < 0 or precision > 1074: panic("fmt.fixed: precision must be from 0 to 1074")
 |   |   return ms_fmt_fixed(value, precision)
 |
-|   // Ширина считается в символах UTF-8, а не в байтах. Длинный текст не обрезается
+|   // Adds spaces after the text up to width. Width counts UTF-8 characters and not bytes, a longer text is not cut
 |   [string]left(string: text, i32: width) @pure
 |   |   return left(text, width, ' ')
 |
+|   // Adds fill after the text up to width characters
 |   [string]left(string: text, i32: width, char: fill) @pure
 |   |   return text + run(fill, missing(text, width))
 |
+|   // Adds spaces before the text up to width. Width counts UTF-8 characters and not bytes, a longer text is not cut
 |   [string]right(string: text, i32: width) @pure
 |   |   return right(text, width, ' ')
 |
+|   // Adds fill before the text up to width characters
 |   [string]right(string: text, i32: width, char: fill) @pure
 |   |   return run(fill, missing(text, width)) + text
 |
-|   // Лишний символ достаётся правой стороне
+|   // Adds spaces on both sides up to width characters. An odd one goes to the right
 |   [string]center(string: text, i32: width) @pure
 |   |   return center(text, width, ' ')
 |
+|   // Adds fill on both sides up to width characters. An odd one goes to the right
 |   [string]center(string: text, i32: width, char: fill) @pure
 |   |   i32 count = missing(text, width)
 |   |   return run(fill, count / 2) + text + run(fill, count - count / 2)
 |
-|   // Нули после знака: -5 до ширины 4 это -005
+|   // Adds zeros after the sign up to width characters: "-5" to width 4 is "-005"
 |   [string]zeros(string: text, i32: width) @pure
 |   |   string fill = run('0', missing(text, width))
 |   |   if len(text) > 0

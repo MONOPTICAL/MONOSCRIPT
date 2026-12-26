@@ -6,6 +6,7 @@
 |   [struct]Generator
 |   |   u64 state = 0 @private
 |   |
+|   |   // The same seed always gives the same numbers
 |   |   [void]init(i64: seed)
 |   |   |   self.state = seed->u64
 |   |

@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 
+sys.stdout.reconfigure(encoding="utf-8")  # В Windows вывод в файл идёт в cp1252, русские буквы туда не лезут
 ms = str(Path(sys.argv[1]).resolve())
 root = Path(__file__).resolve().parent / "probes"
 marks = {"ошибка": (True, True), "ошибка, strict молчит": (True, False),

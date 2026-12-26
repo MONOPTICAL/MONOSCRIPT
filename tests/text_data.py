@@ -44,7 +44,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     (tmp / "points.txt").write_bytes("\n".join(points).encode())
     (tmp / "bytes.txt").write_text("\n".join(data.hex() for data in samples), newline="")
     with open(tmp / "table.csv", "w", newline="", encoding="utf-8") as file:
-        for row in rows: csv.writer(file, lineterminator=rng.choice(["\n", "\r\n"])).writerow(row)
+        for row in rows:  # Python before 3.13 leaves "\r" without quotes, and the record would end there
+            quoting = csv.QUOTE_ALL if any("\r" in field for field in row) else csv.QUOTE_MINIMAL
+            csv.writer(file, lineterminator=rng.choice(["\n", "\r\n"]), quoting=quoting).writerow(row)
     shutil.copy(source, tmp / "main.ms")
     done = subprocess.run([ms, "run", "main.ms"], cwd=tmp, capture_output=True, text=True, timeout=100)
     assert done.returncode == 0, (done.stdout, done.stderr)

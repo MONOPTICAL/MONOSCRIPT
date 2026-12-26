@@ -1,7 +1,9 @@
 // URL by RFC 3986: url.parse, url.resolve and query parameters. Nothing here touches the network
 use mono.core.strings, mono.core.parse
 
+// URL by RFC 3986: parsing, relative references and query parameters. Nothing here touches the network
 [namespace]url
+|   // One query parameter
 |   [struct]Param
 |   |   string key = ""
 |   |   string value = ""
@@ -10,6 +12,7 @@ use mono.core.strings, mono.core.parse
 |   [struct]Query
 |   |   array<Param> items = []
 |   |
+|   |   // Whether there is a parameter with this key
 |   |   [i1]has(string: key) @pure
 |   |   |   for item in self.items
 |   |   |   |   if item.key == key: return true
@@ -21,12 +24,14 @@ use mono.core.strings, mono.core.parse
 |   |   |   |   if item.key == key: return ok(item.value)
 |   |   |   return err("no parameter '" + key + "'")
 |   |
+|   |   // All values of the key in order
 |   |   [array<string>]all(string: key)
 |   |   |   array<string> values = []
 |   |   |   for item in self.items
 |   |   |   |   if item.key == key: push(values, item.value)
 |   |   |   return values
 |   |
+|   |   // Adds a parameter to the end, even if the key is already there
 |   |   [void]add(string: key, string: value)
 |   |   |   Param item = Param()
 |   |   |   item.key = key
@@ -34,6 +39,7 @@ use mono.core.strings, mono.core.parse
 |   |   |   // The check only tells the verifier that the array can still grow
 |   |   |   if len(self.items) < 2147483647: push(self.items, item)
 |   |
+|   |   // Removes all parameters with this key
 |   |   [void]remove(string: key)
 |   |   |   array<Param> kept = []
 |   |   |   for item in self.items
@@ -67,6 +73,7 @@ use mono.core.strings, mono.core.parse
 |   |   i1 queried = false @private
 |   |   i1 marked = false @private
 |   |
+|   |   // Whether the URL has a scheme. Only such a URL can be requested
 |   |   [i1]isAbsolute() @pure
 |   |   |   return len(self.scheme) > 0
 |   |
@@ -95,9 +102,11 @@ use mono.core.strings, mono.core.parse
 |   |   |   if self.queried or len(self.query) > 0: text += "?" + self.query
 |   |   |   return text
 |   |
+|   |   // The query as decoded parameters. Broken percent-encoding is an error
 |   |   [result<Query>]params()
 |   |   |   return url.parseQuery(self.query)
 |   |
+|   |   // Replaces the query with these parameters
 |   |   [void]setParams(Query: params)
 |   |   |   self.query = params.text()
 |   |   |   self.queried = len(self.query) > 0
@@ -112,6 +121,7 @@ use mono.core.strings, mono.core.parse
 |   |   |   |   push(parts, url.decode(part)?)
 |   |   |   return ok(parts)
 |   |
+|   |   // The whole URL as text
 |   |   [string]text()
 |   |   |   string text = ""
 |   |   |   if len(self.scheme) > 0: text = self.scheme + ":"

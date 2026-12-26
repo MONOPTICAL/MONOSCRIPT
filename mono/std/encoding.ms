@@ -39,6 +39,7 @@
 |   |   if len(data) > 1610612730: panic("encoding: data is too long")
 |   |   return written(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", false)
 |
+|   // Bytes from Base64 with "+" and "/", padded with "=" to a multiple of four
 |   [result<array<u8>>]fromBase64(string: text) @pure
 |   |   if len(text) % 4 != 0: return err(1, "base64: length is not a multiple of 4")
 |   |   i32 end = len(text)
@@ -46,6 +47,7 @@
 |   |   if end > 0 and end < len(text) and text[end - 1] == '=': end -= 1
 |   |   return read(text, end, '+', '/')
 |
+|   // Bytes from Base64url with "-" and "_", without "="
 |   [result<array<u8>>]fromBase64Url(string: text) @pure
 |   |   return read(text, len(text), '-', '_')
 |

@@ -48,7 +48,7 @@ Counts refer to checks along paths. A summary of zero checks gives no evidence a
 
 ## Limits
 
-The analyzer models selected native operations, including allocation and release, memory copies, comparisons, substring search and socket buffers. Its model of a successful `getaddrinfo` call tracks the returned list until `freeaddrinfo` while the addresses stay in local variables. Arbitrary foreign code and pointer lifetimes can fall outside the model. Native memory accesses have no automatic bounds checks.
+The analyzer models selected native operations, including allocation and release, memory copies, comparisons, substring search, socket buffers, `strlen`, `gmtime_r` and `qsort`. A comparison function may read the two elements it gets when only `qsort` calls it and it changes nothing. Its model of a successful `getaddrinfo` call tracks the returned list until `freeaddrinfo` while the addresses stay in local variables. Arbitrary foreign code and pointer lifetimes can fall outside the model. Native memory accesses have no automatic bounds checks.
 
 Strict mode says nothing about closed channels, recursion depth, endless loops, leaks, reads of uninitialized native memory and `a + b` that builds a string over 2 GB. [Probes](../tests/monosafe/probes) marked `strict молчит` show the first five.
 
@@ -56,7 +56,7 @@ A timeout can leave a valid program unresolved. Use `--verbose` to identify the 
 
 ## Build and test
 
-Install the Z3 development files before configuring the [compiler](../README.md#build-from-source). CMake enables MONOSAFE when Z3 is available. Use `-DMS_MONOSAFE=OFF` to omit it or `-DMS_REQUIRE_SOUFFLE=ON` to require the optional Soufflé backend.
+Install the Z3 development files before configuring the [compiler](../README.md#build-from-source). CMake enables MONOSAFE when Z3 is available. On Windows take Z3 from its [releases](https://github.com/Z3Prover/z3/releases/tag/z3-4.13.3) and pass `-DZ3_LIBRARY=…/bin/libz3.dll -DZ3_INCLUDE_DIR=…/include`: the MSYS2 package 4.16.0 calculates some 32-bit values wrong, and MONOSAFE refuses to work with it. Use `-DMS_MONOSAFE=OFF` to omit it or `-DMS_REQUIRE_SOUFFLE=ON` to require the optional Soufflé backend.
 
 ```bash
 cmake -S . -B build -DMS_MONOSAFE=ON

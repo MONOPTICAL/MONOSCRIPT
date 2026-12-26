@@ -163,6 +163,8 @@ return [expression]
     bool isEndOfFile() const; 
     bool isEndOfLine() const; // проверяет, достигнут ли конец строки
     int getIndentLevel(const std::vector<Token>& line);
+    // Комментарии и пустые строки перед else, panic и finally: встаёт на ветку, если она следующая на этом отступе
+    bool branchFollows(int indent);
     Token getLastTokenInCurrentLine() const;
     int getPrecedence(const Token& token) const;
     void throwError(const std::string& errMsg);

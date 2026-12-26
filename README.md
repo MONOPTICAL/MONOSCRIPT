@@ -61,7 +61,7 @@ The fastest path is a [release build](https://github.com/MONOPTICAL/MONOSCRIPT/r
 curl -fsSL https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install.sh | sh
 ```
 
-The script installs into `~/.local` by default. Add `~/.local/bin` to `PATH` if the installer asks. `ms` needs the Boehm GC library: `sudo apt install libgc1` on Debian/Ubuntu, `gc` on Fedora and Arch. Programs that use `mono.net.http` also need libcurl and CA certificates: `libcurl4 ca-certificates` on Debian/Ubuntu, `libcurl ca-certificates` on Fedora, `curl ca-certificates` on Arch.
+The script installs into `~/.local` by default. Add `~/.local/bin` to `PATH` if the installer asks. It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). `ms` needs the Boehm GC library: `sudo apt install libgc1` on Debian/Ubuntu, `gc` on Fedora and Arch. Programs that use `mono.net.http` also need libcurl and CA certificates: `libcurl4 ca-certificates` on Debian/Ubuntu, `libcurl ca-certificates` on Fedora, `curl ca-certificates` on Arch.
 
 **Windows x64** (PowerShell)
 
@@ -70,6 +70,8 @@ irm https://raw.githubusercontent.com/MONOPTICAL/MONOSCRIPT/main/scripts/install
 ```
 
 `ms run` works after install. `ms --compile` needs `gcc` on `PATH`, for example from MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-gcc`.
+
+Run the same command again to update. What changed is in [CHANGELOG.md](CHANGELOG.md). To install a certain version, set `MONOSCRIPT_VERSION=0.3.0` first (`$env:MONOSCRIPT_VERSION = "0.3.0"` in PowerShell).
 
 To remove a release install:
 
@@ -370,8 +372,8 @@ MONOSCRIPT is young and the syntax can still change. Here's where it stands:
 - [x] [Sandboxed C plugins](LANGUAGE.md#plugins) in WebAssembly (Linux)
 - [x] Tasks and channels
 - [x] [Projects](#projects) and local dependencies with declared effects
-- [x] Standard library: files, paths, JSON, TCP/UDP, time
-- [ ] Stable standard library API ([roadmap in Russian](STDLIB_ROADMAP.md))
+- [x] Standard library: files, paths, JSON, CSV, Unicode text, time, logging, TCP/UDP, HTTP client and server
+- [ ] Stable standard library API
 - [ ] Null safety
 - [ ] Embedding and sandboxing
 

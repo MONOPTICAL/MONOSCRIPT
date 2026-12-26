@@ -9,7 +9,7 @@ const i32 STEP = 10000
 [i1]isPrime(i32: n) @pure
 |   if n < 2: return false
 |   i32 d = 2
-|   while d * d <= n
+|   while d <= n / d               // d * d у больших n не влезло бы в i32
 |   |   if n % d == 0: return false
 |   |   d += 1
 |   return true

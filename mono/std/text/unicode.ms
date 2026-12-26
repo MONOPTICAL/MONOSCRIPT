@@ -2,6 +2,7 @@
 // Broken bytes of a text become U+FFFD. Offsets of the old text do not fit the new one: its length changes
 use mono.text.utf8
 
+// Letter case and normalization for all languages. Broken bytes of a text become U+FFFD
 [namespace]unicode
 |   // The version of the tables, such as "18.0.0"
 |   [string]version() @pure
@@ -12,6 +13,7 @@ use mono.text.utf8
 |   [string]lower(string: text)
 |   |   return ms_unicode_map(utf8.repair(text), 0)
 |
+|   // The upper case of every character. Each one turns into exactly one, as in lower
 |   [string]upper(string: text)
 |   |   return ms_unicode_map(utf8.repair(text), 1)
 |
@@ -24,6 +26,7 @@ use mono.text.utf8
 |   [string]nfc(string: text)
 |   |   return ms_unicode_map(utf8.repair(text), 3)
 |
+|   // Takes characters apart into a base and its accents, the opposite of nfc
 |   [string]nfd(string: text)
 |   |   return ms_unicode_map(utf8.repair(text), 4)
 |
@@ -31,6 +34,7 @@ use mono.text.utf8
 |   [string]nfkc(string: text)
 |   |   return ms_unicode_map(utf8.repair(text), 5)
 |
+|   // nfd that also loses differences in look, as nfkc does
 |   [string]nfkd(string: text)
 |   |   return ms_unicode_map(utf8.repair(text), 6)
 |

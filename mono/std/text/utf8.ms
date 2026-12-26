@@ -2,6 +2,7 @@
 // Case and normalization are in mono.text.unicode
 use mono.core.strings
 
+// Text by code points. Every offset counts bytes, as in len and s[i]
 [namespace]utf8
 |   // What a broken byte turns into where a function cannot fail: U+FFFD
 |   const i32 REPLACEMENT = 65533
@@ -10,9 +11,11 @@ use mono.core.strings
 |   [i32]errorAt(string: text) @pure
 |   |   return ms_utf8_error(text)
 |
+|   // Whether the whole text is correct UTF-8
 |   [i1]isValid(string: text) @pure
 |   |   return ms_utf8_error(text) < 0
 |
+|   // The bytes of the text as a new array
 |   [array<u8>]toBytes(string: text)
 |   |   return ms_bytes_from_string(text)
 |
@@ -79,6 +82,7 @@ use mono.core.strings
 |   |   if offset <= 0: return 0
 |   |   return offset - 1
 |
+|   // The number of code points. A broken byte counts as one. An accent written separately is a code point of its own
 |   [i32]count(string: text) @pure
 |   |   i32 found = 0
 |   |   i32 i = 0
@@ -87,6 +91,7 @@ use mono.core.strings
 |   |   |   found += 1
 |   |   return found
 |
+|   // All code points as numbers. A broken byte gives REPLACEMENT
 |   [array<i32>]points(string: text) @pure
 |   |   array<i32> found = []
 |   |   i32 i = 0
@@ -102,6 +107,7 @@ use mono.core.strings
 |   |   put(out, point)
 |   |   return ok(cstr(out))
 |
+|   // Text from code points. Error code 1 is a number that is not a character, 2 is a text that is too long
 |   [result<string>]fromPoints(array<i32>: points)
 |   |   StringBuilder out = StringBuilder()
 |   |   for point in points

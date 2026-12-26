@@ -201,6 +201,7 @@ public:
     std::map<std::string,std::string> external; // extern-функция -> её имя в C; пусто, если библиотеку мы не знаем
     std::function<bool(const std::string&)> custom = [](auto&){ return false; }; // Своя ли это функция, а не встроенная
     std::map<std::string,unsigned> records;     // размеры @repr(C) структур в байтах
+    std::map<const CallNode*,unsigned> sorts;   // qsort с безобидной функцией сравнения -> размер элемента
     std::map<const CallNode*,z3::expr> stored;  // что лежало в переменной, когда взяли её addr()
     Shape parameter(const std::string& name, const std::string& type, z3::expr& path);
     void ensureShape(const Node& n, Env& env, z3::expr& path, const Eval& eval);
@@ -210,6 +211,7 @@ public:
     z3::expr anyLength(unsigned atMost = 2147483647);
     std::optional<Shape> shape(const Node& n, const Env& env, const Eval& eval, const std::string& declared = {});
     std::optional<Pointer> pointer(const Node& n, const Env& env, const Eval& eval);
+    Pointer lent(unsigned width, unsigned bytes); // Адрес, который C даёт на время вызова
     std::optional<Pointer> borrowed(const Node& n, const Env& env, const Eval& eval);
     std::optional<Pointer> allocation(const CallNode& call, const Eval& eval);
     bool arrayOp(const CallNode& call, Env& env, const Eval& eval, const Check& check);

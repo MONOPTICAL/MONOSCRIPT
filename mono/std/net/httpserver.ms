@@ -2,6 +2,7 @@
 // so Server.workers is the limit of parallel requests. TLS is left to a proxy in front of the server
 use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 
+// HTTP/1.1 server without TLS: listen, then serve with one handler for all requests
 [namespace]httpserver
 |   // One client. Request and Response of the same exchange share it
 |   [struct]Link
@@ -19,6 +20,7 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   i1 gone = false              // the connection broke
 |   |   string allowed = ""           // methods of the routes that fit only by the path
 |   |
+|   |   // Starts a new time limit, 0 for none
 |   |   [void]limit(i32: milliseconds)
 |   |   |   self.timeout = milliseconds
 |   |   |   self.since = time.monotonic()
@@ -42,10 +44,12 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   |   self.end = got.value
 |   |   |   return ok()
 |   |
+|   |   // The error of a client that was too slow
 |   |   [result<void>]expired()
 |   |   |   self.failure = 408
 |   |   |   return err(408, "request timed out")
 |   |
+|   |   // Gives the bytes that have arrived to the parser
 |   |   [result<void>]feed()
 |   |   |   result<i32> taken = ms_httpd_feed(self.parser, self.input, self.start, self.end)
 |   |   |   if !taken.ok
@@ -87,12 +91,14 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   |   |   result<void> more = self.fill()
 |   |   |   |   if !more.ok: return
 |   |
+|   |   // Sends bytes to the client within writeTimeout
 |   |   [result<void>]send(array<u8>: bytes)
 |   |   |   self.socket.setTimeout(self.writeTimeout)?
 |   |   |   result<void> sent = self.socket.write(bytes)
 |   |   |   if !sent.ok: self.gone = true
 |   |   |   return sent
 |
+|   // A request of a client. The body is not read yet: use read, readAll or text
 |   [struct]Request
 |   |   string method = ""
 |   |   string target = ""              // as the client sent it
@@ -129,6 +135,7 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   |   if len(found) == 0: return err("no header " + name)
 |   |   |   return ok(found[0])
 |   |
+|   |   // All values of the header with this name in any letter case
 |   |   [array<string>]all(string: name)
 |   |   |   return httpserver.fields(self.headers, name)
 |   |
@@ -168,6 +175,7 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   |   |   ms_bytes_append(body, part)
 |   |   |   return err("unreachable")
 |   |
+|   |   // The rest of the body as text. Broken UTF-8 and a zero byte are errors, and the client gets 400
 |   |   [result<string>]text()
 |   |   |   array<u8> body = self.readAll()?
 |   |   |   result<string> decoded = ms_bytes_to_string(body)
@@ -196,6 +204,7 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   |   |   self.wrong = "response header " + name + " is set by the server"
 |   |   |   else if len(self.headers) < 2147483647: push(self.headers, name + ": " + value)  // always true, for the verifier
 |   |
+|   |   // Answers with a complete body. A second answer to the same request is an error
 |   |   [result<void>]send(array<u8>: body)
 |   |   |   if self.started: return err("response already started")
 |   |   |   self.link.skim()
@@ -204,10 +213,12 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   |   if !self.empty(): ms_bytes_append(bytes, body)
 |   |   |   return self.link.send(bytes)
 |   |
+|   |   // Answers with text. Content-Type is text/plain unless it was set
 |   |   [result<void>]send(string: text)
 |   |   |   self.kind("text/plain; charset=utf-8")
 |   |   |   return self.send(ms_bytes_from_string(text))
 |   |
+|   |   // Answers with JSON text, for example from json.stringify. Content-Type is application/json unless it was set
 |   |   [result<void>]json(string: text)
 |   |   |   self.kind("application/json")
 |   |   |   return self.send(ms_bytes_from_string(text))
@@ -225,6 +236,7 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   |   if len(bytes) == 0: return ok()
 |   |   |   return self.link.send(bytes)
 |   |
+|   |   // Sends the next part of the body as text
 |   |   [result<void>]write(string: text)
 |   |   |   return self.write(ms_bytes_from_string(text))
 |   |
@@ -279,6 +291,7 @@ use mono.net.socket, mono.net.url, mono.core.strings, mono.core.time, mono.log
 |   |   log.Logger logger = log.create()
 |   |   ptr<void> gate = null @private
 |   |
+|   |   // A server with the default limits. Change the fields before serve
 |   |   [void]init()
 |   |   |   self.gate = ms_gate_new()
 |   |

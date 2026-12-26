@@ -1,6 +1,7 @@
 // HTTP and HTTPS client on libcurl. http.get and http.request read the whole answer, http.open and http.upload work in parts
 use mono.core.strings, mono.net.socket, mono.net.url
 
+// HTTP and HTTPS client. The code of a failed result is one of http.Error
 [namespace]http
 |   // The code of a failed result
 |   [enum]Error
@@ -27,23 +28,28 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |   |   i1 allowDowngrade = false          // follow a redirect from https to http
 |   |   NetCancel stop = NetCancel()       // stop.cancel() in another task ends the exchange
 |   |
+|   |   // Adds a header. A name can repeat
 |   |   [void]header(string: name, string: value)
 |   |   |   // The check only tells the verifier that the array can still grow
 |   |   |   if len(self.headers) < 2147483647: push(self.headers, name + ": " + value)
 |   |
+|   |   // Sets the body to this text
 |   |   [void]text(string: text)
 |   |   |   self.body = ms_bytes_from_string(text)
 |   |
+|   |   // Sets the body to this text and adds Content-Type: application/json
 |   |   [void]json(string: text)
 |   |   |   self.header("Content-Type", "application/json")
 |   |   |   self.text(text)
 |
+|   // A whole answer of the server. A status like 404 is an answer too and not an error
 |   [struct]Response
 |   |   i32 status = 0
 |   |   array<string> headers = []
 |   |   array<u8> body = []
 |   |   string url = ""                    // where the answer came from, after redirects
 |   |
+|   |   // The body as a string. Broken UTF-8 and a zero byte are errors
 |   |   [result<string>]text()
 |   |   |   return ms_bytes_to_string(self.body)
 |   |
@@ -51,6 +57,7 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |   |   [result<string>]header(string: name)
 |   |   |   return http.first(self.headers, name)
 |   |
+|   |   // All values of the header with this name in any letter case
 |   |   [array<string>]all(string: name)
 |   |   |   return http.values(self.headers, name)
 |
@@ -61,9 +68,11 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |   |   string url = ""
 |   |   ptr<void> handle = null @private
 |   |
+|   |   // The first value of the header with this name in any letter case
 |   |   [result<string>]header(string: name)
 |   |   |   return http.first(self.headers, name)
 |   |
+|   |   // All values of the header with this name in any letter case
 |   |   [array<string>]all(string: name)
 |   |   |   return http.values(self.headers, name)
 |   |
@@ -80,6 +89,7 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |   |   |   ms_http_headers(self.handle, self.headers)
 |   |   |   return ok(body)
 |   |
+|   |   // Ends the exchange and frees the connection. Call it even if the body was not read to the end
 |   |   [void]close()
 |   |   |   ms_http_close(self.handle)
 |
@@ -93,16 +103,20 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |   |   |   ms_http_write(self.handle, bytes, 0)?
 |   |   |   return ok()
 |   |
+|   |   // Sends the next part of the body as text
 |   |   [result<void>]write(string: text)
 |   |   |   return self.write(ms_bytes_from_string(text))
 |   |
+|   |   // Ends the body and waits for the headers of the answer. Close the returned stream
 |   |   [result<Stream>]finish()
 |   |   |   ms_http_write(self.handle, [], 1)?
 |   |   |   return http.answered(self.handle, self.url)
 |   |
+|   |   // Gives up the request
 |   |   [void]close()
 |   |   |   ms_http_close(self.handle)
 |
+|   // Sends a request with the default limits and reads the whole answer. headers holds lines "Name: value"
 |   [result<Response>]request(string: method, string: url, array<string>: headers, array<u8>: body)
 |   |   Request r = Request()
 |   |   r.method = method
@@ -111,6 +125,7 @@ use mono.core.strings, mono.net.socket, mono.net.url
 |   |   r.body = body
 |   |   return send(r)
 |
+|   // Sends a GET request with the default limits and reads the whole answer
 |   [result<Response>]get(string: url)
 |   |   return request("GET", url, [], [])
 |

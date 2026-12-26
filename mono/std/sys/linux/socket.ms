@@ -9,11 +9,12 @@
 |   u32 ip6d
 |   u32 scope             // IPv6 interface number for link-local addresses, in host order
 
-// Компилятор верит эффектам, которые объявлены здесь, поэтому они должны быть правдой.
-// @effects() значит, что функция трогает только свой дескриптор и наружу ничего не делает
+// System calls and native helpers for mono.net.socket. Programs should use mono.net.tcp and mono.net.udp.
+// The compiler trusts the effects declared here, so they have to be true.
+// @effects() means that the function touches only its own descriptor and nothing outside
 [extern]netos("c")
-|   // Общий номер сокета из mono/std/core/handles.d
-|   // Поиск имени и подключение со сроком и отменой из mono/std/net/connect_native.d
+|   // Cancellation, name lookup and connecting with a deadline are in mono/std/net/connect_native.d,
+|   // the shared socket number is in mono/std/core/handles.d
 |   [ptr<void>]ms_cancel_new() @effects()
 |   [void]ms_cancel_set(ptr<void>: flag) @effects(state.mutate)
 |   [i32]ms_cancel_get(ptr<void>: flag) @effects()

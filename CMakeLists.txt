@@ -255,7 +255,10 @@ if(LLVM_FOUND)
     file(REAL_PATH "${Z3_LIBRARY}" z3_runtime)
     set_property(TARGET ms APPEND PROPERTY INSTALL_RPATH "$ORIGIN/../${MS_DATA_DIR}")
     install(FILES "${z3_runtime}" DESTINATION ${MS_DATA_DIR} RENAME "${z3_soname}")
-    install(FILES /usr/share/doc/libz3-4/copyright DESTINATION ${MS_DATA_DIR} RENAME Z3-LICENSE OPTIONAL)
+    # Лицензия лежит в архиве Z3 рядом с bin, а у пакета Debian в /usr/share/doc
+    get_filename_component(z3_root "${Z3_LIBRARY}" DIRECTORY)
+    find_file(Z3_LICENSE NAMES LICENSE.txt copyright PATHS "${z3_root}/.." /usr/share/doc/libz3-4 NO_DEFAULT_PATH REQUIRED)
+    install(FILES "${Z3_LICENSE}" DESTINATION ${MS_DATA_DIR} RENAME Z3-LICENSE)
   endif()
   install(TARGETS ms RUNTIME DESTINATION bin)
   install(FILES ${D_LIB} mono/mono.toml DESTINATION ${MS_DATA_DIR})
@@ -269,7 +272,8 @@ if(LLVM_FOUND)
   endif()
   install(DIRECTORY mono/std/ DESTINATION ${MS_DATA_DIR}/std
       FILES_MATCHING PATTERN "*.ms"
-      PATTERN "_test" EXCLUDE)
+      PATTERN "_test" EXCLUDE
+      PATTERN ".ms-check-*" EXCLUDE) # временные копии плагина VS Code
   # ----------------------
 else()
   message(WARNING "LLVM не найден: ms не будет собран, доступны только тесты фронтенда")
@@ -303,6 +307,8 @@ if(UNIX)
   set_target_properties(test_runner_checks PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
   add_test(NAME test-runner COMMAND test_runner_checks)
 endif()
+
+add_test(NAME std-docs COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/std_docs.py)
 
 # Все сочетания типа, источника значения и контекста: около минуты на режим, поэтому отдельно от обычных тестов
 if(LLVM_FOUND)

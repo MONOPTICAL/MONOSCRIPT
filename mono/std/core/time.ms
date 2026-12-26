@@ -58,6 +58,7 @@ comptime if target.os == "windows"
 |   |   resize(buffer, length->i32)
 |   |   return ok(cstr(buffer))
 
+// Clocks, durations and dates. Measure intervals with monotonic, take the date and time from now
 [namespace]time
 |   // Local date and time, "YYYY-MM-DD HH:MM:SS"
 |   [result<string>]current()
@@ -75,6 +76,7 @@ comptime if target.os == "windows"
 |   [result<string>]utc()
 |   |   return ms_time_format("%Y-%m-%d %H:%M:%S", true)
 |
+|   // Stops this task for so many seconds. For shorter times use sleepMillis or sleepFor
 |   [void]sleep(u32: seconds)
 |   |   unsafe
 |   |   |   comptime if target.os == "linux"
@@ -89,36 +91,48 @@ comptime if target.os == "windows"
 |   |   // Whole milliseconds, the rest is dropped
 |   |   [i64]millis() @pure
 |   |   |   return self.nanos / 1000000
+|   |   // Seconds with a fraction
 |   |   [f64]seconds() @pure
 |   |   |   return self.nanos->f64 / 1000000000.0
+|   |   // The sum of two durations
 |   |   [Duration]operator+(Duration: other) @pure
 |   |   |   return time.nanos(time.plus(self.nanos, other.nanos))
+|   |   // The difference of two durations, it can be negative
 |   |   [Duration]operator-(Duration: other) @pure
 |   |   |   return time.nanos(time.minus(self.nanos, other.nanos))
+|   |   // Whether the durations are equal
 |   |   [i1]operator==(Duration: other) @pure
 |   |   |   return self.nanos == other.nanos
+|   |   // Whether this duration is shorter
 |   |   [i1]operator<(Duration: other) @pure
 |   |   |   return self.nanos < other.nanos
+|   |   // Whether this duration is longer
 |   |   [i1]operator>(Duration: other) @pure
 |   |   |   return self.nanos > other.nanos
 |
+|   // A duration of n nanoseconds
 |   [Duration]nanos(i64: n) @pure
 |   |   Duration d = Duration()
 |   |   d.nanos = n
 |   |   return d
 |
+|   // A duration of n microseconds
 |   [Duration]micros(i64: n) @pure
 |   |   return nanos(scaled(n, 1000))
 |
+|   // A duration of n milliseconds
 |   [Duration]millis(i64: n) @pure
 |   |   return nanos(scaled(n, 1000000))
 |
+|   // A duration of n seconds
 |   [Duration]seconds(i64: n) @pure
 |   |   return nanos(scaled(n, 1000000000))
 |
+|   // A duration of n minutes
 |   [Duration]minutes(i64: n) @pure
 |   |   return nanos(scaled(n, 60000000000))
 |
+|   // A duration of n hours
 |   [Duration]hours(i64: n) @pure
 |   |   return nanos(scaled(n, 3600000000000))
 |
@@ -126,11 +140,14 @@ comptime if target.os == "windows"
 |   [struct]Instant
 |   |   i64 nanos = 0 @private
 |   |
+|   |   // The time from earlier to this instant, negative if earlier is in fact later
 |   |   [Duration]since(Instant: earlier) @pure
 |   |   |   return time.nanos(time.minus(self.nanos, earlier.nanos))
+|   |   // The time from this instant until now
 |   |   [Duration]elapsed()
 |   |   |   return time.monotonic().since(self)
 |
+|   // The current instant of a clock that never goes back, for measuring time: time.monotonic(), then elapsed()
 |   [Instant]monotonic()
 |   |   Instant now = Instant()
 |   |   now.nanos = ms_time_monotonic()
@@ -140,6 +157,7 @@ comptime if target.os == "windows"
 |   [void]sleepMillis(i64: milliseconds)
 |   |   sleepFor(millis(milliseconds))
 |
+|   // Stops this task for at least this long. Zero and a negative duration return at once
 |   [void]sleepFor(Duration: d)
 |   |   if d.nanos > 0: ms_time_sleep(d.nanos)
 |
@@ -150,6 +168,7 @@ comptime if target.os == "windows"
 |   |   i32 nanos = 0
 |   |   i32 offset = 0
 |   |
+|   |   // Milliseconds since 1970-01-01 UTC, the rest is dropped
 |   |   [i64]unixMillis() @pure
 |   |   |   i64 rest = (self.nanos / 1000000)->i64
 |   |   |   // Towards zero first: the smallest i64 has no whole second below it
@@ -195,9 +214,11 @@ comptime if target.os == "windows"
 |   [Timestamp]now()
 |   |   return fromNanos(ms_time_wall())
 |
+|   // The moment so many seconds after 1970-01-01 UTC. Can be negative
 |   [Timestamp]fromUnix(i64: seconds) @pure
 |   |   return stamp(seconds, 0, 0)
 |
+|   // The moment so many milliseconds after 1970-01-01 UTC. Can be negative
 |   [Timestamp]fromUnixMillis(i64: milliseconds) @pure
 |   |   i64 seconds = milliseconds / 1000
 |   |   i64 rest = milliseconds % 1000

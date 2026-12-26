@@ -76,13 +76,21 @@ actual="$(hash_of "$tmp/$ASSET")"
 [ "$expected" = "$actual" ] || fail "checksum mismatch for $ASSET (expected $expected, got $actual)"
 
 mkdir "$tmp/unpacked"
-tar -xzf "$tmp/$ASSET" -C "$tmp/unpacked"
+tar --no-same-owner -xzf "$tmp/$ASSET" -C "$tmp/unpacked"
 [ -x "$tmp/unpacked/bin/ms" ] || fail "$ASSET has no bin/ms"
 [ -d "$tmp/unpacked/lib/monoscript" ] || fail "$ASSET has no lib/monoscript"
 
 # Проверяем новый комплект до замены старого. В ранних релизах MONOSAFE ещё не было.
 candidate="$tmp/unpacked/bin/ms"
-"$candidate" --version >/dev/null || fail "cannot start ms. Check the package libraries and install Boehm GC (Debian/Ubuntu: libgc1, Fedora/Arch: gc)"
+if ! "$candidate" --version >/dev/null 2>"$tmp/start.log"; then
+    cat "$tmp/start.log" >&2
+    if grep -q "GLIBC_" "$tmp/start.log"; then
+        fail "cannot start ms: it needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). On an older system build it from source"
+    elif grep -q "libgc" "$tmp/start.log"; then
+        fail "cannot start ms: install the Boehm GC library and run this script again (Debian/Ubuntu: sudo apt install libgc1, Fedora: sudo dnf install gc, Arch: sudo pacman -S gc)"
+    fi
+    fail "cannot start ms, the message above tells why"
+fi
 help_text="$("$candidate" --help)" || fail "cannot read ms --help"
 case "$help_text" in
     *--verify-strict*)
@@ -115,19 +123,19 @@ fi
 mkdir -p "$PREFIX/bin" "$PREFIX/lib" 2>/dev/null || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
 [ -w "$PREFIX/bin" ] && [ -w "$PREFIX/lib" ] || fail "cannot write to $PREFIX, run with sudo or pick another MONOSCRIPT_INSTALL"
 
+# Сначала копируем всё под временными именами: если кончится место, старая установка останется целой.
+# И перезапись работающего бинарника на месте дала бы "Text file busy"
+rm -rf "$PREFIX/lib/.monoscript.new"
+if ! cp -R "$tmp/unpacked/lib/monoscript" "$PREFIX/lib/.monoscript.new" || ! cp "$tmp/unpacked/bin/ms" "$PREFIX/bin/.ms.new"; then
+    rm -rf "$PREFIX/lib/.monoscript.new" "$PREFIX/bin/.ms.new"
+    fail "could not copy the files to $PREFIX, keeping the current installation"
+fi
 # Старую std убираем целиком: иначе останутся модули, которых в новой версии уже нет
 rm -rf "$PREFIX/lib/monoscript"
-cp -R "$tmp/unpacked/lib/monoscript" "$PREFIX/lib/monoscript"
-# Через временное имя и mv: перезапись работающего бинарника на месте даёт "Text file busy"
-cp "$tmp/unpacked/bin/ms" "$PREFIX/bin/.ms.new"
+mv "$PREFIX/lib/.monoscript.new" "$PREFIX/lib/monoscript"
 mv -f "$PREFIX/bin/.ms.new" "$PREFIX/bin/ms"
 
-if installed="$("$PREFIX/bin/ms" --version 2>/dev/null)"; then
-    say "Installed $installed to $PREFIX"
-else
-    say "Installed to $PREFIX, but 'ms --version' did not run."
-    say "It needs the Boehm GC library: sudo apt install libgc1  (Fedora: sudo dnf install gc, Arch: sudo pacman -S gc)"
-fi
+say "Installed $("$PREFIX/bin/ms" --version) to $PREFIX"
 
 say "Note: programs that use mono.net.http need libcurl and CA certificates (Debian/Ubuntu: libcurl4 ca-certificates, Fedora: libcurl ca-certificates, Arch: curl ca-certificates)."
 command -v gcc >/dev/null 2>&1 || say "Note: 'ms --compile' needs gcc to link executables, 'ms run' works without it."
@@ -140,4 +148,9 @@ case ":$PATH:" in
     *) say "Add $PREFIX/bin to your PATH, for example:"
        say "  echo 'export PATH=\"$PREFIX/bin:\$PATH\"' >> ~/.profile" ;;
 esac
-say "Try it: ms run hello.ms"
+# Другой ms раньше в PATH: без этого кажется, что обновление не сработало
+found="$(command -v ms 2>/dev/null || true)"
+if [ -n "$found" ] && [ "$found" != "$PREFIX/bin/ms" ]; then
+    say "Note: 'ms' runs $found, not the version just installed. Put $PREFIX/bin first in PATH or remove the other one."
+fi
+say "Try it: ms new hello && cd hello && ms run"

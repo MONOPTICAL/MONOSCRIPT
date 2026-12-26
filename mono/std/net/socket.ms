@@ -4,7 +4,9 @@ comptime if target.os == "windows"
 comptime if target.os == "linux"
 |   use mono.sys.linux.socket
 
+// Addresses, name lookup and error codes, common to tcp, udp and http
 [namespace]sockets
+|   // Prepares sockets on Windows and does nothing on Linux. The library calls it itself
 |   [result<void>]startup()
 |   |   comptime if target.os == "windows"
 |   |   |   array<u64> info = make<u64>(64)
@@ -13,12 +15,14 @@ comptime if target.os == "linux"
 |   |   |   |   if code != 0: return err(code, "WSAStartup failed")
 |   |   return ok()
 |
+|   // The opposite of startup. The library calls it itself
 |   [void]cleanup()
 |   |   comptime if target.os == "windows"
 |   |   |   unsafe
 |   |   |   |   netos.WSACleanup()
 |   |   return
 |
+|   // The system code of the last failed call in this thread
 |   [i32]lastError()
 |   |   unsafe
 |   |   |   comptime if target.os == "windows"
@@ -48,6 +52,7 @@ comptime if target.os == "linux"
 |   |   Denied          // the system forbids it, for example a port below 1024
 |   |   Invalid         // a bad argument, nothing was sent
 |
+|   // The meaning of an error code
 |   [Error]reason(i32: code) @pure
 |   |   if code == 0: return Error.Other
 |   |   comptime if target.os == "windows"
@@ -91,12 +96,14 @@ comptime if target.os == "linux"
 |   |   comptime if target.os == "linux"
 |   |   |   return 61
 |
+|   // The code of an operation on a socket that was closed on this side
 |   [i32]closedCode() @pure
 |   |   comptime if target.os == "windows"
 |   |   |   return 10038
 |   |   comptime if target.os == "linux"
 |   |   |   return 9
 |
+|   // The code of a wrong argument
 |   [i32]invalidCode() @pure
 |   |   comptime if target.os == "windows"
 |   |   |   return 10022
@@ -124,6 +131,7 @@ comptime if target.os == "linux"
 |   |   comptime if target.os == "linux"
 |   |   |   return 10
 |
+|   // Whether this is an IPv6 address
 |   [i1]isIPv6(NetAddress: address) @pure
 |   |   return address.family->i32 == sockets.family6()
 |
@@ -160,6 +168,7 @@ comptime if target.os == "linux"
 |   |   |   if sockets.isIPv6(address) and len(sorted) < 2147483647: push(sorted, address)
 |   |   return sorted
 |
+|   // The text for an error code: "timed out", "canceled", or failure for everything else
 |   [string]message(i32: code, string: failure) @pure
 |   |   if sockets.timedOut(code): return "timed out"
 |   |   if sockets.reason(code) == Error.Canceled: return "canceled"
@@ -219,6 +228,7 @@ comptime if target.os == "linux"
 |   |   string host = ""
 |   |   i32 port = 0
 |
+|   // Takes "host:port" apart without asking a name server. The text without a port is an error
 |   [result<HostPort>]split(string: text)
 |   |   i32 colon = -1
 |   |   for i in range(len(text))
@@ -306,10 +316,12 @@ comptime if target.os == "linux"
 [struct]NetCancel
 |   ptr<void> flag = null @private
 |
+|   // A new object that is not canceled
 |   [void]init()
 |   |   unsafe
 |   |   |   self.flag = netos.ms_cancel_new()
 |
+|   // Stops the operations that were given this object, now and later
 |   [void]cancel()
 |   |   unsafe
 |   |   |   netos.ms_cancel_set(self.flag)
@@ -318,6 +330,7 @@ comptime if target.os == "linux"
 |   [ptr<void>]raw()
 |   |   return self.flag
 |
+|   // Whether cancel was called on this object or its copy
 |   [i1]isCanceled()
 |   |   unsafe
 |   |   |   return netos.ms_cancel_get(self.flag) != 0
@@ -348,6 +361,7 @@ comptime if target.os == "linux"
 |   |   if last >= 0: self.closeRaw(last)
 |   |   return last == -1
 |
+|   // Whether the socket is still open
 |   [i1]isOpen()
 |   |   if self.enter() == -1: return false
 |   |   return self.leave()
@@ -485,6 +499,7 @@ comptime if target.os == "linux"
 |   |   self.closeRaw(fd)
 |   |   return err(code, failure)
 |
+|   // Waits for the next client. The listening socket goes on listening
 |   [result<NetSocket>]accept()
 |   |   fd ^= self.enter()
 |   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
@@ -533,6 +548,7 @@ comptime if target.os == "linux"
 |   |   if n < 0: return err(code, sockets.message(code, "recv failed"))
 |   |   return ok(n->i32)
 |
+|   // Sends all bytes. After an error a part of them may already be sent
 |   [result<void>]write(array<u8>: buffer)
 |   |   fd ^= self.enter()
 |   |   if fd == -1: return err(sockets.closedCode(), "socket closed")
@@ -664,6 +680,7 @@ comptime if target.os == "linux"
 |   |   if status != 0: return err(code, failure)
 |   |   return ok()
 |
+|   // The port on this side. After listening on port 0 this is the port the system picked
 |   [result<i32>]localPort()
 |   |   fd ^= self.enter()
 |   |   if fd == -1: return err(sockets.closedCode(), "socket closed")

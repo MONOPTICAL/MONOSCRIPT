@@ -29,6 +29,7 @@ use mono.net.socket
 |   |   i += 1
 |   return i - start
 
+// A TCP connection. Reads share one buffer, so readLine, readExact and read can be mixed
 [struct]TcpStream
 |   NetSocket socket = NetSocket()
 |   // Bytes that arrived but were not returned yet: pending[position:]. Every read starts with them
@@ -89,6 +90,7 @@ use mono.net.socket
 |   |   |   if self.fill()? == 0: return err(sockets.endedCode(), "connection closed")
 |   |   return err("unreachable")
 |
+|   // Bytes before a text delimiter. The delimiter itself is dropped. More than limit bytes without it is an error
 |   [result<array<u8>>]readUntil(string: delimiter, i32: limit)
 |   |   return self.readUntil(ms_bytes_from_string(delimiter), limit)
 |
@@ -99,6 +101,7 @@ use mono.net.socket
 |   |   if n > 0 and line[n - 1] == 13: resize(line, n - 1)
 |   |   return ms_bytes_to_string(line)
 |
+|   // One line without its "\n" or "\r\n", at most 65536 bytes long
 |   [result<string>]readLine()
 |   |   return self.readLine(65536)
 |
@@ -107,9 +110,11 @@ use mono.net.socket
 |   |   if self.available() > 0: return ok(false)
 |   |   return ok(self.fill()? == 0)
 |
+|   // Sends all bytes. After an error a part of them may already be sent
 |   [result<void>]write(array<u8>: buffer)
 |   |   return self.socket.write(buffer)
 |
+|   // Sends all bytes of the text
 |   [result<void>]write(string: text)
 |   |   return self.write(ms_bytes_from_string(text))
 |
@@ -129,6 +134,7 @@ use mono.net.socket
 |   [NetAddress]peer()
 |   |   return self.socket.remote
 |
+|   // Limits how long each read and write waits, in milliseconds; 0 waits forever
 |   [result<void>]setTimeout(i32: milliseconds)
 |   |   return self.socket.setTimeout(milliseconds)
 |
@@ -136,17 +142,21 @@ use mono.net.socket
 |   [result<void>]shutdownWrite()
 |   |   return self.socket.shutdownWrite()
 |
+|   // Closes the connection for all copies of this stream
 |   [result<void>]close()
 |   |   return self.socket.close()
 
+// A port that accepts TCP connections, from tcp.listen
 [struct]TcpListener
 |   NetSocket socket = NetSocket()
 |
+|   // Waits for the next client
 |   [result<TcpStream>]accept()
 |   |   TcpStream client = TcpStream()
 |   |   client.socket = self.socket.accept()?
 |   |   return ok(client)
 |
+|   // The port it listens on. Useful after tcp.listen with port 0
 |   [result<i32>]localPort()
 |   |   return self.socket.localPort()
 |
@@ -154,10 +164,13 @@ use mono.net.socket
 |   [result<void>]setTimeout(i32: milliseconds)
 |   |   return self.socket.setTimeout(milliseconds)
 |
+|   // Stops listening. Connections that were already accepted stay open
 |   [result<void>]close()
 |   |   return self.socket.close()
 
+// TCP client and server. The code of an error goes to sockets.reason
 [namespace]tcp
+|   // Connects to host, a name or an address. The limit of waiting is left to the system
 |   [result<TcpStream>]connect(string: host, i32: port)
 |   |   TcpStream stream = TcpStream()
 |   |   stream.socket.connect(host, port, 1)?

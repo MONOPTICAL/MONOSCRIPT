@@ -2,13 +2,16 @@
 // nothing is taken from the environment, arguments or the process
 use mono.core.time, mono.core.maps, mono.json
 
+// Log records with a level and fields: log.create().info("started", {"port": "80"})
 [namespace]log
+|   // How important a record is, in ascending order
 |   [enum]Level
 |   |   Debug
 |   |   Info
 |   |   Warn
 |   |   Error
 |
+|   // One record of the log. log.format gives its text
 |   [struct]Record
 |   |   time.Timestamp at = time.fromUnix(0)
 |   |   Level level = Level.Info
@@ -22,6 +25,7 @@ use mono.core.time, mono.core.maps, mono.json
 |   |   map<string, string> common = {} @private
 |   |   i1 capturing = false @private
 |   |
+|   |   // Whether records of this level are written. Check it before preparing an expensive message
 |   |   [i1]enabled(Level: level) @pure
 |   |   |   return level->i32 >= self.level->i32
 |   |
@@ -34,6 +38,7 @@ use mono.core.time, mono.core.maps, mono.json
 |   |   |   child.common = maps.merge(self.common, fields)
 |   |   |   return child
 |   |
+|   |   // Writes a record if its level is enabled. A field with the same name replaces the one from with
 |   |   [void]write(Level: level, string: message, map<string, string>: fields)
 |   |   |   if !self.enabled(level): return
 |   |   |   Record r = Record()
@@ -45,20 +50,28 @@ use mono.core.time, mono.core.maps, mono.json
 |   |   |   |   if len(self.records) < 2147483647: push(self.records, r)
 |   |   |   else: eecho(log.format(r))
 |   |
+|   |   // Writes a Debug record
 |   |   [void]debug(string: message)
 |   |   |   self.write(Level.Debug, message, {})
+|   |   // Writes a Debug record with fields
 |   |   [void]debug(string: message, map<string, string>: fields)
 |   |   |   self.write(Level.Debug, message, fields)
+|   |   // Writes an Info record
 |   |   [void]info(string: message)
 |   |   |   self.write(Level.Info, message, {})
+|   |   // Writes an Info record with fields
 |   |   [void]info(string: message, map<string, string>: fields)
 |   |   |   self.write(Level.Info, message, fields)
+|   |   // Writes a Warn record
 |   |   [void]warn(string: message)
 |   |   |   self.write(Level.Warn, message, {})
+|   |   // Writes a Warn record with fields
 |   |   [void]warn(string: message, map<string, string>: fields)
 |   |   |   self.write(Level.Warn, message, fields)
+|   |   // Writes an Error record
 |   |   [void]error(string: message)
 |   |   |   self.write(Level.Error, message, {})
+|   |   // Writes an Error record with fields
 |   |   [void]error(string: message, map<string, string>: fields)
 |   |   |   self.write(Level.Error, message, fields)
 |
@@ -66,6 +79,7 @@ use mono.core.time, mono.core.maps, mono.json
 |   [Logger]create()
 |   |   return Logger()
 |
+|   // Writes to stderr, this level and above
 |   [Logger]create(Level: level)
 |   |   Logger logger = Logger()
 |   |   logger.level = level
@@ -84,6 +98,7 @@ use mono.core.time, mono.core.maps, mono.json
 |   |   |   line += " " + quoted(key) + "=" + quoted(r.fields[key])
 |   |   return line
 |
+|   // The level as it is written in a record: "DEBUG", "INFO", "WARN" or "ERROR"
 |   [string]levelName(Level: level) @pure
 |   |   match level
 |   |   |   Level.Debug: return "DEBUG"

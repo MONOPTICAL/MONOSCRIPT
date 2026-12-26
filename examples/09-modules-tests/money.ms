@@ -68,10 +68,6 @@ use
 |   assert_eq(sum, 1000)
 
 [void]share_between_nobody_panics() @test
-|   assert_panics([void]() -> check_share(0))
-
-[void]check_share(i32: people) @private
-|   if people > 0 
-|   |   _ ^= share(money(1), people)
-|   else
-|   |   panic("cannot share with zero or negative people")
+|   assert_panics([void]():
+|   |   _ ^= share(money(1), 0)
+|   )

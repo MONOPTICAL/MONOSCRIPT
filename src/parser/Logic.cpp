@@ -104,6 +104,8 @@ void Parser::consume(TokenType Token, const std::string &errMsg)
 {
     if (match(Token)) return;
 
+    if (Token == TokenType::Identifier && (check(TokenType::Keyword) || check(TokenType::Type)))
+        throwError("'" + current().value + "' is a reserved word and cannot be a name");
     throwError(errMsg);
 }
 
@@ -126,6 +128,20 @@ bool Parser::isEndOfLine() const
 /// @details Уровень отступа определяется количеством токенов типа Pipe в начале строки
 /// @param line Строка токенов, для которой нужно получить уровень отступа 
 /// @return Уровень отступа для данной строки токенов
+bool Parser::branchFollows(int indent)
+{
+    size_t next = lineIndex;
+    while (next < lines.size() && static_cast<size_t>(getIndentLevel(lines[next])) == lines[next].size()) next++;
+    if (next >= lines.size() || getIndentLevel(lines[next]) != indent) return false;
+    const auto& line = lines[next];
+    const Token& word = line[indent];
+    if (word.type != TokenType::Keyword || (word.value != "else" && word.value != "panic" && word.value != "finally")) return false;
+    if (word.value == "panic" && line.size() > static_cast<size_t>(indent) + 1 && line[indent + 1].type == TokenType::LeftParen) return false;
+    lineIndex = next;
+    tokenIndex = indent;
+    return true;
+}
+
 int Parser::getIndentLevel(const std::vector<Token>& line)
 {
     int indentLevel = 0;
@@ -352,7 +368,13 @@ std::shared_ptr<ASTNode> Parser::parsePostfix(std::shared_ptr<ASTNode> expressio
             else unwrap->fallback = parseBinary(1);
             break;
         }
-        if (check(TokenType::Arrow)) expression = parseCast(expression);
+        if (check(TokenType::Dot) || check(TokenType::LeftBracket)) { // f()?.name, f()?[0]: дальше по цепочке, как у f().name
+            auto root = std::make_shared<AccessExpression>();
+            root->line = line; root->column = column;
+            root->expression = expression;
+            expression = parseAccessChain(root);
+        }
+        else if (check(TokenType::Arrow)) expression = parseCast(expression);
     }
     return expression;
 }
@@ -830,6 +852,7 @@ std::shared_ptr<ASTNode> Parser::parsePrimaryBody()
             numberNode->isBoolLiteral = true;
 
             numberNode->line = lineIndex; numberNode->column = tokenIndex; // Устанавливаем строку и колонку для узла
+            if (check(TokenType::Arrow)) return parseCast(numberNode); // true->i32
             return numberNode; // Создаём узел булевого значения
         }
         else if (currentToken.value == "null") // Если токен - null

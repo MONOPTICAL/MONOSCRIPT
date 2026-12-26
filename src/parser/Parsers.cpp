@@ -597,8 +597,7 @@ std::shared_ptr<ASTNode> Parser::parseIf()
             if (elseOnSameLine) throwError("Unexpected 'else' after else branch");
         }
     }
-    else if (!isEndOfFile() && getIndentLevel(lines[lineIndex]) == indent) {
-        tokenIndex = indent;
+    else if (branchFollows(indent)) {
         if (current().value == "else") {
             advance();
             if (current().value == "if") {
@@ -1224,11 +1223,8 @@ std::shared_ptr<ASTNode> Parser::parseAttempt() {
         return parseBlock(indent + 1);
     };
     node->body = body();
-    while (!isEndOfFile() && getIndentLevel(lines[lineIndex]) == indent) {
-        tokenIndex = indent;
+    while (branchFollows(indent)) {
         const std::string kind = current().value;
-        if (kind == "panic" && peek().type == TokenType::LeftParen) break;
-        if (kind != "else" && kind != "panic" && kind != "finally") break;
         if (node->finallyBody) throwError("finally must be the last block of an attempt");
         if (kind == "finally") {
             advance();

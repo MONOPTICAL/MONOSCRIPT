@@ -3,11 +3,13 @@
 // The first record is not special: whether it is a header is up to you
 use mono.core.strings
 
+// CSV by RFC 4180: csv.parse and csv.line for whole texts, csv.Reader for text that comes in parts
 [namespace]csv
 |   // The whole text at once. A record is an array of fields, and records can have different lengths
 |   [result<array<array<string>>>]parse(string: text)
 |   |   return parseWith(text, ',')
 |
+|   // parse with another separator, for example ';' or '\t'
 |   [result<array<array<string>>>]parseWith(string: text, char: separator)
 |   |   Reader r = Reader()
 |   |   r.separator = separator
@@ -19,6 +21,7 @@ use mono.core.strings
 |   |   |   if len(records) < 2147483647: push(records, r.record)
 |   |   return ok(records)
 |
+|   // Where the reader stands inside a record. For the reader itself
 |   [enum]State
 |   |   Start    // before the first byte of a field
 |   |   Plain
@@ -161,6 +164,7 @@ use mono.core.strings
 |   [string]line(array<string>: fields)
 |   |   return lineWith(fields, ',')
 |
+|   // line with another separator, for example ';' or '\t'
 |   [string]lineWith(array<string>: fields, char: separator)
 |   |   array<string> parts = []
 |   |   for field in fields
