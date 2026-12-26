@@ -1,4 +1,5 @@
 use 
+|> arrays
 |> collections
 
 [namespace]maps
@@ -77,3 +78,16 @@ use
 |   |   for k in m
 |   |   |   result[k] = f(m[k])
 |   |   return result
+|
+|   // Ключи по возрастанию, O(n log n). Сам map держит порядок вставки
+|   [array<T>]sortedKeys<T, Q>(map<T, Q>: m)
+|   |   array<T> result = keys(m)
+|   |   arrays.sort(result)
+|   |   return result
+|
+|   // Свёртка по парам в порядке вставки, O(n)
+|   [A]fold<T, Q, A>(map<T, Q>: m, A: start, func: f(A: acc, T: key, Q: value) -> A)
+|   |   A acc = start
+|   |   for k in m
+|   |   |   acc = f(acc, k, m[k])
+|   |   return acc

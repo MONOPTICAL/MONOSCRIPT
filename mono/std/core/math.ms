@@ -211,3 +211,77 @@
 |   |   |   if e > 0
 |   |   |   |   b = checkedMul(b, b)?
 |   |   return ok(acc)
+|
+|   // Половина округляется к чётному, как в IEEE 754: 2.5 -> 2.0, 3.5 -> 4.0. В длинных суммах ошибка не копится
+|   [f64]roundEven(f64: x) @pure
+|   |   f64 low = floor(x)
+|   |   f64 rest = x - low
+|   |   if rest < 0.5: return low
+|   |   if rest > 0.5: return low + 1.0
+|   |   if rest != 0.5: return x // nan и бесконечность
+|   |   if fmod(low, 2.0) == 0.0: return low
+|   |   return low + 1.0
+|
+|   // До digits знаков после точки, от 0 до 300. Округляется точное двоичное значение, как в fmt.fixed:
+|   // 2.675 на самом деле чуть меньше, поэтому roundTo(2.675, 2) = 2.67
+|   [f64]roundTo(f64: x, i32: digits) @pure
+|   |   if digits < 0 or digits > 300: panic("roundTo: digits must be from 0 to 300")
+|   |   if !isFinite(x): return x
+|   |   return ms_parse_f64(ms_fmt_fixed(x, digits))
+|
+|   // Деление целых с округлением вниз, а не к нулю: floorDiv(-7, 2) = -4, а -7 / 2 = -3
+|   [T]floorDiv<T>(T: a, T: b) @pure
+|   |   T q = a / b
+|   |   if a % b != 0 and (a < 0) != (b < 0): q = (q - 1)->T
+|   |   return q
+|
+|   // Остаток со знаком делителя: floorMod(-7, 3) = 2, а -7 % 3 = -1. Удобно для индекса по кругу
+|   [T]floorMod<T>(T: a, T: b) @pure
+|   |   T r = a % b
+|   |   if r != 0 and (r < 0) != (b < 0): r = (r + b)->T
+|   |   return r
+|
+|   // ---------- Проверяемая арифметика для любого целого типа ----------
+|   // Оба числа одного типа, результат того же типа. Код ошибки 1: не влезло, 2: деление на ноль
+|   // или отрицательная степень. checkedAdd и другие выше считают только в i64
+|
+|   [result<T>]tryAdd<T>(T: a, T: b) @pure
+|   |   T r = (a + b)->T
+|   |   if (b >= 0) != (r >= a): return err(1, "integer overflow")
+|   |   return ok(r)
+|
+|   [result<T>]trySub<T>(T: a, T: b) @pure
+|   |   T r = (a - b)->T
+|   |   if (b >= 0) != (r <= a): return err(1, "integer overflow")
+|   |   return ok(r)
+|
+|   [result<T>]tryMul<T>(T: a, T: b) @pure
+|   |   T zero = 0
+|   |   if a == 0 or b == 0: return ok(zero)
+|   |   if b < 0 and b + 1 == 0: return trySub(zero, a) // r / -1 ниже само может не влезть
+|   |   T r = (a * b)->T
+|   |   T back = r / b
+|   |   if back != a: return err(1, "integer overflow")
+|   |   return ok(r)
+|
+|   [result<T>]tryDiv<T>(T: a, T: b) @pure
+|   |   T zero = 0
+|   |   if b == 0: return err(2, "division by zero")
+|   |   if b < 0 and b + 1 == 0: return trySub(zero, a)
+|   |   T q = a / b
+|   |   return ok(q)
+|
+|   [result<T>]tryNeg<T>(T: a) @pure
+|   |   T zero = 0
+|   |   return trySub(zero, a)
+|
+|   [result<T>]tryPow<T>(T: base, i32: exponent) @pure
+|   |   if exponent < 0: return err(2, "negative exponent")
+|   |   T acc = 1
+|   |   T b = base
+|   |   i32 e = exponent
+|   |   while e > 0
+|   |   |   if e % 2 == 1: acc = tryMul(acc, b)?
+|   |   |   e = e / 2
+|   |   |   if e > 0: b = tryMul(b, b)?
+|   |   return ok(acc)

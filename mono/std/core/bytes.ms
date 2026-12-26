@@ -165,3 +165,123 @@
 |   
 |   [void]appendU64LE(u64: value)
 |   |   ms_bytes_append_uint(self.data, 8, value, false)
+|
+|   // Знаковые числа и числа с плавающей точкой, IEEE 754. nan проходит туда и обратно вместе со своими битами
+|
+|   [result<i16>]readI16BE(i32: offset) @pure
+|   |   u16 raw = self.readU16BE(offset)?
+|   |   i16 value = raw->i16
+|   |   return ok(value)
+|
+|   [result<void>]writeI16BE(i32: offset, i16: value)
+|   |   u16 raw = value->u16
+|   |   return self.writeU16BE(offset, raw)
+|
+|   [void]appendI16BE(i16: value)
+|   |   u16 raw = value->u16
+|   |   self.appendU16BE(raw)
+|
+|   [result<i32>]readI32BE(i32: offset) @pure
+|   |   u32 raw = self.readU32BE(offset)?
+|   |   i32 value = raw->i32
+|   |   return ok(value)
+|
+|   [result<void>]writeI32BE(i32: offset, i32: value)
+|   |   u32 raw = value->u32
+|   |   return self.writeU32BE(offset, raw)
+|
+|   [void]appendI32BE(i32: value)
+|   |   u32 raw = value->u32
+|   |   self.appendU32BE(raw)
+|
+|   [result<i64>]readI64BE(i32: offset) @pure
+|   |   u64 raw = self.readU64BE(offset)?
+|   |   i64 value = raw->i64
+|   |   return ok(value)
+|
+|   [result<void>]writeI64BE(i32: offset, i64: value)
+|   |   u64 raw = value->u64
+|   |   return self.writeU64BE(offset, raw)
+|
+|   [void]appendI64BE(i64: value)
+|   |   u64 raw = value->u64
+|   |   self.appendU64BE(raw)
+|
+|   [result<float>]readF32BE(i32: offset) @pure
+|   |   u32 raw = self.readU32BE(offset)?
+|   |   return ok(ms_f32_from_bits(raw))
+|
+|   [result<void>]writeF32BE(i32: offset, float: value)
+|   |   return self.writeU32BE(offset, ms_f32_bits(value))
+|
+|   [void]appendF32BE(float: value)
+|   |   self.appendU32BE(ms_f32_bits(value))
+|
+|   [result<f64>]readF64BE(i32: offset) @pure
+|   |   u64 raw = self.readU64BE(offset)?
+|   |   return ok(ms_f64_from_bits(raw))
+|
+|   [result<void>]writeF64BE(i32: offset, f64: value)
+|   |   return self.writeU64BE(offset, ms_f64_bits(value))
+|
+|   [void]appendF64BE(f64: value)
+|   |   self.appendU64BE(ms_f64_bits(value))
+|
+|   [result<i16>]readI16LE(i32: offset) @pure
+|   |   u16 raw = self.readU16LE(offset)?
+|   |   i16 value = raw->i16
+|   |   return ok(value)
+|
+|   [result<void>]writeI16LE(i32: offset, i16: value)
+|   |   u16 raw = value->u16
+|   |   return self.writeU16LE(offset, raw)
+|
+|   [void]appendI16LE(i16: value)
+|   |   u16 raw = value->u16
+|   |   self.appendU16LE(raw)
+|
+|   [result<i32>]readI32LE(i32: offset) @pure
+|   |   u32 raw = self.readU32LE(offset)?
+|   |   i32 value = raw->i32
+|   |   return ok(value)
+|
+|   [result<void>]writeI32LE(i32: offset, i32: value)
+|   |   u32 raw = value->u32
+|   |   return self.writeU32LE(offset, raw)
+|
+|   [void]appendI32LE(i32: value)
+|   |   u32 raw = value->u32
+|   |   self.appendU32LE(raw)
+|
+|   [result<i64>]readI64LE(i32: offset) @pure
+|   |   u64 raw = self.readU64LE(offset)?
+|   |   i64 value = raw->i64
+|   |   return ok(value)
+|
+|   [result<void>]writeI64LE(i32: offset, i64: value)
+|   |   u64 raw = value->u64
+|   |   return self.writeU64LE(offset, raw)
+|
+|   [void]appendI64LE(i64: value)
+|   |   u64 raw = value->u64
+|   |   self.appendU64LE(raw)
+|
+|   [result<float>]readF32LE(i32: offset) @pure
+|   |   u32 raw = self.readU32LE(offset)?
+|   |   return ok(ms_f32_from_bits(raw))
+|
+|   [result<void>]writeF32LE(i32: offset, float: value)
+|   |   return self.writeU32LE(offset, ms_f32_bits(value))
+|
+|   [void]appendF32LE(float: value)
+|   |   self.appendU32LE(ms_f32_bits(value))
+|
+|   [result<f64>]readF64LE(i32: offset) @pure
+|   |   u64 raw = self.readU64LE(offset)?
+|   |   return ok(ms_f64_from_bits(raw))
+|
+|   [result<void>]writeF64LE(i32: offset, f64: value)
+|   |   return self.writeU64LE(offset, ms_f64_bits(value))
+|
+|   [void]appendF64LE(f64: value)
+|   |   self.appendU64LE(ms_f64_bits(value))

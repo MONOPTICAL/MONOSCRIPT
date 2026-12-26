@@ -232,12 +232,15 @@ The language already has functions, modules, arrays, maps, structs, generics, la
 
 | Module | What it covers |
 |---|---|
-| `mono.core.strings`, `parse`, `math`, `bytes` | text, numbers, binary data |
+| `mono.core.strings`, `parse`, `math`, `bytes` | text, numbers, checked arithmetic, binary data |
+| `mono.text.utf8`, `mono.text.unicode` | code points, safe slices, case and normalization |
+| `mono.encoding` | hex, Base64, Base64url |
 | `mono.fmt` | number bases, fixed decimals, alignment |
 | `mono.log` | log records with levels and fields |
 | `mono.core.fs`, `path`, `os`, `time` | files, paths, arguments, clocks |
-| `mono.core.arrays`, `maps`, `option` | collections and optional fields |
-| `mono.json` | parse and write JSON |
+| `mono.core.arrays`, `maps`, `collections`, `option` | sorting, search, grouping, sets, queues, optional fields |
+| `mono.random` | repeatable numbers for tests, secure bytes from the system |
+| `mono.json`, `mono.csv` | JSON, JSON Lines and CSV, whole or in parts |
 | `mono.net.tcp`, `mono.net.udp` | blocking IPv4 and IPv6 sockets, line and block reads |
 | `mono.net.url` | parse and build URLs, relative links, query parameters |
 | `mono.net.http`, `mono.net.httpserver` | HTTP and HTTPS client, HTTP/1.1 server |

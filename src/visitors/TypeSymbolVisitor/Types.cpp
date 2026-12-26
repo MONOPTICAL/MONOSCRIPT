@@ -201,8 +201,11 @@ void TypeSymbolVisitor::visit(IdentifierNode& node)
 // char не число: неявно не приводится, а явно только в целое и из целого
 void TypeSymbolVisitor::checkCharCast(ASTNode& node)
 {
-    if (!node.inferredType || !node.implicitCastTo) return;
-    const std::string from = node.inferredType->toString(), to = node.implicitCastTo->toString();
+    if (node.inferredType && node.implicitCastTo) checkCast(node.inferredType->toString(), node.implicitCastTo->toString(), node);
+}
+
+void TypeSymbolVisitor::checkCast(const std::string& from, const std::string& to, ASTNode& node)
+{
     if (from == to) return;
 
     const bool integerFrom = getTypeRank(from) > 0 && !isFloatType(from);

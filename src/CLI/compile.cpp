@@ -62,8 +62,12 @@ bool emitExecutable(llvm::Module* module, const std::string& outputPath) {
     std::cout << "Стандартная библиотека: " << stdlibPath << std::endl;
 #endif
 
-    for (const auto& name : ForeignLibraries::collect(*module))
+    for (const auto& name : ForeignLibraries::collect(*module)) {
+#if defined(_WIN32)
+        if (name == "c") continue; // libc.a в MinGW нет, а UCRT gcc подключает сам
+#endif
         linkArgs.push_back("-l" + name);
+    }
     if (ForeignLibraries::needsMonoVM(*module)) {
         const std::string path = ForeignLibraries::findMonoVM();
         if (path.empty()) {

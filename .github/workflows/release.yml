@@ -188,6 +188,7 @@ jobs:
           python -I tests/monosafe/check.py ./ms.exe
           python -I tests/http_client.py ./ms.exe
           python -I tests/http_features.py ./ms.exe
+          python -I tests/text_data.py ./ms.exe
           python -I tests/http_server.py ./ms.exe
 
       - name: Package
@@ -221,6 +222,7 @@ jobs:
           fi
           python -I tests/http_client.py staging/bin/ms.exe
           python -I tests/http_features.py staging/bin/ms.exe
+          python -I tests/text_data.py staging/bin/ms.exe
           python -I tests/http_server.py staging/bin/ms.exe
           (cd staging && "/c/Program Files/7-Zip/7z.exe" a -tzip -bd "../$ASSET" . >/dev/null)
           sha256sum "$ASSET" > "$ASSET.sha256"

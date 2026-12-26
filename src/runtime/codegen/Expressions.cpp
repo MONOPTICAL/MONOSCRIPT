@@ -360,6 +360,13 @@ llvm::Value* Expressions::handleUnaryOperation(CodeGenContext& context, UnaryOpN
         operand = TypeConversions::applyImplicitCast(context, operand, node.operand->implicitCastTo, "operand", TypeConversions::isUnsignedNode(node.operand));
     }
     
+    // x->T: у char байт без знака, у остальных знак берётся из типа до каста
+    if (node.op == "cast") {
+        const auto from = node.operand->implicitCastTo ? node.operand->implicitCastTo : node.operand->inferredType;
+        const bool isUnsigned = from && (isUnsignedTypeName(from->toString()) || from->toString() == "char");
+        return TypeConversions::applyImplicitCast(context, operand, node.castType, "cast", isUnsigned);
+    }
+
     // r?: propagate an error using the caller's result layout; unwrap on success.
     if (node.op == "try") {
         auto sourceLayout = context.getResultStruct(node.operand->inferredType);

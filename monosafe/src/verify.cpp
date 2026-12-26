@@ -160,6 +160,17 @@ class Analysis {
         return answer;
     }
 
+    // Дробное в целое
+    Value truncated(const Value& number, const std::string& type, const z3::expr& path) {
+        if (!number || !always(path,fits(*number,type))) return {};
+        const auto width = integerWidth(type);
+        ctx.set_rounding_mode(z3::RTZ);
+        auto whole = width==1 ? bit(z3::abs(*number) >= z3::fpa_to_fpa(ctx.fpa_val(1.0),number->get_sort())) :
+            isUnsignedTypeName(type) ? z3::fpa_to_ubv(*number,width) : z3::fpa_to_sbv(*number,width);
+        ctx.set_rounding_mode(z3::RNE);
+        return whole;
+    }
+
     // приобразования ast выражение в z3 выражение
     Value eval(const Node& n, const Env& env, const z3::expr& path) {
 
@@ -175,13 +186,7 @@ class Analysis {
 
         const auto from = rawType(n);
         if (isFloat(from)) { // Каст дробного: значение знаем, только если оно точно влезло
-            auto number = evalReal(n,env,path);
-            if (!number || !always(path,fits(*number,typeOf(n)))) return {};
-            ctx.set_rounding_mode(z3::RTZ);
-            auto whole = width==1 ? bit(z3::abs(*number) >= z3::fpa_to_fpa(ctx.fpa_val(1.0),number->get_sort())) :
-                isUnsignedTypeName(typeOf(n)) ? z3::fpa_to_ubv(*number,width) : z3::fpa_to_sbv(*number,width);
-            ctx.set_rounding_mode(z3::RNE);
-            return whole;
+            return truncated(evalReal(n,env,path),typeOf(n),path);
         }
         if (!isIntegerTypeName(from)) return {};
         auto value = evalRaw(n,env,path);
@@ -221,7 +226,15 @@ class Analysis {
         } else if (auto id = identifier(n); !id.empty()) {
             if (auto it = env.floats.find(id); it != env.floats.end()) value = it->second;
         } else if (auto it = env.fields.find(placeAt(n,env,path)); it != env.fields.end()) value = it->second;
-        else if (auto u = dynamic_cast<UnaryOpNode*>(n.get()); u && u->op=="neg") {
+        else if (auto u = dynamic_cast<UnaryOpNode*>(n.get()); u && u->op=="cast") {
+            const auto inner = typeOf(u->operand);
+            if (isFloat(inner)) value = evalReal(u->operand,env,path);
+            else if (auto whole = eval(u->operand,env,path)) {
+                auto sort = real(ctx.fpa_val(0.0),from).get_sort();
+                value = inner=="i1" || isUnsignedTypeName(inner) ? z3::ubv_to_fpa(*whole,sort) : z3::sbv_to_fpa(*whole,sort);
+            }
+            if (value) value = real(*value,from);
+        } else if (auto u = dynamic_cast<UnaryOpNode*>(n.get()); u && u->op=="neg") {
             if (auto v = evalReal(u->operand,env,path)) value = -*v;
         } else if (auto b = dynamic_cast<BinaryOpNode*>(n.get()); b && !b->overload) {
             auto both = operands(*b,env,path);
@@ -392,8 +405,11 @@ class Analysis {
         }
         // Обрабатываем унарные операции
         else if (auto u = dynamic_cast<UnaryOpNode*>(n.get())) {
+            const auto inner = typeOf(u->operand);
+            if (u->op == "cast" && isFloat(inner)) return truncated(evalReal(u->operand,env,path),rawType(n),path);
             auto v = eval(u->operand, env, path);
             if (!v) return {};
+            if (u->op == "cast") value = cast(*v,inner,integerWidth(rawType(n)));
             if (u->op == "neg") value = -(*v);
             if (u->op == "not") value = bit(!truth(*v));
             if (u->op == "bnot") value = ~(*v);
@@ -545,13 +561,22 @@ class Analysis {
     // memory operations have no such runtime guarantee.
     void calls(const Node& n, Env& env, z3::expr& path) {
         inside(n,env,path);
-        if (!n || path.is_false() || !isFloat(rawType(n)) || !isIntegerTypeName(typeOf(n))) return;
+        if (!n || path.is_false()) return;
+        if (auto u = dynamic_cast<UnaryOpNode*>(n.get()); u && u->op=="cast" && isFloat(typeOf(u->operand)) && isIntegerTypeName(rawType(n)))
+            castRange(n,evalSpanning(u->operand,env,path),rawType(n),path);
+        if (!isFloat(rawType(n)) || !isIntegerTypeName(typeOf(n))) return;
+        castRange(n,evalSpanning(n,env,path),typeOf(n),path);
+    }
+    Value evalSpanning(const Node& n, const Env& env, const z3::expr& path) {
         spanning = true;
         auto number = evalReal(n,env,path);
         spanning = false;
-        auto valid = number ? Value(fits(*number,typeOf(n))) : Value{};
+        return number;
+    }
+    void castRange(const Node& n, const Value& number, const std::string& type, z3::expr& path) {
+        auto valid = number ? Value(fits(*number,type)) : Value{};
         if (dynamic_cast<FloatNumberNode*>(n.get()) && valid && valid->simplify().is_true()) return;
-        check(n,{},"cast range for " + typeOf(n),path,valid);
+        check(n,{},"cast range for " + type,path,valid);
         if (valid) path = path && *valid;
     }
 

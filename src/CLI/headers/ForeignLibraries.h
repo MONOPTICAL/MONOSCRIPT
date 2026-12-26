@@ -44,6 +44,7 @@ inline std::string findMonoVM() {
 
 inline std::string fileName(const std::string& library) {
 #ifdef _WIN32
+    if (library == "c" || library == "m") return "ucrtbase.dll";
     return library + ".dll";
 #else
     if (library == "c") return "libc.so.6";

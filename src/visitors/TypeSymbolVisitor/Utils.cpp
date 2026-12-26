@@ -303,7 +303,7 @@ static std::string getOperation(const std::string& op, const std::string& type) 
 // Рекурсивно выставляет implicitCastTo для всех чисел, если их тип меньше чем targetType
 void TypeSymbolVisitor::castAllNumbersToType(const std::shared_ptr<ASTNode>& node, const std::string& targetType) {
     if (!node) return;
-    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node); unary && unary->op == "try") {
+    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node); unary && isOpaque(*unary)) {
         if (!unary->implicitCastTo && unary->inferredType->toString() != targetType &&
             getTypeRank(unary->inferredType->toString()) > 0)
             unary->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
@@ -462,7 +462,7 @@ void TypeSymbolVisitor::checkLiteralValues(const std::shared_ptr<ASTNode>& node,
     __int128 low = 0, high = 0;
     const auto value = literalValue(node, low, high);
     if (value && fitsInteger(targetType, low, high)) return;
-    if (unary && unary->op != "try") checkLiteralValues(unary->operand, targetType);
+    if (unary && !isOpaque(*unary)) checkLiteralValues(unary->operand, targetType);
     if (bin) { checkLiteralValues(bin->left, targetType); checkLiteralValues(bin->right, targetType); }
     if (!value || fitsInteger(targetType, std::min<__int128>(*value, 0), std::max<__int128>(*value, 0))) return;
     // Литералы по одному проверяет castAndValidate, сюда доходит только результат операции
@@ -488,7 +488,7 @@ bool checkIntLimits(const std::string& type, int64_t value) {
 // Второй проход: кастим и валидируем (для не-auto)
 void TypeSymbolVisitor::castAndValidate(const std::shared_ptr<ASTNode>& node, const std::string& targetType, TypeSymbolVisitor* visitor) {
     if (!node) return;
-    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node); unary && unary->op == "try") {
+    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node); unary && isOpaque(*unary)) {
         if (!unary->implicitCastTo && unary->inferredType->toString() != targetType &&
             getTypeRank(unary->inferredType->toString()) > 0)
             unary->implicitCastTo = std::make_shared<SimpleTypeNode>(targetType);
@@ -573,7 +573,7 @@ std::string TypeSymbolVisitor::resolveExprType(const std::shared_ptr<ASTNode>& n
     }
 
     if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) {
-        if (unary->op == "try") return unary->inferredType->toString();
+        if (isOpaque(*unary)) return unary->inferredType->toString();
         if (unary->op == "not" || unary->op == "nullcheck") return "i1";
         return resolveExprType(unary->operand);
     }
@@ -657,7 +657,8 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
         // Явный каст компилятор не трогает, он должен давать ровно нужный тип.
         // Кроме расширения без знака: (x)->u8 в u64 дополняется нулями и значения не меняет
         const bool unsignedWidening = isUnsignedTypeName(sourceType) && isUnsignedTypeName(targetType) && isLosslessInt(sourceType, targetType);
-        if (node->implicitCastTo && !unsignedWidening && !(bin && (bin->op == "and" || bin->op == "or")))
+        auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node);
+        if ((node->implicitCastTo || (unary && unary->op == "cast")) && !unsignedWidening && !(bin && (bin->op == "and" || bin->op == "or")))
             LogError(errorPrefix + "Type mismatch: expected " + targetType + ", got " + sourceType, node);
 
         if (sourceRank > targetRank)
@@ -690,7 +691,7 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
 
     // Логические выражения: операнды приводим друг к другу, а не к нужному типу
     if ((bin && isBooleanOperator(bin->op)) ||
-        (std::dynamic_pointer_cast<UnaryOpNode>(node) && sourceType == "i1" && std::dynamic_pointer_cast<UnaryOpNode>(node)->op != "neg" && std::dynamic_pointer_cast<UnaryOpNode>(node)->op != "try")) {
+        (std::dynamic_pointer_cast<UnaryOpNode>(node) && sourceType == "i1" && std::dynamic_pointer_cast<UnaryOpNode>(node)->op != "neg" && !isOpaque(*std::dynamic_pointer_cast<UnaryOpNode>(node)))) {
         std::shared_ptr<ASTNode> expression = node;
         castNumbersInBinaryTree(expression, "auto");
         node->inferredType = registry.findType("i1");
@@ -712,7 +713,7 @@ void TypeSymbolVisitor::checkConversion(const std::shared_ptr<ASTNode>& node, co
 // Первый проход: ищем максимальный rank
 void TypeSymbolVisitor::findMaxRank(const std::shared_ptr<ASTNode>& node, int& maxRank) {
     if (!node) return;
-    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node); unary && unary->op == "try") {
+    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node); unary && isOpaque(*unary)) {
         auto type = unary->implicitCastTo ? unary->implicitCastTo : unary->inferredType;
         maxRank = std::max(maxRank, getTypeRank(type->toString()));
         return;

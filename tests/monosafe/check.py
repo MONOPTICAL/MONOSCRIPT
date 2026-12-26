@@ -21,7 +21,7 @@ def check(name, expected, *flags, status=0):
 help_text = subprocess.check_output([ms, "--help"], text=True)
 assert "--verify-strict" in help_text and "MONOSAFE" in help_text
 for name, count in {
-    "proven": 4, "logic": 4, "divide": 5, "panic": 0, "unknown": 1,
+    "proven": 4, "casts": 2, "logic": 4, "divide": 5, "panic": 0, "unknown": 1,
     "callback": 1, "filter": 4,
     "method_valid": 3, "array": 2, "memory": 3, "array_ops": 9, "capacity": 5, "compare": 1,
     "heap": 2, "skip": 1, "while_empty": 0, "adjacent": 4, "substring": 5, "modular": 2, "socket": 12, "method_nested": 2, "leaked_address": 4, "invariants": 10, "tasks": 3, "asserts": 10, "range_append": 10, "partial_condition": 39, "fields": 34, "array_types": 7,
@@ -37,8 +37,10 @@ for target in ("linux", "windows"):
 for path in ("mono/std/json.ms", "tests/frontend/examples/stack_vm.ms"):
     check(here.parent.parent / path, " proven, 0 possible violations, 0 unknown", "--verify-strict")
 
-# Разбор и запись чисел, журнал, часы
-for path in ("mono/std/core/parse.ms", "mono/std/fmt.ms", "mono/std/log.ms", "tests/monosafe/clock.ms"):
+# Разбор и запись чисел, журнал, часы, текст и двоичные данные
+for path in ("mono/std/core/parse.ms", "mono/std/fmt.ms", "mono/std/log.ms", "tests/monosafe/clock.ms",
+             "mono/std/core/bytes.ms", "mono/std/text/utf8.ms", "mono/std/text/unicode.ms", "mono/std/encoding.ms",
+             "mono/std/csv.ms", "mono/std/random.ms"):
     check(here.parent.parent / path, " proven, 0 possible violations, 0 unknown", "--verify-strict")
 
 # И сами строки std, и программа со StringBuilder

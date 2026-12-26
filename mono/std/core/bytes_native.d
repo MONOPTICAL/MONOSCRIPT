@@ -215,10 +215,9 @@ extern(C) MsArray* ms_bytes_from_string(const char* str) nothrow @nogc
     return result;
 }
 
-// Строка из байт. Ошибка 1: нулевой байт, строка в языке его хранить не может
 // Сколько байт с начала это правильный UTF-8. Отвергает и длинные записи короткого символа (C0 AF вместо "/"):
 // ими обходят проверки по байтам. Ещё суррогаты и всё, что больше U+10FFFF
-private size_t validUtf8(const(ubyte)* s, size_t length) nothrow @nogc
+package(mono.std) size_t validUtf8(const(ubyte)* s, size_t length) nothrow @nogc
 {
     size_t i = 0;
     while (i < length)
@@ -251,6 +250,7 @@ private size_t validUtf8(const(ubyte)* s, size_t length) nothrow @nogc
     return length;
 }
 
+// Строка из байт. Ошибка 1: нулевой байт, строка в языке его хранить не может
 extern(C) MsResult!(char*)* ms_bytes_to_string(MsArray* array, MsPanicContext* panic) nothrow @nogc
 {
     import core.stdc.string : memchr, memcpy;
@@ -270,3 +270,9 @@ extern(C) MsResult!(char*)* ms_bytes_to_string(MsArray* array, MsPanicContext* p
         memcpy(str, array.data, array.length);
     return resultOk!(char*)(str);
 }
+
+// Биты числа с плавающей точкой как целое и обратно
+extern(C) ulong ms_f64_bits(double value) nothrow @nogc { return *cast(ulong*) &value; }
+extern(C) double ms_f64_from_bits(ulong bits) nothrow @nogc { return *cast(double*) &bits; }
+extern(C) uint ms_f32_bits(float value) nothrow @nogc { return *cast(uint*) &value; }
+extern(C) float ms_f32_from_bits(uint bits) nothrow @nogc { return *cast(float*) &bits; }

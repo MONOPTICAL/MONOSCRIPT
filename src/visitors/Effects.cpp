@@ -56,7 +56,8 @@ Set primitive(const FunctionNode& f) {
         {"ms_fs_remove_all",{"fs.delete"}},
         {"ms_bytes_resize",{"state.mutate"}}, {"ms_bytes_append",{"state.mutate"}},
         {"ms_bytes_write_uint",{"state.mutate"}}, {"ms_bytes_append_uint",{"state.mutate"}},
-        {"ms_bytes_zeroed",{}}, {"ms_bytes_slice",{}}, {"ms_bytes_to_string",{}}, {"gc_collect",{}}
+        {"ms_bytes_zeroed",{}}, {"ms_bytes_slice",{}}, {"ms_bytes_to_string",{}}, {"gc_collect",{}},
+        {"ms_random_bytes",{"random"}}
     };
     // MonoVM ничего плагину не даёт. Всё, что он может, это поменять массив, который ему передали
     if (!f.pluginPath.empty()) return pluginChangesArguments(f) ? Set{"state.mutate"} : Set{};

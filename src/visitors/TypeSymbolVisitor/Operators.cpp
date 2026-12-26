@@ -28,7 +28,7 @@ std::shared_ptr<ASTNode> toStringHandler(std::shared_ptr<ASTNode>& node, TypeSym
             literal->inferredType = charType;
             callNode = std::make_shared<CallNode>("toString_char", std::vector<std::shared_ptr<ASTNode>>{literal});
         }
-        else if(numberNode->isBoolLiteral)
+        else if(numberNode->isBoolLiteral || (numberNode->implicitCastTo && type->toString() == "i1"))
             callNode = std::make_shared<CallNode>(
                 "toString_bool",
                 std::vector<std::shared_ptr<ASTNode>>{
@@ -38,7 +38,8 @@ std::shared_ptr<ASTNode> toStringHandler(std::shared_ptr<ASTNode>& node, TypeSym
         else
         {
             // Литерал печатаем как число: "n=" + 1 это n=1
-            const bool isLong = type->toString() == "i64";
+            const std::string typeName = type->toString();
+            const bool isLong = typeName == "i64" || typeName == "u32" || typeName == "u64"; // Литерал u64 не больше i64
             auto literalType = std::make_shared<SimpleTypeNode>(isLong ? "i64" : "i32");
             auto literal = std::make_shared<NumberNode>(numberNode->value, literalType);
             literal->inferredType = literalType; // Этот узел семантика не обходит, а кодген читает его тип
@@ -69,7 +70,7 @@ std::shared_ptr<ASTNode> toStringHandler(std::shared_ptr<ASTNode>& node, TypeSym
     } else if (std::dynamic_pointer_cast<BinaryOpNode>(node) || std::dynamic_pointer_cast<UnaryOpNode>(node)) {
         auto binary = std::dynamic_pointer_cast<BinaryOpNode>(node);
         auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node);
-        const bool isBoolean = (unary && unary->op != "neg" && unary->op != "try" && unary->op != "bnot") ||
+        const bool isBoolean = (unary && unary->op != "neg" && !isOpaque(*unary) && unary->op != "bnot") ||
             (binary && (binary->op.starts_with("icmp_") || binary->op.starts_with("fcmp_") ||
                         binary->op.starts_with("strcmp_") || binary->op == "and" || binary->op == "or"));
 

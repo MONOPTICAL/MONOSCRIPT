@@ -196,6 +196,17 @@
 |   |   if start >= 0 and start <= len(text) and len(parts) < 2147483647: push(parts, substr(text, start, len(text) - start))
 |   |   return parts
 |
+|   // Обратное к split. Время O(n log k) для k частей, а не квадрат, как у += в цикле
+|   [string]join(array<string>: parts, string: separator) @pure
+|   |   return joinRange(parts, separator, 0, len(parts))
+|
+|   // Делит пополам, чтобы каждая буква копировалась log k раз
+|   [string]joinRange(array<string>: parts, string: separator, i32: lo, i32: hi) @pure @private
+|   |   if lo < 0 or lo >= hi or hi > len(parts): return ""
+|   |   if hi - lo == 1: return parts[lo]
+|   |   i32 middle = lo + (hi - lo) / 2
+|   |   return joinRange(parts, separator, lo, middle) + separator + joinRange(parts, separator, middle, hi)
+|
 |   [string]reverse(string: text) @pure
 |   |   ensures len(result) == len(text)
 |   |   const i32 n = len(text)

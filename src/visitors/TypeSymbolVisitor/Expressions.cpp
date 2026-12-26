@@ -6,7 +6,7 @@ std::shared_ptr<TypeNode> functionTypeOf(const FunctionNode& function); // Types
 bool isLiteralExpression(const std::shared_ptr<ASTNode>& node) {
     if (auto number = std::dynamic_pointer_cast<NumberNode>(node)) return !number->isCharLiteral;
     if (std::dynamic_pointer_cast<FloatNumberNode>(node)) return true;
-    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) return isLiteralExpression(unary->operand);
+    if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(node)) return unary->op != "cast" && isLiteralExpression(unary->operand);
     if (auto binary = std::dynamic_pointer_cast<BinaryOpNode>(node)) return isLiteralExpression(binary->left) && isLiteralExpression(binary->right);
     return false;
 }
@@ -270,7 +270,7 @@ void TypeSymbolVisitor::lowerPipe(BinaryOpNode& node) {
     std::shared_ptr<ASTNode> core = node.right;
     std::vector<std::shared_ptr<UnaryOpNode>> unwraps;
     while (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(core)) {
-        if (unary->op != "try") break;
+        if (!isOpaque(*unary)) break; // x |> f()->i32: каст относится к ответу f
         unwraps.push_back(unary);
         core = unary->operand;
     }
@@ -321,6 +321,35 @@ void TypeSymbolVisitor::lowerPipe(BinaryOpNode& node) {
     node.pipe = lowered;
     node.inferredType = node.tap ? sourceType : (lowered->implicitCastTo ? lowered->implicitCastTo : lowered->inferredType);
     node.implicitCastTo = savedCast;
+}
+
+// x->T: операнд считается в своём типе и только потом приводится
+void TypeSymbolVisitor::visitCast(UnaryOpNode& node) {
+    auto& operand = node.operand;
+    auto bin = std::dynamic_pointer_cast<BinaryOpNode>(operand);
+    auto unary = std::dynamic_pointer_cast<UnaryOpNode>(operand);
+    std::string from = operand->implicitCastTo || operand->inferredType ? resolveExprType(operand) : "";
+    if (from.empty() && operand->inferredType) from = operand->inferredType->toString();
+
+    const bool arithmetic = (bin && !bin->overload && bin->op != "|>" && bin->op != "ptrdiff") ||
+                            (unary && !isOpaque(*unary) && unary->op != "nullcheck");
+    if (arithmetic && getTypeRank(from) > 0) {
+        const auto cast = operand->implicitCastTo;
+        // (1 / 2)->f64 это 0.5: одни литералы считаются сразу в дробном типе
+        const bool fraction = isFloatType(node.castType->toString()) && isLiteralExpression(operand);
+        castNumbersInBinaryTree(operand, fraction ? node.castType->toString() : "auto");
+        operand->implicitCastTo = cast;
+        if (from == "i1") operand->inferredType = registry.findType("i1"); // У сравнений приведение оставляет тип операндов
+    }
+
+    auto source = operand->implicitCastTo ? operand->implicitCastTo : operand->inferredType;
+    const std::string type = source ? source->toString() : "this value";
+    if (unary && unary->op == "try" && type == "void") LogError("Cannot cast void after postfix '?'", node.shared_from_this());
+    if (getTypeRank(type) == 0 && type != "char" && !enumTypeNames().count(type))
+        LogError("Cannot cast " + type + " to " + node.castType->toString(), node.shared_from_this());
+    checkCast(type, node.castType->toString(), node);
+    node.inferredType = node.castType;
+    checkCharCast(node);
 }
 
 void TypeSymbolVisitor::visit(UnaryOpNode& node) {
@@ -375,13 +404,18 @@ void TypeSymbolVisitor::visit(UnaryOpNode& node) {
         return;
     }
 
+    if (node.op == "cast") {
+        visitCast(node);
+        return;
+    }
+
     // char не число: сначала каст
     if (operandType && operandType->toString() == "char" && !node.operand->implicitCastTo)
         LogError("Unsupported operand type for unary operator: char, use ->i32", node.shared_from_this());
 
     // !f()? и -f()?: тип даёт значение внутри result, а каст, если он есть, уже применён к нему
     auto unwrapped = std::dynamic_pointer_cast<UnaryOpNode>(node.operand);
-    if (unwrapped && unwrapped->op == "try" && (node.op == "!" || node.op == "-")) {
+    if (unwrapped && isOpaque(*unwrapped) && (node.op == "!" || node.op == "-")) {
         if (unwrapped->implicitCastTo) operandType = unwrapped->implicitCastTo;
         const std::string type = operandType ? operandType->toString() : "";
         if (node.op == "!" ? type != "i1" : type == "i1" || !(isIntegerTypeName(type) || isFloatType(type)))

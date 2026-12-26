@@ -658,3 +658,52 @@ args = ["ptr<void>"]
 name = "ms_gate_join"
 ret = "void"
 args = ["ptr<void>"]
+
+[[function]]
+name = "ms_utf8_error"
+pure = true
+ret = "i32"
+args = ["string"]
+
+[[function]]
+name = "ms_unicode_version"
+panic_context = true
+pure = true
+ret = "string"
+args = []
+
+[[function]]
+name = "ms_unicode_map"
+panic_context = true
+pure = true
+ret = "string"
+args = ["string", "i32"]
+
+[[function]]
+name = "ms_f64_bits"
+pure = true
+ret = "u64"
+args = ["f64"]
+
+[[function]]
+name = "ms_f64_from_bits"
+pure = true
+ret = "f64"
+args = ["u64"]
+
+[[function]]
+name = "ms_f32_bits"
+pure = true
+ret = "u32"
+args = ["float"]
+
+[[function]]
+name = "ms_f32_from_bits"
+pure = true
+ret = "float"
+args = ["u32"]
+
+[[function]]
+name = "ms_random_bytes"
+ret = "result<array<u8>>"
+args = ["i32"]

@@ -77,12 +77,15 @@ if(LLVM_FOUND)
   # llhttp 9.5.0, парсер из Node.js: https://github.com/nodejs/llhttp/archive/refs/tags/release/v9.5.0.tar.gz
   # Без llhttp_sse42.c: он только ускоряет и нужен не на всех процессорах
   set(LLHTTP third_party/llhttp)
+  # utf8proc 2.12.0, таблицы Unicode 18.0.0: third_party/README.md
+  set(UTF8PROC third_party/utf8proc/utf8proc.c)
   add_library(ms_http OBJECT mono/std/net/http.c mono/std/net/httpserver.c
-              ${LLHTTP}/api.c ${LLHTTP}/http.c ${LLHTTP}/llhttp.c)
+              ${LLHTTP}/api.c ${LLHTTP}/http.c ${LLHTTP}/llhttp.c ${UTF8PROC})
   set_target_properties(ms_http PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  set_property(SOURCE ${UTF8PROC} PROPERTY COMPILE_DEFINITIONS UTF8PROC_STATIC)
   if(NOT WIN32)
-    # Имена llhttp не должны встретиться с такими же в чужой библиотеке
-    set_source_files_properties(${LLHTTP}/api.c ${LLHTTP}/http.c ${LLHTTP}/llhttp.c PROPERTIES COMPILE_OPTIONS -fvisibility=hidden)
+    # Имена llhttp и utf8proc не должны встретиться с такими же в чужой библиотеке
+    set_source_files_properties(${LLHTTP}/api.c ${LLHTTP}/http.c ${LLHTTP}/llhttp.c ${UTF8PROC} PROPERTIES COMPILE_OPTIONS -fvisibility=hidden)
   endif()
   if(WIN32)
     include(cmake/WindowsCurl.cmake)
@@ -257,6 +260,7 @@ if(LLVM_FOUND)
   install(TARGETS ms RUNTIME DESTINATION bin)
   install(FILES ${D_LIB} mono/mono.toml DESTINATION ${MS_DATA_DIR})
   install(FILES third_party/llhttp/LICENSE DESTINATION ${MS_DATA_DIR} RENAME llhttp-LICENSE)
+  install(FILES third_party/utf8proc/LICENSE.md DESTINATION ${MS_DATA_DIR} RENAME utf8proc-LICENSE)
   if(WIN32)
       # libgc.a рядом с libm_std.a: ms --compile линкует программы статически, и от MSYS2 нужен только gcc.
       # DLL, без которых не стартует ms.exe (libgc-1, libstdc++ и др.), докладывает в bin релизный workflow
@@ -306,6 +310,7 @@ if(LLVM_FOUND)
   add_test(NAME http-client COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/http_client.py $<TARGET_FILE:ms>)
   add_test(NAME http-features COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/http_features.py $<TARGET_FILE:ms>)
   add_test(NAME http-server COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/http_server.py $<TARGET_FILE:ms>)
+  add_test(NAME text-data COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/text_data.py $<TARGET_FILE:ms>)
   add_test(NAME log-stderr COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/log_stderr.py $<TARGET_FILE:ms>)
   add_test(NAME projects COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/projects.py $<TARGET_FILE:ms>)
   add_test(NAME cli-paths COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/cli_paths.py $<TARGET_FILE:ms>)
@@ -318,6 +323,7 @@ if(LLVM_FOUND)
   endif()
   add_custom_target(test-matrix
       COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/matrix.py $<TARGET_FILE:ms>
+      COMMAND python3 -I ${CMAKE_SOURCE_DIR}/tests/casts.py $<TARGET_FILE:ms>
       DEPENDS ms
       USES_TERMINAL
   )

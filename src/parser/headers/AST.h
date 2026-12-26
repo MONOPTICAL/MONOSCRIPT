@@ -471,6 +471,8 @@ class UnaryOpNode : public ASTNode {
             : op(op), operand(operand) {}
         std::string op;
         std::shared_ptr<ASTNode> operand;
+        // Только "cast": тип из x->T. Свой узел нужен, чтобы приведение компилятора, которое идёт следом, его не заменило
+        std::shared_ptr<TypeNode> castType;
         // Only postfix try: lazy replacement value or a terminating local handler.
         std::shared_ptr<ASTNode> fallback;
         std::shared_ptr<BlockNode> errorBody;
@@ -480,6 +482,9 @@ class UnaryOpNode : public ASTNode {
         }
 };
     
+// Значение с уже известным типом: операнды внутри приводить к типу снаружи нельзя
+inline bool isOpaque(const UnaryOpNode& node) { return node.op == "try" || node.op == "cast"; }
+
 class IdentifierNode : public ASTNode {
     public:
         IdentifierNode() = default;

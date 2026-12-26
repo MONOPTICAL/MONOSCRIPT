@@ -224,8 +224,8 @@ std::string TypeSymbolVisitor::instantiateGeneric(const std::shared_ptr<Function
             {
             auto number = std::dynamic_pointer_cast<NumberNode>(call.arguments[i]);
             // i1 у сравнения или and/or это bool, а не маленькое число: его не расширяем
-            const bool boolean = number ? number->isBoolLiteral : literalType->toString() == "i1";
-            unifyTypes(generic->parameters[i].first, boolean ? literalType : widenLiteralType(literalType),
+            const bool exact = call.arguments[i]->implicitCastTo || (number ? number->isBoolLiteral : literalType->toString() == "i1"); // 5->u8 это уже u8
+            unifyTypes(generic->parameters[i].first, exact ? literalType : widenLiteralType(literalType),
                        generic->typeParameters, bindings, true, conflict);
         }
     }
@@ -1047,7 +1047,7 @@ static std::string getType(std::shared_ptr<ASTNode> expression, std::string type
         else
             return type;
     else if (auto unary = std::dynamic_pointer_cast<UnaryOpNode>(expression))
-        return (unary->op == "neg" || unary->op == "try" || unary->op == "bnot") ? type : "i1";
+        return (unary->op == "neg" || isOpaque(*unary) || unary->op == "bnot") ? type : "i1";
     else
         return type;
 };

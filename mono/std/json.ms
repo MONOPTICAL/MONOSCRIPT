@@ -133,6 +133,7 @@
 |   // Состояние разбора: текст, позиция в байтах и предел вложенности
 |   [struct]Reader
 |   |   string source = ""
+|   |   i64 firstLine = 1
 |   |   i32 pos = 0
 |   |   i32 maxDepth = 512
 |
@@ -183,7 +184,12 @@
 |   |   return parseWith(source, 512)
 |
 |   [result<Value>]parseWith(string: source, i32: maxDepth)
+|   |   return parseAt(source, maxDepth, 1)
+|
+|   // firstLine это номер первой строки source для сообщений об ошибках
+|   [result<Value>]parseAt(string: source, i32: maxDepth, i64: firstLine) @private
 |   |   Reader r = Reader()
+|   |   r.firstLine = firstLine
 |   |   r.source = source
 |   |   r.maxDepth = maxDepth
 |   |   skipSpace(r)
@@ -194,7 +200,7 @@
 |
 |   // "json: line L, column C: " для текущей позиции
 |   [string]where(Reader: r) @private
-|   |   i32 line = 1
+|   |   i64 line = r.firstLine
 |   |   i32 lineStart = 0
 |   |   for i in range(r.pos)
 |   |   |   if i >= len(r.source): break
@@ -522,3 +528,154 @@
 |   |   if hi - lo == 1: return parts[lo]
 |   |   i32 mid = lo + (hi - lo) / 2
 |   |   return joinRange(parts, sep, lo, mid) + sep + joinRange(parts, sep, mid, hi)
+|
+|   // ---------- JSON Lines: по одному значению на строке ----------
+|
+|   // Значение одной строкой с \n на конце: готовая запись, чтобы дописать её в файл, сокет или ответ
+|   [string]line(Value: value)
+|   |   return stringify(value) + "\n"
+|
+|   // Весь текст сразу. Первая же ошибка останавливает разбор
+|   [result<array<Value>>]parseLines(string: text)
+|   |   Lines all = Lines()
+|   |   all.maxRecord = 2147483647
+|   |   all.write(text)
+|   |   all.finish()
+|   |   array<Value> values = []
+|   |   while all.next()?
+|   |   |   appendValue(values, all.value)
+|   |   return ok(values)
+|
+|   // Записи из текста, который приходит кусками, разрезанными где угодно:
+|   // write(кусок), потом while lines.next()?: lines.value. После последнего куска finish() и тот же цикл.
+|   // Коды ошибок: 1-3 как у parse, 4: строка длиннее maxRecord. Плохая строка пропущена, и next можно звать дальше
+|   [struct]Lines
+|   |   i32 maxRecord = 1048576   // байт в одной строке
+|   |   i32 maxDepth = 512
+|   |   Value value = Value()     // что нашёл последний next
+|   |   i64 line = 0              // номер строки этого значения или ошибки, счёт от 1
+|   |   string input = "" @private
+|   |   i32 at = 0 @private
+|   |   i1 ended = false @private
+|   |   i1 skipping = false @private
+|   |   array<char> pending = [] @private // начало строки, конец которой ещё не пришёл
+|   |
+|   |   // Готовые записи забирай через next до следующего write, чтобы они не копились в памяти
+|   |   [void]write(string: part)
+|   |   |   if self.at >= 0 and self.at < len(self.input): self.input = substr(self.input, self.at, len(self.input) - self.at) + part
+|   |   |   else: self.input = part
+|   |   |   self.at = 0
+|   |
+|   |   // Текста больше не будет: последняя строка может быть без переноса
+|   |   [void]finish()
+|   |   |   self.ended = true
+|   |
+|   |   // true: в value следующая запись. false: нужен ещё текст, а после finish записи кончились
+|   |   [result<i1>]next()
+|   |   |   while self.at >= 0 and self.at < len(self.input)
+|   |   |   |   char c = self.input[self.at]
+|   |   |   |   self.at += 1
+|   |   |   |   if c == '\n'
+|   |   |   |   |   self.line += 1
+|   |   |   |   |   if self.skipping: self.skipping = false
+|   |   |   |   |   else if self.take()?: return ok(true)
+|   |   |   |   else if !self.skipping
+|   |   |   |   |   if len(self.pending) >= self.maxRecord or len(self.pending) >= 2147483647
+|   |   |   |   |   |   // Номер строки вырастет на её переносе, а сообщению он нужен уже сейчас
+|   |   |   |   |   |   self.skipping = true
+|   |   |   |   |   |   resize(self.pending, 0)
+|   |   |   |   |   |   return err(4, "json: line " + (self.line + 1) + ", column " + (self.maxRecord->i64 + 1) + ": the record is longer than " + self.maxRecord + " bytes")
+|   |   |   |   |   push(self.pending, c)
+|   |   |   if !self.ended or len(self.pending) == 0: return ok(false)
+|   |   |   self.line += 1
+|   |   |   return self.take()
+|   |
+|   |   // Разбирает накопленную строку. false: в ней одни пробелы
+|   |   [result<i1>]take() @private
+|   |   |   string text = cstr(self.pending)
+|   |   |   resize(self.pending, 0)
+|   |   |   i1 blank = true
+|   |   |   for c in text
+|   |   |   |   if c != ' ' and c != '\t' and c != '\r': blank = false
+|   |   |   if blank: return ok(false)
+|   |   |   self.value = json.parseAt(text, self.maxDepth, self.line)?
+|   |   |   return ok(true)
+|
+|   // ---------- Запись по частям ----------
+|
+|   // Пишет один документ, не собирая его дерево в памяти: beginArray(), value(...) сколько угодно раз, end().
+|   // take() отдаёт готовый кусок текста, его можно сразу отправить. Неверный порядок вызовов это паника
+|   [struct]Writer
+|   |   i32 maxDepth = 512
+|   |   array<string> out = [] @private
+|   |   array<i1> objects = [] @private  // открытые скобки: true это объект
+|   |   i1 filled = false @private       // в текущих скобках уже что-то есть, нужна запятая
+|   |   i1 named = false @private        // ключ записан и ждёт значение
+|   |   i1 started = false @private
+|   |
+|   |   [void]beginObject()
+|   |   |   if len(self.objects) >= self.maxDepth: panic("json.Writer: nesting is deeper than " + self.maxDepth)
+|   |   |   if !self.fits(): panic("json.Writer: a value does not fit here: the document is complete or a key is missing")
+|   |   |   self.open(true)
+|   |
+|   |   [void]beginArray()
+|   |   |   if len(self.objects) >= self.maxDepth: panic("json.Writer: nesting is deeper than " + self.maxDepth)
+|   |   |   if !self.fits(): panic("json.Writer: a value does not fit here: the document is complete or a key is missing")
+|   |   |   self.open(false)
+|   |
+|   |   // Закрывает последний открытый массив или объект
+|   |   [void]end()
+|   |   |   if len(self.objects) == 0: panic("json.Writer: nothing to end")
+|   |   |   if self.named: panic("json.Writer: the key has no value")
+|   |   |   if pop(self.objects): self.text("}")
+|   |   |   else: self.text("]")
+|   |   |   self.filled = true
+|   |
+|   |   // Ключ следующего значения. Повторы ключей не проверяются
+|   |   [void]key(string: name)
+|   |   |   if !self.inObject() or self.named: panic("json.Writer: a key does not fit here")
+|   |   |   if self.filled: self.text(",")
+|   |   |   self.text(json.quote(name) + ":")
+|   |   |   self.named = true
+|   |
+|   |   [void]value(Value: item)
+|   |   |   if !self.fits(): panic("json.Writer: a value does not fit here: the document is complete or a key is missing")
+|   |   |   self.before()
+|   |   |   self.text(json.stringify(item))
+|   |   |   self.filled = true
+|   |
+|   |   // Текст, записанный после прошлого take
+|   |   [string]take()
+|   |   |   string text = json.joinRange(self.out, "", 0, len(self.out))
+|   |   |   self.out = []
+|   |   |   return text
+|   |
+|   |   // Документ закончен: все скобки закрыты
+|   |   [i1]isDone() @pure
+|   |   |   return self.started and len(self.objects) == 0
+|   |
+|   |   [i1]inObject() @pure @private
+|   |   |   i32 last = len(self.objects) - 1
+|   |   |   if last < 0 or last >= len(self.objects): return false
+|   |   |   return self.objects[last]
+|   |
+|   |   [void]open(i1: object) @private
+|   |   |   self.before()
+|   |   |   if len(self.objects) < 2147483647: push(self.objects, object)
+|   |   |   if object: self.text("{")
+|   |   |   else: self.text("[")
+|   |   |   self.filled = false
+|   |
+|   |   // Значению здесь место: в объекте после ключа, в массиве всегда, снаружи один раз
+|   |   [i1]fits() @pure @private
+|   |   |   if len(self.objects) == 0: return !self.started
+|   |   |   return self.named or !self.inObject()
+|   |
+|   |   // Запятая перед значением. После ключа её уже поставил key
+|   |   [void]before() @private
+|   |   |   if self.filled and !self.named: self.text(",")
+|   |   |   self.named = false
+|   |   |   self.started = true
+|   |
+|   |   [void]text(string: piece) @private
+|   |   |   if len(self.out) < 2147483647: push(self.out, piece)

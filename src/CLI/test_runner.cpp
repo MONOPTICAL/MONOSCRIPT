@@ -62,6 +62,8 @@ static std::string showRaw(const std::shared_ptr<ASTNode>& node)
     if (std::dynamic_pointer_cast<NullNode>(node)) return "null";
     if (auto n = std::dynamic_pointer_cast<BinaryOpNode>(node))
         return "(" + n->op + " " + show(n->left) + " " + show(n->right) + ")";
+    if (auto n = std::dynamic_pointer_cast<UnaryOpNode>(node); n && n->castType)
+        return "(cast " + n->castType->toString() + " " + show(n->operand) + ")";
     if (auto n = std::dynamic_pointer_cast<UnaryOpNode>(node))
         return "(" + n->op + " " + show(n->operand) + ")";
     if (auto n = std::dynamic_pointer_cast<CallNode>(node))
@@ -265,10 +267,17 @@ static bool loadTest(const fs::path& path, TestCase& test)
     return !test.expect.empty();
 }
 
-// Запуск из папки теста: линкер ищет импортируемые модули рядом. 10 секунд на тест
+// Windows запускает процессы медленнее, а отказ в подключении сама повторяет ещё две секунды
+#ifdef _WIN32
+#define TEST_SECONDS 40
+#else
+#define TEST_SECONDS 10
+#endif
+
+// Запуск из папки теста: линкер ищет импортируемые модули рядом
 static RunResult runInTestDir(const std::vector<std::string>& command, const TestCase& test)
 {
-    const ProcessResult process = runProcess(command, test.path.parent_path().string(), 10);
+    const ProcessResult process = runProcess(command, test.path.parent_path().string(), TEST_SECONDS);
     return RunResult{process.exitCode, process.output};
 }
 
@@ -337,7 +346,7 @@ constexpr int RUNTIME_ERROR_CODE = 101;
 // Пустая строка - тест прошёл, иначе причина провала
 static std::string evaluate(const TestCase& test, const RunResult& run)
 {
-    if (run.exitCode == 124) return "hung (10 s timeout)";
+    if (run.exitCode == 124) return "hung (" + std::to_string(TEST_SECONDS) + " s timeout)";
 
     // Программа дошла до конца: код выхода теперь её собственный, это не ошибка компилятора.
     // Строки вывода ищем по порядку: между ними может быть отладочный вывод

@@ -88,7 +88,7 @@ A generic struct cannot be declared inside a generic function or another generic
 
 ### Numeric conversions
 
-An integer converts implicitly only when all values fit. For example, `u8` widens to `u16`, `i16` or `i32`. An `i8` widens to `i64`. A signed value never becomes unsigned implicitly, and mixing `i32` with `u32` in one expression is an error, so write `->u32`. An explicit integer cast keeps the low bits. For example, `300->u8` is 44 and `(-1)->u8` is 255. A cast to `i1` asks "is it not zero" instead, so `2->i1` is `true`. A float that does not fit the target integer type panics. An unsigned literal is at most the `i64` maximum. Build larger `u64` values with an expression, such as `bnot 0->u64`.
+An integer converts implicitly only when all values fit. For example, `u8` widens to `u16`, `i16` or `i32`. An `i8` widens to `i64`. A signed value never becomes unsigned implicitly, and mixing `i32` with `u32` in one expression is an error, so write `->u32`. An explicit integer cast keeps the low bits. For example, `300->u8` is 44 and `(-1)->u8` is 255. The result has the new type wherever it goes next, so for a `u16` with the value 65535 `(w->i16)->i32` is -1. Casts in a row need parentheses. Only numbers, `char` and enum values can be cast to a number. A cast to `i1` asks "is it not zero" instead, so `2->i1` is `true`. A float that does not fit the target integer type panics. An unsigned literal is at most the `i64` maximum. Build larger `u64` values with an expression, such as `bnot 0->u64`.
 
 An expression made only of integer literals is computed by the compiler. When the type is given, the result and every step must fit it. For example, `u8 x = 255 + 1` and `u32 x = 5 - 10` are errors. With `^=` the type is the smallest signed one that holds the result, so `x ^= 1` is `i1`, `x ^= 1 + 1` is `i8` and `x ^= 100 * 100` is `i16`. Comparing an unsigned value with a negative literal is an error too, because the answer would never change.
 
@@ -1148,12 +1148,16 @@ Import a module with `use`. Functions generally live under the namespace in the 
 | [`mono.core.strings`](mono/std/core/strings.ms) | [`strings`](#strings-and-parsing), [`StringBuilder`](#stringbuilder) |
 | [`mono.core.parse`](mono/std/core/parse.ms) | [`parse.int32`, `parse.uint64Base`, `parse.float64`, `parse.bool`](#parsing-numbers) |
 | [`mono.fmt`](mono/std/fmt.ms) | [`fmt.int`, `fmt.fixed`, `fmt.right`](#formatting-numbers-and-text) |
-| [`mono.core.arrays`](mono/std/core/arrays.ms) | [`arrays.sort`, `arrays.mapped`, `arrays.filter`](#collections) |
-| [`mono.core.maps`](mono/std/core/maps.ms) | [`maps.keys`, `maps.getOr`, `maps.merge`](#collections) |
-| [`mono.core.collections`](mono/std/core/collections.ms) | `pair<T, Q>`, `set<T>` |
+| [`mono.core.arrays`](mono/std/core/arrays.ms) | [`arrays.sort`, `arrays.sortBy`, `arrays.groupBy`, `arrays.binarySearch`](#collections) |
+| [`mono.core.maps`](mono/std/core/maps.ms) | [`maps.keys`, `maps.sortedKeys`, `maps.getOr`, `maps.merge`](#collections) |
+| [`mono.core.collections`](mono/std/core/collections.ms) | [`pair<T, Q>`, `set<T>`, `deque<T>`, `priorityQueue<T, P>`](#collections) |
 | [`mono.core.option`](mono/std/core/option.ms) | [`Option<T>`](#late-fields-and-option) |
 | [`mono.core.bytes`](mono/std/core/bytes.ms) | [`bytes`](#binary-data) |
-| [`mono.core.math`](mono/std/core/math.ms) | [`math.sqrt`, `math.clamp`, `math.checkedAdd`](#math) |
+| [`mono.core.math`](mono/std/core/math.ms) | [`math.sqrt`, `math.clamp`, `math.roundTo`, `math.tryAdd`](#math) |
+| [`mono.random`](mono/std/random.ms) | [`random.Generator`, `random.shuffle`, `random.secureBytes`](#random-numbers) |
+| [`mono.text.utf8`](mono/std/text/utf8.ms) | [`utf8.points`, `utf8.slice`, `utf8.Decoder`](#unicode-text) |
+| [`mono.text.unicode`](mono/std/text/unicode.ms) | [`unicode.lower`, `unicode.same`, `unicode.nfc`](#unicode-text) |
+| [`mono.encoding`](mono/std/encoding.ms) | [`encoding.toHex`, `encoding.toBase64`, `encoding.fromBase64Url`](#hex-and-base64) |
 | [`mono.core.time`](mono/std/core/time.ms) | [`time.now`, `time.monotonic`, `time.parseRfc3339`, `time.sleepMillis`](#time) |
 | [`mono.log`](mono/std/log.ms) | [`log.create`, `log.capture`](#logging) |
 | [`mono.core.fs`](mono/std/core/fs.ms) | [`fs.readFile`, `fs.writeFile`, `fs.walk`](#files) |
@@ -1164,7 +1168,8 @@ Import a module with `use`. Functions generally live under the namespace in the 
 | [`mono.net.http`](mono/std/net/http.ms) | [HTTP and HTTPS client](#http-client) |
 | [`mono.net.httpserver`](mono/std/net/httpserver.ms) | [HTTP/1.1 server](#http-server) |
 | [`mono.net.udp`](mono/std/net/udp.ms) | [`udp.bind`](#networking) |
-| [`mono.json`](mono/std/json.ms) | [`json.Value`, `json.parse`, `json.stringify`](#json) |
+| [`mono.json`](mono/std/json.ms) | [`json.Value`, `json.parse`, `json.stringify`, `json.Lines`, `json.Writer`](#json) |
+| [`mono.csv`](mono/std/csv.ms) | [`csv.parse`, `csv.Reader`, `csv.line`](#csv) |
 | [`mono.tests`](mono/std/tests.ms) | [`assert`, `assert_eq`, `assert_err`, `assert_panics`](#testing) |
 
 ### Standard streams
@@ -1193,12 +1198,19 @@ An empty line succeeds with `""`. End of input before any bytes returns code 7. 
 | `arrays.filter(a, keep)`, `arrays.mapped(a, f)` | Select elements or transform each element into a new array. |
 | `arrays.contains(a, x)`, `arrays.count(a, x)`, `arrays.indexOf(a, x)` | Test membership, count matches or find the first index. |
 | `arrays.insert(a, i, x)`, `arrays.removeAt(a, i)`, `arrays.clear(a)` | Change the contents in place. |
+| `arrays.sortBy(a, key)`, `arrays.sortWith(a, less)` | Stable sorts in place, by a key or by your own order. |
+| `arrays.binarySearch(a, x)`, `arrays.lowerBound(a, x)`, `arrays.upperBound(a, x)` | Search a sorted array: the first equal element or -1, the first element not less than `x`, the first one greater. |
+| `arrays.fold(a, start, f)`, `arrays.groupBy(a, key)` | Reduce to one value from left to right. Split into a map of arrays. |
+| `arrays.any(a, f)`, `arrays.all(a, f)`, `arrays.indexWhere(a, f)` | Check elements with a function and stop at the first answer. |
 | `maps.keys(m)`, `maps.values(m)`, `maps.entries(m)` | Collect keys, values or pairs in iteration order. |
 | `maps.getOr(m, k, fallback)`, `maps.getOrInsert(m, k, fallback)` | Both return the fallback for a missing key. Only the second stores it. |
 | `maps.merge(a, b)` | Return a new map. Values in `b` win on duplicate keys. |
 | `maps.filter(m, keep)`, `maps.mapValues(m, f)` | Filter by key and value or transform values while keeping keys. |
+| `maps.sortedKeys(m)`, `maps.fold(m, start, f)` | Keys in ascending order. Reduce the pairs to one value. |
 
-`pair<T, Q>` has fields `first` and `second`. A `set<T>` stores unique keys and supports `add`, `remove`, `contains`, `len` and `values`.
+`pair<T, Q>` has fields `first` and `second`. A `set<T>` stores unique keys and supports `add`, `remove`, `contains`, `len` and `values`. `set<i32> s = set([1, 2])` starts with elements. `union`, `intersection`, `difference` and `symmetricDifference` return a new set, `isSubset` and `equals` compare two.
+
+`deque<T>` adds and removes at both ends: `pushBack`, `pushFront`, `popBack`, `popFront`, `at(i)`, `len`, `values`, `clear`. `priorityQueue<T, P>` gives back the value with the smallest priority: `push(value, priority)`, `pop`, `peek`, `peekPriority`, `len`. Values with equal priorities leave in the order they came. Taking from an empty queue panics.
 
 ```ms
 use mono.core.maps, mono.core.collections
@@ -1211,6 +1223,39 @@ use mono.core.maps, mono.core.collections
 |   |   colors.add(key)
 |   echo(cstr(colors.len()))      // 2
 ```
+
+```ms
+use mono.core.arrays, mono.core.collections
+
+[struct]Task
+|   string name = ""
+|   i32 size = 0
+|   [void]init(string: name, i32: size)
+|   |   self.name = name
+|   |   self.size = size
+
+[i32]main()
+|   array<Task> tasks = [Task("wash", 3), Task("cook", 5), Task("read", 3)]
+|   arrays.sortBy(tasks, [i32](Task: t) -> t.size)
+|   echo(tasks[1].name)                            // read: "wash" and "read" kept their order
+|   echo(cstr(arrays.fold(tasks, 0, [i32](i32: sum, Task: t) -> sum + t.size)))    // 11
+|   priorityQueue<string, i32> next = priorityQueue()
+|   for t in tasks
+|   |   next.push(t.name, -t.size)
+|   echo(next.pop())                               // cook, the largest
+|   return 0
+```
+
+| Operation | Time | Notes |
+| --- | --- | --- |
+| `sort`, `sorted` | O(n log n) on average, O(n²) at worst | in place, **not stable**, numbers and strings |
+| `sortBy`, `sortWith` | O(n log n) always | **stable**, memory for n more elements. `sortBy` computes each key once |
+| `binarySearch`, `lowerBound`, `upperBound` | O(log n) | the array has to be in ascending order |
+| `fold`, `groupBy`, `any`, `all`, `indexWhere`, `maps.fold` | O(n) | groups and their elements keep the order of the array |
+| `maps.sortedKeys` | O(n log n) | |
+| set operations on n and m elements | O(n + m) on average | the arguments stay as they are |
+| `deque`: both ends | O(1) amortized | `at` is O(1) |
+| `priorityQueue`: `push`, `pop` | O(log n) | `peek` is O(1) |
 
 ### Binary data
 
@@ -1227,12 +1272,65 @@ use mono.core.bytes
 |   return 0
 ```
 
-Use `read`, `write` or `append` with `U16`, `U32` or `U64` and a byte order suffix. `BE` means big-endian and `LE` means little-endian. Offsets count bytes.
+Use `read`, `write` or `append` with `U16`, `U32`, `U64`, `I16`, `I32`, `I64`, `F32` or `F64` and a byte order suffix, such as `readI32LE`. `BE` means big-endian and `LE` means little-endian. Offsets count bytes. `F32` is `float` and `F64` is `f64`, both in IEEE 754 format.
+
+### Hex and Base64
+
+`mono.encoding` turns an `array<u8>` into text and back. The `from` functions return `result<array<u8>>`.
+
+| Function | Text |
+| --- | --- |
+| `encoding.toHex(data)`, `encoding.fromHex(text)` | two digits for a byte. Writes lower case, reads both |
+| `encoding.toBase64(data)`, `encoding.fromBase64(text)` | `+`, `/` and `=` up to a multiple of four |
+| `encoding.toBase64Url(data)`, `encoding.fromBase64Url(text)` | `-`, `_` and no `=`, for addresses and tokens |
+| `encoding.fromBase64Loose(text)` | both alphabets, with `=` or without, spaces and line breaks anywhere |
+
+Reading is strict except for `fromBase64Loose`. A character from the other alphabet, a space, wrong padding and extra bits in the last character are errors with code 1. The message names the byte. So one value has only one Base64 spelling, which matters when you compare or sign the text.
+
+```ms
+use mono.encoding, mono.text.utf8
+
+[i32]main()
+|   echo(encoding.toBase64(utf8.toBytes("hello")))         // aGVsbG8=
+|   data ^= encoding.fromBase64("aGVsbG9=")? else: echo(error.error); return 0
+|   return 1
+```
 
 ### Math
 
 - `mono.core.math` supplies numeric helpers such as `math.min`, `math.max`, `math.clamp`, `math.sqrt`, `math.pow`, `math.isNaN` and `math.isFinite`. Trigonometric functions use radians.
 - For signed 64-bit arithmetic, `math.checkedAdd`, `math.checkedSub`, `math.checkedMul` and `math.checkedPow` return `result<i64>`. Error code 1 indicates overflow. A negative exponent gives code 2.
+- `math.tryAdd`, `trySub`, `tryMul`, `tryDiv`, `tryNeg` and `tryPow` do the same for every integer type, from `i8` to `u64`. Both numbers and the result have one type. Division by zero gives code 2.
+- `math.roundEven(x)` rounds halves to the even neighbour: 2.5 and 1.5 both give 2.0. `math.roundTo(x, digits)` keeps so many digits after the point. It rounds the exact binary value, so `roundTo(2.675, 2)` is 2.67.
+- `/` and `%` on integers cut towards zero. `math.floorDiv(-7, 2)` is -4 and `math.floorMod(-7, 3)` is 2, which suits an index that goes round.
+
+### Random numbers
+
+`mono.random` has two separate parts. `random.Generator(seed)` repeats the same numbers for the same seed on every system and in every version. Use it for tests, games and simulations. `random.secureBytes(count)` returns `result<array<u8>>` with random bytes from the operating system. Use it for keys, tokens and passwords, because the numbers of a `Generator` can be predicted.
+
+```ms
+use mono.random, mono.encoding
+
+[i32]main()
+|   random.Generator g = random.Generator(42)
+|   echo(cstr(g.int(1, 7)))                                // a dice roll, the same on each run
+|   array<string> names = ["Ann", "Bob", "Eve"]
+|   random.shuffle(names, g)
+|   token ^= random.secureBytes(16)? else: eecho(error.error); return 1
+|   echo(encoding.toBase64Url(token))
+|   return 0
+```
+
+| Function | Result |
+| --- | --- |
+| `g.next()` | any `u64` |
+| `g.int(lo, hi)`, `g.long(lo, hi)` | `i32` or `i64` from `lo` up to but not including `hi`, all equally likely |
+| `g.fraction()`, `g.chance(p)` | `f64` from 0.0 up to but not including 1.0. `true` with probability `p` |
+| `random.shuffle(a, g)` | random order in place |
+| `random.pick(a, g)`, `random.sample(a, count, g)` | one element. A new array of `count` different elements |
+| `random.fresh()` | `result<random.Generator>` with a seed from the system, different on each run. Not for secrets |
+
+An empty range or an empty array panics. The algorithm is SplitMix64. `spawn` copies the generator, so give each task its own seed.
 
 ### Time
 
@@ -1319,7 +1417,7 @@ time=2026-12-26T10:00:00.123Z level=INFO msg=connected id=7 host=db.local
 
 Use `strings.trim`, `strings.indexOf`, `strings.concat` and `parse.int32` in new code. Older code can use the global names `strim`, `strfind`, `scat` and `toInt`.
 
-The `strings` namespace also provides `substr`, `startsWith`, `endsWith`, `count`, `isNumeric`, `isSpace`, `split`, `reverse`, `lower`, `upper` and `toArray`. Offsets and lengths count bytes. Reversing bytes can break UTF-8. Case conversion handles ASCII.
+The `strings` namespace also provides `substr`, `startsWith`, `endsWith`, `count`, `isNumeric`, `isSpace`, `split`, `join`, `reverse`, `lower`, `upper` and `toArray`. Offsets and lengths count bytes. Reversing bytes can break UTF-8. Case conversion handles ASCII. [`mono.text`](#unicode-text) handles other alphabets.
 
 ```ms
 use mono.core.strings, mono.core.parse
@@ -1330,6 +1428,42 @@ use mono.core.strings, mono.core.parse
 |   echo(cstr(port))
 |   return 0
 ```
+
+### Unicode text
+
+A string holds bytes, and a character outside ASCII takes two to four of them. `mono.text.utf8` works with code points, but every offset is still a byte offset.
+
+| Function | Result |
+| --- | --- |
+| `utf8.isValid(s)`, `utf8.errorAt(s)` | whether the text is UTF-8. The first wrong byte or -1 |
+| `utf8.toBytes(s)`, `utf8.fromBytes(data)`, `utf8.repair(s)` | conversion, with an error for wrong bytes. `repair` puts U+FFFD in their place |
+| `utf8.count(s)`, `utf8.points(s)`, `utf8.fromPoints(a)`, `utf8.encode(point)` | number of code points. An array of them and back |
+| `utf8.at(s, i)`, `utf8.next(s, i)`, `utf8.previous(s, i)` | the code point at byte `i` and where its neighbours start |
+| `utf8.isBoundary(s, i)`, `utf8.floor(s, i)`, `utf8.ceil(s, i)` | whether the text can be cut here. The nearest place before or after |
+| `utf8.slice(s, start, end)` | `result<string>`, an error inside a character |
+| `utf8.truncate(s, maxBytes)` | the longest start that fits and has no cut character |
+| `utf8.substr(s, start, count)`, `utf8.offset(s, n)` | the same as `substr` in code points. The byte where code point `n` starts |
+
+`utf8.Decoder` reads bytes that come in parts. A character cut between two parts waits for the second one. Set `lossy = true` to replace wrong bytes instead of failing.
+
+```ms
+use mono.text.utf8, mono.text.unicode
+
+[i32]main()
+|   string text = "Привет"
+|   i32 i = 0
+|   while i < len(text)
+|   |   echo(cstr(utf8.at(text, i)))
+|   |   i = utf8.next(text, i)
+|   echo(utf8.truncate(text, 5))                   // Пр
+|   echo(unicode.upper(text))                      // ПРИВЕТ
+|   echo(cstr(unicode.same("Straße", "STRASSE")))  // true
+|   return 0
+```
+
+`mono.text.unicode` has `lower`, `upper` and `fold` for case, `nfc`, `nfd`, `nfkc` and `nfkd` for normalization, and `same(a, b)`, which ignores case and the way accents are written. `lower` and `upper` turn one character into one, whatever the language. Use `fold` or `same` to compare. Wrong bytes become U+FFFD.
+
+The tables come from utf8proc and are built into the compiler's library, so the result does not depend on the system. `unicode.version()` returns their version, now 18.0.0. [third_party/README.md](third_party/README.md) tells how to update them.
 
 ### Parsing numbers
 
@@ -1786,3 +1920,71 @@ use
 A number with no decimal point or exponent becomes `Int` if it fits in `i64`. Other numbers become `Float`. Strings accept UTF-8, `\u` escapes and surrogate pairs. `\u0000` is an error because MONOSCRIPT strings cannot hold NUL bytes.
 
 Objects preserve insertion order in `v.keys` and `v.items`. A repeated key keeps the last value. Prefer `put` and `removeKey` to editing those arrays directly. If their lengths differ, `get` returns error 3 for a key without a value. The mutating methods fill missing values with `null` and drop values without keys. Serialization skips unpaired values.
+
+#### JSON Lines
+
+One JSON value on each line suits logs and large exports. `json.line(v)` returns a record ready to append to a file. `json.parseLines(text)` reads all values at once. `json.Lines` reads text that comes in parts, from a socket or a large file, and keeps only the current record in memory.
+
+```ms
+use mono.json
+
+[i32]main()
+|   json.Lines lines = json.Lines()
+|   lines.maxRecord = 65536
+|   array<string> parts = ["{\"id\": 1}\n{\"i", "d\": 2}\n"]
+|   for part in parts
+|   |   lines.write(part)
+|   |   while lines.next()? else: echo(error.error); return 1
+|   |   |   echo("" + lines.line + ": " + json.stringify(lines.value))
+|   lines.finish()                 // then the same loop once more, for a last line without \n
+|   return 0
+```
+
+`next()` returns `result<i1>`: `true` when `value` holds the next record and `false` when more text is needed. `maxRecord` is 1 MiB by default and `maxDepth` is 512. A longer line is error 4. The other codes are those of `json.parse`, and the line in the message is the line of the whole text. After an error, `next()` goes on with the following line. Empty lines are skipped.
+
+#### Writing JSON in parts
+
+`json.Writer` writes a large document without building it in memory. `take()` returns the text written since the last call.
+
+```ms
+use mono.json
+
+[i32]main()
+|   json.Writer w = json.Writer()
+|   w.beginObject()
+|   w.key("squares")
+|   w.beginArray()
+|   for i in range(4)
+|   |   w.value(json.intValue(i * i))
+|   |   print(w.take())            // or send it
+|   w.end()
+|   w.end()
+|   echo(w.take())                 // together: {"squares":[0,1,4,9]}
+|   return 0
+```
+
+Calls in a wrong order panic: a value without a key in an object, a second value after the end, nesting deeper than `maxDepth`. `isDone()` tells whether every bracket is closed. The writer does not look for repeated keys.
+
+### CSV
+
+`csv.parse(text)` returns `result<array<array<string>>>`. A field in quotes can hold separators, line breaks and doubled quotes. Lines end with `\n`, `\r\n` or `\r`. Empty lines and a byte order mark are skipped. The first record is not special, and records can have different lengths. `csv.parseWith(text, ';')` takes another separator.
+
+`csv.line(fields)` returns one record with `\n` at the end and adds quotes only where they are needed. `csv.format(records)` writes all of them. A spreadsheet runs a field that starts with `=` as a formula, and `csv.line` does not change such fields.
+
+`csv.Reader` reads text that comes in parts, the same way as `json.Lines`:
+
+```ms
+use mono.csv
+
+[i32]main()
+|   csv.Reader r = csv.Reader()
+|   r.write("name,note\nAnn,\"two\nlin")
+|   r.write("es\"\n")
+|   r.finish()
+|   while r.next()? else: echo(error.error); return 1
+|   |   echo(r.record[0] + ": " + r.record[1])
+|   echo(csv.line(["a", "b,c"]))   // a,"b,c"
+|   return 0
+```
+
+Set `separator` and `maxRecord` before the first `write`. `maxRecord` is 1 MiB by default and counts the bytes of one record. Error 1 is wrong quotes and 2 is a record over the limit. The message starts with `csv: line L, column C:`, and the column counts bytes. For a quote that is never closed it is the place where the quote opens. Reading stops at the first error, because the next record cannot be found reliably.

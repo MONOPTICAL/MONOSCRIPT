@@ -290,6 +290,39 @@ std::shared_ptr<FunctionNode> Parser::parseFunction(const std::string& foreignLi
     return nullptr; // Если ничего не найдено, возвращаем nullptr
 }
 
+// Литерал получает тип сразу вместе со значением: 300->u8 это 44
+static bool castLiteral(NumberNode& number, const std::string& type)
+{
+    if (type == "char" && !number.isCharLiteral) { number.value &= 255; return true; }
+    if (number.isCharLiteral || !isIntegerTypeName(type)) return false;
+    if (type == "i1") { number.value = number.value != 0; return true; }
+    number.isBoolLiteral = false; // true->i32 это число 1
+    const int width = integerWidth(type);
+    if (width == 64) return !(type == "u64" && number.value < 0); // Такое число u64 в NumberNode не помещается
+    const uint64_t low = static_cast<uint64_t>(number.value) & ((uint64_t{1} << width) - 1);
+    const bool negative = !isUnsignedTypeName(type) && (low >> (width - 1));
+    number.value = static_cast<int64_t>(negative ? low - (uint64_t{1} << width) : low);
+    return true;
+}
+
+// x->T для чисел и char. У литерала каст остаётся на нём самом: литералы нужны и там, где выражений нет
+static std::shared_ptr<ASTNode> castTo(const std::shared_ptr<ASTNode>& expression, const std::shared_ptr<TypeNode>& type)
+{
+    const std::string name = type->toString();
+    auto number = std::dynamic_pointer_cast<NumberNode>(expression);
+    const bool fraction = name == "float" || name == "f64";
+    const bool sameKind = number ? !fraction : fraction && std::dynamic_pointer_cast<FloatNumberNode>(expression);
+    const bool numeric = isIntegerTypeName(name) || fraction || name == "char";
+    if ((number && castLiteral(*number, name)) || !numeric || (sameKind && !expression->implicitCastTo)) {
+        expression->implicitCastTo = type;
+        return expression;
+    }
+    auto cast = std::make_shared<UnaryOpNode>("cast", expression);
+    cast->castType = type;
+    cast->line = expression->line; cast->column = expression->column;
+    return cast;
+}
+
 static void castsTo(const std::string& type) { enumCasts().insert(type.substr(type.rfind('.') + 1)); }
 
 std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
@@ -299,10 +332,10 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
     // x->T в копии шаблона
     if (check(TokenType::Identifier) && typeSubstitution.count(current().value))
     {
-        expression->implicitCastTo = parseTomlType(typeSubstitution.at(current().value));
-        castsTo(typeSubstitution.at(current().value));
+        const std::string name = typeSubstitution.at(current().value);
+        castsTo(name);
         advance();
-        return expression;
+        return castTo(expression, parseTomlType(name));
     }
     // n->json.Kind: enum из namespace. Модуль может быть ещё не разобран, поэтому имя не сверяем, это сделает семантика
     if (check(TokenType::Identifier) && peek().type == TokenType::Dot && tokenIndex + 2 < lines[lineIndex].size()
@@ -345,9 +378,9 @@ std::shared_ptr<ASTNode> Parser::parseCast(std::shared_ptr<ASTNode> expression)
         {
             throwError("Expected primitive type after '->'");
         }
-        expression->implicitCastTo = std::make_shared<SimpleTypeNode>(typeName); // Создаём указатель на тип
-        expression->implicitCastTo->line = lineIndex; expression->implicitCastTo->column = tokenIndex; // Устанавливаем строку и колонку для узла
-        return expression; // Возвращаем выражение
+        auto type = std::make_shared<SimpleTypeNode>(typeName);
+        type->line = lineIndex; type->column = tokenIndex; // Устанавливаем строку и колонку для узла
+        return castTo(expression, type);
     }
     else
     {

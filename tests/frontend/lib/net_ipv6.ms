@@ -39,7 +39,8 @@ use
 |   server.close()?
 |   // "" по-прежнему только IPv4
 |   TcpListener old = tcp.listen("", 0)?
-|   assert(sockets.reason(tcp.connect("::1", old.localPort()?, 2000).code) == sockets.Error.Refused)
+|   // Windows повторяет попытку около двух секунд и только потом отдаёт отказ
+|   assert(sockets.reason(tcp.connect("::1", old.localPort()?, 8000).code) == sockets.Error.Refused)
 |   old.close()?
 |   return ok()
 

@@ -84,6 +84,8 @@ private:
                                                                         const std::vector<std::shared_ptr<TypeNode>>& argTypes);
     bool                                                            lastAccessIndexedString = false; // Последнее звено цепочки это s[i]: писать туда нельзя
     void                                                            checkCharCast(ASTNode& node);
+    void                                                            checkCast(const std::string& from, const std::string& to, ASTNode& node);
+    void                                                            visitCast(UnaryOpNode& node);
     bool                                                            insideMethod = false;
     void                                                            warnDeadCode(const BlockNode& block);
     void checkMatch(MatchInfo& match, const std::shared_ptr<ASTNode>& node);

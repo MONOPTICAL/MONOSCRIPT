@@ -183,3 +183,135 @@
 |   [void]fill<T>(array<T>: arr, T: value)
 |   |   for i in range(len(arr))
 |   |   |   arr[i] = value
+|
+|   // ---------- Поиск в отсортированном массиве ----------
+|   // Массив должен идти по возрастанию, иначе ответ не значит ничего. Все три за O(log n)
+|
+|   // Первое место, где элемент не меньше value: сюда можно вставить value, не нарушив порядок. Может быть len(arr)
+|   [i32]lowerBound<T>(array<T>: arr, T: value) @pure
+|   |   i32 lo = 0
+|   |   i32 hi = len(arr)
+|   |   while lo < hi
+|   |   |   i32 mid = lo + (hi - lo) / 2
+|   |   |   if arr[mid] < value: lo = mid + 1
+|   |   |   else: hi = mid
+|   |   return lo
+|
+|   // Первое место, где элемент больше value. upperBound - lowerBound это число элементов, равных value
+|   [i32]upperBound<T>(array<T>: arr, T: value) @pure
+|   |   i32 lo = 0
+|   |   i32 hi = len(arr)
+|   |   while lo < hi
+|   |   |   i32 mid = lo + (hi - lo) / 2
+|   |   |   if arr[mid] > value: hi = mid
+|   |   |   else: lo = mid + 1
+|   |   return lo
+|
+|   // Индекс первого элемента, равного value, или -1
+|   [i32]binarySearch<T>(array<T>: arr, T: value) @pure
+|   |   i32 at = lowerBound(arr, value)
+|   |   if at < len(arr) and arr[at] == value: return at
+|   |   return -1
+|
+|   // ---------- Стабильная сортировка ----------
+|   // Слияние: O(n log n) сравнений в любом случае и память ещё на n элементов.
+|   // Стабильная: равные остаются в том порядке, в каком были. sort быстрее, но этого не обещает
+|
+|   // Сортирует на месте. less(a, b) отвечает, должен ли a стоять раньше b; для равных обязана вернуть false
+|   [void]sortWith<T>(array<T>: arr, func: less(T: a, T: b) -> i1)
+|   |   i32 n = len(arr)
+|   |   i32 start = 0
+|   |   while start < n
+|   |   |   i32 end = n
+|   |   |   if n - start > 8: end = start + 8
+|   |   |   for i in range(start + 1, end)
+|   |   |   |   T value = arr[i]
+|   |   |   |   i32 j = i - 1
+|   |   |   |   while j >= start
+|   |   |   |   |   if !less(value, arr[j]): break
+|   |   |   |   |   arr[j + 1] = arr[j]
+|   |   |   |   |   j -= 1
+|   |   |   |   arr[j + 1] = value
+|   |   |   start = end
+|   |   if n <= 8: return
+|   |   array<T> left = []
+|   |   i64 width = 8
+|   |   while width < n->i64
+|   |   |   i64 lo = 0
+|   |   |   while lo + width < n->i64
+|   |   |   |   i64 hi = lo + width * 2
+|   |   |   |   if hi > n->i64: hi = n->i64
+|   |   |   |   merge(arr, left, lo->i32, (lo + width)->i32, hi->i32, less)
+|   |   |   |   lo = hi
+|   |   |   width = width * 2
+|
+|   // Сливает соседние куски [lo, mid) и [mid, hi). Копируется только левый: запись его не догонит
+|   [void]merge<T>(array<T>: arr, array<T>: left, i32: lo, i32: mid, i32: hi, func: less(T: a, T: b) -> i1) @private
+|   |   if !less(arr[mid], arr[mid - 1]): return // уже по порядку
+|   |   while len(left) < mid - lo
+|   |   |   push(left, arr[lo])
+|   |   for i in range(mid - lo)
+|   |   |   left[i] = arr[lo + i]
+|   |   i32 a = 0
+|   |   i32 b = mid
+|   |   i32 to = lo
+|   |   while a < mid - lo
+|   |   |   i1 right = false
+|   |   |   if b < hi: right = less(arr[b], left[a])
+|   |   |   if right
+|   |   |   |   arr[to] = arr[b]
+|   |   |   |   b += 1
+|   |   |   else
+|   |   |   |   arr[to] = left[a]
+|   |   |   |   a += 1
+|   |   |   to += 1
+|
+|   // Сортирует на месте по возрастанию key(x). Ключ считается один раз для каждого элемента.
+|   // Для двух ключей сортируй дважды: сначала по второму, потом по первому
+|   [void]sortBy<T, K>(array<T>: arr, func: key(T: x) -> K)
+|   |   array<K> keys = []
+|   |   array<i32> order = []
+|   |   for i in range(len(arr))
+|   |   |   push(keys, key(arr[i]))
+|   |   |   push(order, i)
+|   |   sortWith(order, [i1](i32: a, i32: b) -> keys[a] < keys[b])
+|   |   array<T> old = copy(arr)
+|   |   for i in range(len(order))
+|   |   |   arr[i] = old[order[i]]
+|
+|   // ---------- Обход с функцией, всё за O(n) ----------
+|
+|   // Свёртка слева: f(f(f(start, a), b), c)
+|   [A]fold<T, A>(array<T>: arr, A: start, func: f(A: acc, T: x) -> A)
+|   |   A acc = start
+|   |   for x in arr
+|   |   |   acc = f(acc, x)
+|   |   return acc
+|
+|   // Делит элементы по ключу. Ключи идут в порядке первого появления, элементы группы в порядке массива
+|   [map<K, array<T>>]groupBy<T, K>(array<T>: arr, func: key(T: x) -> K)
+|   |   map<K, array<T>> groups = {}
+|   |   for x in arr
+|   |   |   K k = key(x)
+|   |   |   if !has(groups, k)
+|   |   |   |   array<T> fresh = []
+|   |   |   |   groups[k] = fresh
+|   |   |   push(groups[k], x)
+|   |   return groups
+|
+|   // Индекс первого элемента, для которого f вернула true, или -1
+|   [i32]indexWhere<T>(array<T>: arr, func: f(T: x) -> i1)
+|   |   for i in range(len(arr))
+|   |   |   if f(arr[i]): return i
+|   |   return -1
+|
+|   // Пустой массив: any даёт false, all даёт true
+|   [i1]any<T>(array<T>: arr, func: f(T: x) -> i1)
+|   |   for x in arr
+|   |   |   if f(x): return true
+|   |   return false
+|
+|   [i1]all<T>(array<T>: arr, func: f(T: x) -> i1)
+|   |   for x in arr
+|   |   |   if !f(x): return false
+|   |   return true

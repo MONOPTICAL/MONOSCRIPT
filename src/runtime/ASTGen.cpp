@@ -1522,7 +1522,7 @@ void ASTGen::visit(UnaryOpNode& node) {
     }
     
     result = Expressions::handleUnaryOperation(context, node, operand);
-    if (node.op == "try") result = TypeConversions::applyCharCast(context, node, result);
+    if (isOpaque(node)) result = TypeConversions::applyCharCast(context, node, result);
 }
 
 void ASTGen::visit(IdentifierNode& node) {

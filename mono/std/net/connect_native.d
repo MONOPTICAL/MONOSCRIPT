@@ -24,6 +24,9 @@ version (Windows)
     }
     private extern(Windows) nothrow @nogc
     {
+        int WSAStartup(ushort version_, void* info);
+        int WSACleanup();
+        int inet_pton(int family, const char* text, void* output);
         int ioctlsocket(size_t fd, int command, uint* argument);
         int select(int ignored, FdSet* read, FdSet* write, FdSet* failed, const TimeVal* timeout);
         int getsockopt(size_t fd, int level, int name, void* value, int* size);
@@ -107,7 +110,18 @@ private struct Lookup
 private void work(Lookup* search) nothrow @nogc
 {
     Info* list;
-    int code = getaddrinfo(search.host, search.service.ptr, &search.hints, &list);
+    version (Windows)
+    {
+        // Поиск бывает и до первого сокета, и после закрытия последнего, а без WSAStartup он не работает
+        ulong[64] info; // WSADATA
+        int code = WSAStartup(514, info.ptr);
+        if (code == 0)
+        {
+            code = getaddrinfo(search.host, search.service.ptr, &search.hints, &list);
+            WSACleanup();
+        }
+    }
+    else int code = getaddrinfo(search.host, search.service.ptr, &search.hints, &list);
     version (Posix) if (code == -11) code = errno; // EAI_SYSTEM: настоящая причина в errno
     msLock(&search.lock);
     search.code = code;
@@ -168,9 +182,18 @@ Lookup* ms_lookup_new(const char* host, int port, int kind, int numeric)
     auto search = cast(Lookup*) calloc(1, Lookup.sizeof);
     if (search is null) return null;
     const size = strlen(host) + 1;
-    search.host = cast(char*) calloc(1, size);
+    enum PREFIX = "::ffff:";
+    int skip = 0;
+    // Windows сама не переводит готовый IPv4: 0.0.0.0 не находит, а с AI_NUMERICHOST не находит ни одного
+    version (Windows)
+    {
+        uint ip;
+        if (inet_pton(2, host, &ip) == 1) skip = PREFIX.length;
+    }
+    search.host = cast(char*) calloc(1, skip + size);
     if (search.host is null) { free(search); return null; }
-    memcpy(search.host, host, size);
+    memcpy(search.host, PREFIX.ptr, skip);
+    memcpy(search.host + skip, host, size);
     // Порт в цифрах, строку заканчивает ноль из calloc
     int digits = 1;
     for (int rest = port; rest >= 10; rest /= 10) ++digits;
